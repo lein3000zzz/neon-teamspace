@@ -76,18 +76,47 @@ can go, and the server logs it as it starts: `mail goes out through mail.host`, 
 
 Once mail can go, **Send a test mail** queues one to you. When the relay does not take it,
 `last_failure` holds why, and the log has `job failed`, with the error and when it is tried
-again. A relay that cannot be reached:
+again, in the span of a `mail.send` job. Each step of a send has 30 seconds, and handing the
+mail over 5 minutes, so the failure shows within a minute or so, or 5 minutes when the relay
+stalls on the mail itself. A wrong host:
 
 ```json
-{"at": "2026-11-27T10:00:00Z", "kind": "test", "error": "Connection error: failed to lookup address information: Name or service not known", "permanent": false}
+{"at": "2026-11-27T10:00:00Z", "kind": "test", "error": "could not look up smtp.example.com: failed to lookup address information: Name or service not known", "permanent": false}
 ```
 
-A wrong host is that one; a `535` answer is a wrong username or password; a certificate
-error is a relay whose certificate is self-signed or names another host; a timeout is often
-port 587 or 465 blocked between the two. A mail is tried ten times over at most an hour and
-a half, then logged as `job failed for the last time`. A mail whose link expired while it
-waited is dropped with `mail dropped: its link expired before it could be sent`. Mail the
-relay took that never arrives went to spam or was refused further on:
+The error says which step failed:
+
+| `error` starts with | Fix |
+|---|---|
+| `could not look up` | The host name is wrong, or the server's DNS does not know it. In the Docker stack, names only the host's `/etc/hosts` lists do not resolve. |
+| `could not connect to … port …`, then each address | Each address refused the connection or did not answer: a wrong port, or a firewall between the two. `cannot be reached from this machine's network` beside an IPv6 address is the stack's IPv4-only network; an IPv4 address of the same host is tried next. |
+| `the TLS handshake failed: the certificate is not from an authority Neon trusts` | The relay's certificate is self-signed or from a private CA, or the relay leaves out its CA's intermediate certificate. Give it the full chain, such as Let's Encrypt's `fullchain.pem`. |
+| `the TLS handshake failed: the certificate is for …, not …` | Set `mail.host` to a name the certificate has. |
+| `the TLS handshake failed: the certificate has expired` | Renew the relay's certificate. |
+| `the TLS handshake failed: the mail server did not answer in TLS` | The port speaks plain SMTP first, as 587 and 25 do: set `mail.tls` to `starttls`, or use port 465. |
+| `the TLS handshake failed: the mail server shares no TLS version or cipher with Neon` | The relay speaks only TLS 1.1 or older, or ciphers without AES-GCM or ChaCha20. Update its TLS settings. |
+| `the mail server sent no greeting within 30s: if it speaks TLS from the first byte` | The port speaks TLS from the first byte, as 465 does: set `mail.tls` to `tls`. |
+| `the mail server did not finish the TLS handshake`, or `sent no greeting`, `within 30s` | Something between the two holds the connection, or the relay is overloaded. |
+| `the mail server turned the connection away` | The relay refuses this machine's address before anything else, by its access list or a blocklist. |
+| `the mail server refused the greeting EHLO [172.18.0.3]` | The relay refused the name the server greets it with, its own address on that connection, before any sign-in, so exempting clients that sign in cannot help at this point. On the submission port, 465 or 587, turn the relay's HELO checks off, or have them wait until after the sign-in with signed-in clients first: in Postfix, `smtpd_delay_reject = yes`, its default, and `permit_sasl_authenticated` first in `smtpd_helo_restrictions`. |
+| `the mail server does not offer STARTTLS` | Use port 465 with `tls`, or `none` for a relay on this host. |
+| `the mail server offers sign-in by … only` | The relay offers only mechanisms such as CRAM-MD5, SCRAM or NTLM, and the server signs in by PLAIN or LOGIN. Allow one of them on the relay. |
+| `the mail server offers no sign-in on this connection` | Clear `mail.username` if the relay takes mail without one, or use its submission port. |
+| `the mail server refused the sign-in: 535` | A wrong username or password, or a relay that wants an app password. In `server.env`, a password with a `$` in it goes in single quotes. |
+| `the mail server did not take the mail` | The relay answered with something other than a refusal of the mail for good: a `4xx`, such as a rate limit; a `5xx` about the session, such as `530`, sign-in required; or the connection dropped while the mail was handed over. The relay's words after the code say which. |
+| `the mail server did not take the mail within 5m` | The relay did not finish taking the mail within 5 minutes, most often because a filter that checks each mail before the relay answers is stuck. A relay given up on then may deliver the mail anyway, so it can arrive twice once a later try goes through. |
+| `the mail server refused it:` or `did not take the mail:`, then `Helo command rejected` | The relay checks the greeting's name when the mail is addressed, as Postfix does by default, and one of its rules refuses the address the server greets it with, such as a `check_helo_access` map or a pattern against address literals. Put `permit_sasl_authenticated` before those rules. |
+| `the mail server refused it:`, then `Relay access denied` | The relay passes mail on only for clients that sign in, and the server did not: set `mail.username` and `mail.password`. |
+| `the send did not finish within 9m` | Each step finished in time, but together they took too long: several of the relay's addresses that do not answer, then a slow relay. |
+
+A mail is tried ten times over at most an hour and a half, then logged as `job failed for
+the last time`. One the relay refused for good, with a `55x` answer while the mail was handed
+over, shows `the mail server refused it`, with `"permanent": true`, and is not tried again.
+The relay's words after the code say what it refused: the recipient; the sender, as in
+`553 … Sender address rejected` when the account may not send as `mail.from`; or the
+session, as in `Helo command rejected` and `Relay access denied` above. A mail whose link
+expired while it waited is dropped with `mail dropped: its link expired before it could be
+sent`. Mail the relay took that never arrives went to spam or was refused further on:
 [Mail](/docs/self-hosting/mail/#deliverability) has the DNS records receivers check.
 
 ## Signing in, or saving anything, fails
