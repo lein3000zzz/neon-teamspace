@@ -3,7 +3,7 @@
 //! pages, edits of pages' content from the API and MCP, restores of pages' versions,
 //! searches, comments, requests to the MCP server, by identity and by person, OAuth clients
 //! registering themselves, the exchanges of each OAuth grant, webhooks' test events, the
-//! requests incoming webhooks take, and uploads of attachments.
+//! requests incoming webhooks take, uploads of attachments, and admins' test mails.
 //!
 //! [`RateLimiter`] is the port; [`MemoryLimiter`] keeps the buckets in this process's
 //! memory, which suits one server process. Several would need a shared store behind the
@@ -93,6 +93,14 @@ pub const UPLOADS: Quota = Quota {
     every: Duration::from_secs(1),
 };
 
+/// Three test mails, then one every 20 seconds: what one admin sends from the mail
+/// settings, each to an address they type, so the test cannot become a way to mail anyone
+/// at will.
+pub const TEST_MAILS: Quota = Quota {
+    burst: 3,
+    every: Duration::from_secs(20),
+};
+
 /// What is being limited. Each has its own buckets, keyed by a client's source, an address
 /// or a user. A source is what [`client_source`](neon_domain::network::client_source) makes
 /// of the client's IP: an IPv4 address, or the /64 network of an IPv6 address, which one
@@ -156,10 +164,12 @@ pub enum Bucket {
     WebhookTest,
     /// Uploads of attachments, by user: each writes a file to the blob store.
     FileUpload,
+    /// Test mails from the mail settings, by admin: each goes to an address they choose.
+    TestMail,
 }
 
 impl Bucket {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::LoginIp,
         Self::LoginIpEmail,
         Self::LoginEmail,
@@ -186,6 +196,7 @@ impl Bucket {
         Self::IncomingHook,
         Self::WebhookTest,
         Self::FileUpload,
+        Self::TestMail,
     ];
 
     /// Starts the keys of this bucket, so buckets never share one.
@@ -217,6 +228,7 @@ impl Bucket {
             Self::IncomingHook => "hook-in:hook:",
             Self::WebhookTest => "webhook-test:user:",
             Self::FileUpload => "file-upload:user:",
+            Self::TestMail => "test-mail:user:",
         }
     }
 
@@ -231,6 +243,7 @@ impl Bucket {
             Self::IncomingClient => HOOK_CLIENT,
             Self::IncomingHook => HOOK,
             Self::FileUpload => UPLOADS,
+            Self::TestMail => TEST_MAILS,
             _ => STANDARD,
         }
     }
@@ -264,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_cross_ip_edit_search_comment_mcp_incoming_webhook_and_upload_buckets_differ() {
+    fn only_the_buckets_named_here_have_quotas_of_their_own() {
         for bucket in Bucket::ALL {
             let want = match bucket {
                 Bucket::LoginEmail => ACCOUNT,
@@ -276,6 +289,7 @@ mod tests {
                 Bucket::IncomingClient => HOOK_CLIENT,
                 Bucket::IncomingHook => HOOK,
                 Bucket::FileUpload => UPLOADS,
+                Bucket::TestMail => TEST_MAILS,
                 _ => STANDARD,
             };
             assert_eq!(bucket.quota(), want, "{bucket:?}");

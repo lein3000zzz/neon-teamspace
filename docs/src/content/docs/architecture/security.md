@@ -208,8 +208,10 @@ then ten a second, so agents of one person do not multiply their rate.
 `page-edit:user:` counts one person's or agent's edits of pages' content, through the
 markdown API and MCP's `edit_page` together, 100 at once, then two a second, since each may
 go over the whole page. `file-upload:user:` counts one person's or agent's uploads of
-attachments, 60 at once, then one a second, as dropping a folder of images uploads each. A
-request over a limit gets `429` with the code `rate_limited` and a `Retry-After` header.
+attachments, 60 at once, then one a second, as dropping a folder of images uploads each.
+`test-mail:user:` counts one admin's test mails from the mail settings, 3 at once, then one
+every 20 seconds, as each may go to any address the admin types. A request over a limit gets
+`429` with the code `rate_limited` and a `Retry-After` header.
 
 Mailed links have limits of their own, kept in the database: one a minute and five a day of
 each kind per account, and five confirmation links per request to join.

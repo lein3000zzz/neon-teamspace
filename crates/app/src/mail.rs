@@ -90,8 +90,14 @@ pub enum Message {
     JoinDenied { ask_again_after: Duration },
     /// Tells an admin someone confirmed a request to join, waiting for them.
     JoinRequested { requester: String, note: String },
-    /// A test, sent by an admin to see whether mail goes through.
-    Test { sent_by: String },
+    /// A test, sent by an admin to see whether mail goes through, to their own address or
+    /// to one they chose. It names the admin, by `sent_by_name` and their address
+    /// `sent_by`, so someone who never asked for it knows who did. The name is unset only
+    /// in a test queued before mail kept it.
+    Test {
+        sent_by: String,
+        sent_by_name: Option<String>,
+    },
     /// Something an inbox tells of, while it is unread, for those who want a mail for each.
     /// `unsubscribe` is the token of the link that stops these mails.
     Notification { notice: Notice, unsubscribe: Secret },
@@ -249,7 +255,8 @@ mod tests {
         assert_eq!(invite.link_expires(queued), Some(queued + 2 * hour));
         assert_eq!(
             Message::Test {
-                sent_by: "grace@example.com".into()
+                sent_by: "grace@example.com".into(),
+                sent_by_name: Some("Grace".into()),
             }
             .link_expires(queued),
             None

@@ -470,7 +470,7 @@ export interface paths {
         put?: never;
         /**
          * Send a test mail
-         * @description Queues a test mail to the admin calling. Whether the mail server took it shows in the mail status of `GET /admin/settings`, with what it answered when it did not, and in the admin's inbox.
+         * @description Queues a test mail to the address in `to`, or without a body or `to` to the admin calling. The mail says which instance it is from and which admin sent it. Another address than the admin's own needs a browser session, and each admin sends 3 test mails at once, then one every 20 seconds. Whether the mail server took it shows in the mail status of `GET /admin/settings`, with what it answered when it did not, and in the recipient's inbox.
          */
         post: operations["send_test_mail"];
         delete?: never;
@@ -5304,6 +5304,15 @@ export interface components {
             next?: string | null;
             results: components["schemas"]["SearchResult"][];
         };
+        /** @description Where to send a test mail. */
+        SendTestMail: {
+            /**
+             * @description The address to send it to, checked as every recipient's is. The admin's own when
+             *     absent; another address needs a browser session.
+             * @example someone@example.com
+             */
+            to?: string | null;
+        };
         /** @description An invitation a workspace sent, waiting for its answer. */
         SentInvitation: {
             /** Format: date-time */
@@ -5624,8 +5633,8 @@ export interface components {
             /** @description Always true in a 202: the mail is in the queue. */
             queued: boolean;
             /**
-             * @description The admin's own address.
-             * @example admin@example.com
+             * @description The address it went to: the one asked for, or the admin's own.
+             * @example someone@example.com
              */
             to: string;
         };
@@ -7888,7 +7897,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SendTestMail"] | null;
+            };
+        };
         responses: {
             /** @description Queued. */
             202: {
@@ -7897,6 +7910,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestMail"];
+                };
+            };
+            /** @description invalid_email, invalid_input or invalid_json. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description unauthenticated. */
@@ -7908,7 +7930,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description forbidden or insufficient_scope. */
+            /** @description forbidden, as for an API token sending to another address, or insufficient_scope. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7919,6 +7941,15 @@ export interface operations {
             };
             /** @description mail_not_set_up, saying what is missing. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description rate_limited, with Retry-After. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

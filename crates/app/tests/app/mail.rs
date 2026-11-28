@@ -9,13 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use neon_app::auth::AuthError;
 use neon_app::crypto::Envelope;
 use neon_app::jobs::{Handler as _, Job, Worker, WorkerConfig};
 use neon_app::mail::{
     KIND, Mail, MailJob, MailQueue, Mailer, Message, Outgoing, QueueError, Recipient, SendError,
 };
-use neon_domain::auth::Role;
+use neon_app::ratelimit::Bucket;
+use neon_domain::auth::{Role, Scope};
 use neon_domain::jobs::Backoff;
 use neon_domain::settings::Secret;
 use serde_json::{Value as Json, json};
@@ -208,6 +211,7 @@ async fn every_kind_of_mail_survives_the_queue(pool: PgPool) {
         },
         Message::Test {
             sent_by: "grace@example.com".into(),
+            sent_by_name: Some("Grace".into()),
         },
     ];
     let sent: Vec<Mail> = messages
@@ -399,6 +403,40 @@ async fn a_payload_that_does_not_open_ends_the_job(pool: PgPool) {
     assert_eq!(mailer.tries(), 0);
 }
 
+/// A test mail queued before mail kept the admin's name still opens, and names them by their
+/// address alone.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_test_mail_queued_without_the_admins_name_still_opens(pool: PgPool) {
+    let h = Harness::new(pool).await;
+    let id = uuid::Uuid::now_v7();
+    let plain = json!({
+        "to": "ada@example.com",
+        "name": null,
+        "queued_at": 1_795_348_800,
+        "message": {"kind": "test", "sent_by": "grace@example.com"},
+    });
+    let sealed = support::envelope()
+        .seal(plain.to_string().as_bytes(), format!("job:{id}").as_bytes())
+        .expect("sealed");
+    neon_store::jobs::enqueue(
+        &h.pool,
+        &neon_store::jobs::NewJob::new(KIND, json!({"sealed": STANDARD.encode(sealed)})).id(id),
+    )
+    .await
+    .expect("queued");
+
+    assert_eq!(
+        h.mails().await,
+        [Mail {
+            to: Recipient::new("ada@example.com", None),
+            message: Message::Test {
+                sent_by: "grace@example.com".into(),
+                sent_by_name: None,
+            },
+        }]
+    );
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn the_status_says_what_mail_is_missing(pool: PgPool) {
     let h = Harness::new(pool).await;
@@ -458,31 +496,168 @@ async fn without_a_secret_key_nothing_is_queued(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
-async fn admins_send_themselves_a_test_mail(pool: PgPool) {
+async fn admins_send_a_test_mail_to_themselves_or_to_any_address(pool: PgPool) {
     let h = Harness::new(pool).await;
     let admin = h.admin().await;
     h.account("ada@example.com", Role::User).await;
     let (ada, _) = h.sign_in("ada@example.com").await;
+    let test = Message::Test {
+        sent_by: "admin@example.com".into(),
+        sent_by_name: Some("admin".into()),
+    };
 
-    let to = h.auth.send_test_mail(&admin).await.expect("queued");
+    let own = h.auth.send_test_mail(&admin, None).await.expect("queued");
+    let other = h
+        .auth
+        .send_test_mail(&admin, Some("  Postmaster@Example.org "))
+        .await
+        .expect("queued");
+    let typed_own = h
+        .auth
+        .send_test_mail(&admin, Some("ADMIN@example.com"))
+        .await
+        .expect("queued");
 
-    assert_eq!(to, "admin@example.com");
-    let mails = h.mails().await;
-    assert_eq!(mails.len(), 1);
-    assert_eq!(mails[0].to.address, "admin@example.com");
     assert_eq!(
-        mails[0].message,
-        Message::Test {
-            sent_by: "admin@example.com".into()
-        }
+        (own.as_str(), other.as_str(), typed_own.as_str()),
+        (
+            "admin@example.com",
+            "Postmaster@Example.org",
+            "admin@example.com"
+        )
     );
+    let mails = h.mails().await;
+    assert_eq!(
+        mails,
+        [
+            Mail {
+                to: Recipient::new("admin@example.com", Some("admin".into())),
+                message: test.clone(),
+            },
+            Mail {
+                to: Recipient::new("Postmaster@Example.org", None),
+                message: test.clone(),
+            },
+            Mail {
+                to: Recipient::new("admin@example.com", Some("admin".into())),
+                message: test,
+            },
+        ]
+    );
+    let key = admin.user.id.to_string();
+    assert_eq!(
+        h.limiter
+            .seen()
+            .into_iter()
+            .filter(|(bucket, _)| *bucket == Bucket::TestMail)
+            .collect::<Vec<_>>(),
+        vec![(Bucket::TestMail, key); 3],
+        "each test mail counts against its admin"
+    );
+
     assert!(matches!(
-        h.auth.send_test_mail(&ada).await,
+        h.auth.send_test_mail(&ada, None).await,
+        Err(AuthError::Forbidden(_))
+    ));
+    assert!(matches!(
+        h.auth.send_test_mail(&ada, Some("ada@example.com")).await,
         Err(AuthError::Forbidden(_))
     ));
     h.set("mail.enabled", json!(false)).await;
-    let off = h.auth.send_test_mail(&admin).await.expect_err("off");
+    let off = h.auth.send_test_mail(&admin, None).await.expect_err("off");
     assert_eq!(off.to_string(), "mail is not set up: mail.enabled is off");
+    assert!(h.mails().await.is_empty(), "nothing more was queued");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_test_mail_refuses_what_is_no_address_and_a_rate_too_high(pool: PgPool) {
+    let h = Harness::new(pool).await;
+    let admin = h.admin().await;
+
+    for address in [
+        "",
+        "  ",
+        "not an address",
+        "Ada <ada@example.com>",
+        "ada@",
+        "ada@-x.com",
+    ] {
+        let error = h
+            .auth
+            .send_test_mail(&admin, Some(address))
+            .await
+            .expect_err("no address");
+        assert!(
+            matches!(error, AuthError::InvalidEmail(_)),
+            "{address:?}: {error:?}"
+        );
+        assert_eq!(error.code(), "invalid_email");
+    }
+    assert!(
+        !h.limiter
+            .seen()
+            .iter()
+            .any(|(bucket, _)| *bucket == Bucket::TestMail),
+        "a refused address costs nothing"
+    );
+
+    h.limiter.refuse(Bucket::TestMail);
+    let limited = h
+        .auth
+        .send_test_mail(&admin, Some("ada@example.com"))
+        .await
+        .expect_err("limited");
+    assert!(
+        matches!(limited, AuthError::RateLimited { .. }),
+        "{limited:?}"
+    );
+    assert!(h.mails().await.is_empty());
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_api_token_sends_a_test_mail_only_to_its_admin(pool: PgPool) {
+    let h = Harness::new(pool).await;
+    let session = h.admin().await;
+    let (token, _) = h
+        .auth
+        .create_api_token(&session, "ops", None, &[Scope::Admin], None)
+        .await
+        .expect("a token");
+    let admin = h
+        .auth
+        .authenticate_token(token.expose())
+        .await
+        .expect("works");
+
+    let own = h.auth.send_test_mail(&admin, None).await.expect("queued");
+    let named_own = h
+        .auth
+        .send_test_mail(&admin, Some("admin@example.com"))
+        .await
+        .expect("queued");
+    let other = h
+        .auth
+        .send_test_mail(&admin, Some("ada@example.com"))
+        .await
+        .expect_err("needs a session");
+
+    assert_eq!(
+        (own.as_str(), named_own.as_str()),
+        ("admin@example.com", "admin@example.com")
+    );
+    assert!(matches!(other, AuthError::Forbidden(_)), "{other:?}");
+    assert!(
+        other.to_string().contains("needs a browser session"),
+        "{other}"
+    );
+    let mails = h.mails().await;
+    assert_eq!(mails.len(), 2);
+    assert!(
+        mails
+            .iter()
+            .all(|mail| mail.to.address == "admin@example.com"),
+        "{mails:?}"
+    );
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]

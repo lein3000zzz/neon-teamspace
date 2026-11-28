@@ -264,6 +264,9 @@ enum Body {
     },
     Test {
         sent_by: String,
+        /// Absent from a test queued before mail kept the admin's name.
+        #[serde(default)]
+        sent_by_name: Option<String>,
     },
     Notification {
         notice: SealedNotice,
@@ -342,8 +345,12 @@ impl Payload {
                 requester: requester.clone(),
                 note: note.clone(),
             },
-            Message::Test { sent_by } => Body::Test {
+            Message::Test {
+                sent_by,
+                sent_by_name,
+            } => Body::Test {
                 sent_by: sent_by.clone(),
+                sent_by_name: sent_by_name.clone(),
             },
             Message::Notification {
                 notice,
@@ -409,7 +416,13 @@ impl From<Payload> for Queued {
                 ask_again_after: Duration::from_secs(ask_again_after_secs),
             },
             Body::JoinRequested { requester, note } => Message::JoinRequested { requester, note },
-            Body::Test { sent_by } => Message::Test { sent_by },
+            Body::Test {
+                sent_by,
+                sent_by_name,
+            } => Message::Test {
+                sent_by,
+                sent_by_name,
+            },
             Body::Notification {
                 notice,
                 unsubscribe,
