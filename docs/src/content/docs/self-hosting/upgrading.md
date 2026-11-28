@@ -13,8 +13,9 @@ the [Claude Code plugin](/docs/guides/claude-code-plugin/). The server says its 
 Versions follow [semantic versioning](https://semver.org). Until 1.0.0, a new minor version,
 such as 0.3.0 after 0.2.x, may change the API, the settings or the behaviour in a way that
 asks something of whoever runs or calls the server, and its notes say what; a patch version,
-such as 0.2.1, fixes what its minor version shipped. A pre-release, such as `0.3.0-rc.1`,
-comes before the release of its number.
+such as 0.2.1, fixes what its minor version shipped and may add to it, and its notes say under
+**Breaking changes** what behaves differently. A pre-release, such as `0.3.0-rc.1`, comes
+before the release of its number.
 
 Each release publishes its images, `ghcr.io/lein3000zzz/neon-teamspace-server`,
 `ghcr.io/lein3000zzz/neon-teamspace-web` and `ghcr.io/lein3000zzz/neon-teamspace-updater`,
@@ -119,9 +120,10 @@ the example files only in their comments. `deployments/server.env.example` now l
 proxy variables, commented out. So the Compose file that a one-click update keeps runs 0.2.1 as it
 is, neither `deployments/.env` nor `deployments/server.env` needs a new variable, and 0.2.1
 adds no migration. Take a [backup](/docs/self-hosting/backups/) first, as for any upgrade.
-With the updater, **Update to** 0.2.1 is then all it takes. Without it, the panel's commands
-do the same by hand, as [Updating from the admin settings](#updating-from-the-admin-settings)
-shows. Then check that `GET /api/v1/meta` says 0.2.1.
+With the updater, **Update to** 0.2.1 is then all it takes, once the proxy variables are
+checked as below. Without it, the panel's commands do the same by hand, as
+[Updating from the admin settings](#updating-from-the-admin-settings) shows. Then check that
+`GET /api/v1/meta` says 0.2.1.
 
 Either way, `deployments/.env` then names the release, `NEON_VERSION='0.2.1'` as the update
 writes it. Keep that line: while it is blank, the 0.2.0 Compose file runs the 0.2.0 images.
@@ -173,8 +175,9 @@ from a [Compose archive](#with-the-compose-archive). The commands below take the
 0.2.1's, which makes the same move and goes on to 0.2.1 at once. Setting `NEON_VERSION` alone
 would run the newer images with the 0.1.0 Compose file, which lacks what 0.2.0 adds to it:
 the `updater` service and its profile, and a network of their own that the server joins.
-0.2.0 has no breaking changes, and 0.2.1's one concerns only a server that proxy variables
-reach, as [From 0.2.0 to 0.2.1](#from-020-to-021) describes.
+0.2.0 has no breaking changes. 0.2.1 has two: one for a server that proxy variables reach,
+and one for a mail relay that refuses address literals, as
+[From 0.2.0 to 0.2.1](#from-020-to-021) describes.
 
 From 0.2.0 on, the server asks GitHub for new releases as soon as it starts, as
 [Release checks](#release-checks) describes. To keep the server from ever asking, put

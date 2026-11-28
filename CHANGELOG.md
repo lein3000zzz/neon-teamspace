@@ -48,12 +48,13 @@ server that proxy variables reach:
 ### Upgrading from 0.2.0
 
 With the `updater` profile on, take a backup, then press **Update to** 0.2.1 in
-**Admin > Settings**; nothing else is needed. 0.2.0's release check, while on, finds 0.2.1,
-and this is the first release its updater can install. The updater keeps the stack's
-Compose file, and 0.2.1's differs from 0.2.0's only in its comments and in the release its
-images default to. The example files changed only in their comments, with the proxy
-variables commented out in `deployments/server.env.example`, so neither `deployments/.env`
-nor `deployments/server.env` needs a new variable. Without the updater, the panel's commands
+**Admin > Settings**; unless proxy variables reach the server, as **Breaking changes** says,
+nothing else is needed. 0.2.0's release check, while on, finds 0.2.1, and this is the first
+release its updater can install. The updater keeps the stack's Compose file, and 0.2.1's
+differs from 0.2.0's only in its comments and in the release its images default to. The
+example files changed only in their comments, with the proxy variables commented out in
+`deployments/server.env.example`, so neither `deployments/.env` nor `deployments/server.env`
+needs a new variable. Without the updater, the panel's commands
 do the same by hand: set `NEON_VERSION` to `0.2.1` in `deployments/.env`, then pull and run
 `up -d --wait`. Either way, keep `NEON_VERSION` set afterwards, as the 0.2.0 Compose file
 runs the 0.2.0 images while it is blank. Unpacking the 0.2.1 Compose archive, which gives the
