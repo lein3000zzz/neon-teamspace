@@ -274,6 +274,19 @@ describe("the settings' search", () => {
     ).toEqual(["Mail server"]);
   });
 
+  it("tells screen readers how many match, in a live region there before the first query", async () => {
+    settings();
+    const { user } = await renderSettings();
+
+    const search = screen.getByRole("searchbox", { name: "Search settings" });
+    const live = screen.getAllByRole("status");
+    await user.type(search, "password");
+
+    const count = screen.getByText("2 settings match.");
+    expect(live).toContain(count);
+    expect(search).toHaveAccessibleDescription("2 settings match.");
+  });
+
   it("opens the setting that answers best on Enter, with its field focused", async () => {
     settings();
     const { user, router } = await renderSettings();

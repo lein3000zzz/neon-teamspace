@@ -117,42 +117,41 @@ export function SettingsMenu({ groups, open, marks }: SettingsMenuProps) {
           </kbd>
         )}
       </div>
+      {/* Mounted before the first query, so screen readers announce its first count too. */}
+      <output id={countId} className="sr-only">
+        {words === "" ? "" : copy.foundCount(total)}
+      </output>
 
       {words !== "" ? (
-        <>
-          <output id={countId} className="sr-only">
-            {copy.foundCount(total)}
-          </output>
-          {found.length === 0 ? (
-            <p className="px-2.5 text-sm text-muted-foreground">{copy.noMatch(words)}</p>
-          ) : (
-            <nav aria-label={copy.found} className="grid gap-4">
-              {found.map(({ group, settings }) => (
-                <div key={group.slug} className="grid gap-0.5">
-                  <p className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
-                    {group.title}
-                  </p>
-                  <ul className="grid gap-0.5">
-                    {settings.map(({ setting }) => (
-                      <li key={setting.key}>
-                        <Link
-                          to="/admin/settings/$group"
-                          params={{ group: group.slug }}
-                          hash={setting.key}
-                          activeOptions={{ includeHash: true }}
-                          // A long name wraps, so it gets room above and below.
-                          className={cn(navLink, "py-1.5")}
-                        >
-                          {setting.label}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </nav>
-          )}
-        </>
+        found.length === 0 ? (
+          <p className="px-2.5 text-sm text-muted-foreground">{copy.noMatch(words)}</p>
+        ) : (
+          <nav aria-label={copy.found} className="grid gap-4">
+            {found.map(({ group, settings }) => (
+              <div key={group.slug} className="grid gap-0.5">
+                <p className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
+                  {group.title}
+                </p>
+                <ul className="grid gap-0.5">
+                  {settings.map(({ setting }) => (
+                    <li key={setting.key}>
+                      <Link
+                        to="/admin/settings/$group"
+                        params={{ group: group.slug }}
+                        hash={setting.key}
+                        activeOptions={{ includeHash: true }}
+                        // A long name wraps, so it gets room above and below.
+                        className={cn(navLink, "py-1.5")}
+                      >
+                        {setting.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </nav>
+        )
       ) : (
         <>
           {/* The select's chevron sits beside it, so the two hide together. */}
