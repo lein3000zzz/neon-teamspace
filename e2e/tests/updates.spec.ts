@@ -83,24 +83,26 @@ test("an admin checks for releases and is given the commands to update by hand",
     page.getByRole("complementary").getByRole("link", { name: "Admin, an update is available" }),
   ).toBeVisible();
 
-  // The settings of updates are listed with the rest; the stack pins where the updater is.
+  // The settings of updates have a page of their own; the stack pins where the updater is.
+  await page
+    .getByRole("navigation", { name: "Settings pages" })
+    .getByRole("link", { name: "Updates" })
+    .click();
   const settings = page.getByRole("region", { name: "Updates", exact: true });
-  await expect(settings.getByRole("radiogroup", { name: "updates.check" })).toBeVisible();
-  await expect(settings.getByRole("radiogroup", { name: "updates.prereleases" })).toBeVisible();
-  await expect(settings.getByLabel("updates.updater_url")).toHaveValue(
-    "http://receiver:8080/updater",
-  );
-  await expect(settings.getByLabel("updates.updater_url")).toBeDisabled();
-  await expect(settings.getByLabel("updates.updater_token")).toBeEnabled();
+  await expect(settings.getByRole("radiogroup", { name: "Check for releases" })).toBeVisible();
+  await expect(settings.getByRole("radiogroup", { name: "Count pre-releases" })).toBeVisible();
+  await expect(settings.getByLabel("Updater address")).toHaveValue("http://receiver:8080/updater");
+  await expect(settings.getByLabel("Updater address")).toBeDisabled();
+  await expect(settings.getByLabel("Updater token")).toBeEnabled();
 });
 
 test("with the updater set up, an admin starts an update and follows it until it fails", async ({
   adminPage: page,
   playwright,
 }) => {
-  await page.goto("/admin/settings");
+  await page.goto("/admin/settings/updates");
   const settings = page.getByRole("region", { name: "Updates", exact: true });
-  await settings.getByLabel("updates.updater_token").fill(UPDATER_TOKEN);
+  await settings.getByLabel("Updater token").fill(UPDATER_TOKEN);
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
 

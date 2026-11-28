@@ -122,29 +122,45 @@ test("an admin invites someone, who signs up with the link in another browser", 
 
 test("an admin reads the runtime settings, with what the stack pins", async ({ page }) => {
   const { email, password } = admin();
-  await page.goto("/login?next=%2Fadmin%2Fsettings");
+  await page.goto("/login?next=%2Fadmin%2Fsettings%2Faccounts");
   await signIn(page, email, password);
 
+  // Each setting reads by its name, with its key beside it; one at its default shows the
+  // default as its field's placeholder.
   const accounts = page.getByRole("region", { name: "Accounts" });
-  await expect(accounts.getByLabel("auth.registration")).toHaveValue("invite");
-  await expect(accounts.getByLabel("auth.min_password_length")).toHaveValue("12");
+  await expect(accounts.getByLabel("Registration", { exact: true })).toHaveValue("invite");
+  await expect(accounts.getByText("auth.registration", { exact: true })).toBeVisible();
+  const shortest = accounts.getByLabel("Shortest password");
+  await expect(shortest).toHaveValue("");
+  await expect(shortest).toHaveAttribute("placeholder", "Default: 12");
 
   // The stack sets the instance's name in the environment, which pins it.
+  const menu = page.getByRole("navigation", { name: "Settings pages" });
+  await menu.getByRole("link", { name: "Instance" }).click();
   const instance = page.getByRole("region", { name: "Instance" });
-  const name = instance.getByLabel("instance.name");
+  const name = instance.getByLabel("Instance name");
   await expect(name).toBeDisabled();
   const configured = process.env.E2E_INSTANCE_NAME;
   if (configured !== undefined && configured !== "") {
     await expect(name).toHaveValue(configured);
   }
-  await expect(instance.getByText("Pinned")).toBeVisible();
-  await expect(instance.getByText("Environment")).toBeVisible();
+  await expect(instance.getByText("Set in the environment")).toBeVisible();
   await expect(instance.getByText("Change it with NEON_SETTINGS__INSTANCE__NAME.")).toBeVisible();
 
-  // The stack sets mail up in the environment, to its Mailpit, so it can go.
+  // The search, which / reaches, finds the mail server in the Mail group. The stack sets mail
+  // up in the environment, to its Mailpit, so it can go.
+  await page.keyboard.press("/");
+  await expect(page.getByRole("searchbox", { name: "Search settings" })).toBeFocused();
+  await page.keyboard.type("mail server");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/admin\/settings\/mail#mail\.host$/);
   const mail = page.getByRole("region", { name: "Mail" });
   await expect(mail.getByText("Set up", { exact: true })).toBeVisible();
-  await expect(mail.getByLabel("mail.host")).toHaveValue("mailpit");
-  await expect(mail.getByLabel("mail.host")).toBeDisabled();
+  await expect(mail.getByLabel("Mail server")).toHaveValue("mailpit");
+  await expect(mail.getByLabel("Mail server")).toBeDisabled();
   await expect(mail.getByRole("button", { name: "Send a test mail" })).toBeEnabled();
+
+  // A reload keeps the group open.
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Mail" })).toBeVisible();
 });

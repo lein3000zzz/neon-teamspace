@@ -55,18 +55,26 @@ test.use({
   expectedConsoleError: /the server responded with a status of 40[03]/,
 });
 
+/** What the settings page names each of them. */
+const LABELS: Record<keyof Changes, string> = {
+  "auth.registration": "Registration",
+  "auth.verify_email": "Verify sign-ups",
+  "auth.requests": "Requests to join",
+};
+
 /** Changes settings on the admin's settings page, as an admin does, and saves them. */
 async function changeSettings(page: Page, changes: Changes) {
-  await page.goto("/admin/settings");
+  await page.goto("/admin/settings/accounts");
   const accounts = page.getByRole("region", { name: "Accounts" });
   for (const [key, value] of Object.entries(changes)) {
+    const label = LABELS[key as keyof Changes];
     if (typeof value === "boolean") {
       await accounts
-        .getByRole("radiogroup", { name: key })
+        .getByRole("radiogroup", { name: label, exact: true })
         .getByRole("radio", { name: value ? "On" : "Off" })
         .click();
     } else {
-      await accounts.getByLabel(key).selectOption(value);
+      await accounts.getByLabel(label, { exact: true }).selectOption(value);
     }
   }
   await page.getByRole("button", { name: "Save changes" }).click();
@@ -213,6 +221,25 @@ test("while sign-ups are closed, nobody signs up, even with an invite, and an ad
       "Sign-ups are closed, so invites admit nobody until registration is by invite.",
     ),
   ).toBeVisible();
+
+  // The invites page leads to the setting, and the settings' history says who changed it.
+  await adminPage.getByRole("link", { name: "Change it in the settings" }).click();
+  await expect(adminPage).toHaveURL(/\/admin\/settings\/accounts#auth\.registration$/);
+  const registration = adminPage.getByLabel("Registration", { exact: true });
+  await expect(registration).toBeFocused();
+  await expect(registration).toHaveValue("closed");
+  await adminPage
+    .getByRole("navigation", { name: "Settings pages" })
+    .getByRole("link", { name: "History", exact: true })
+    .click();
+  const change = adminPage
+    .getByRole("region", { name: "History" })
+    .getByRole("listitem")
+    .filter({ hasText: "auth.registration" })
+    .first();
+  await expect(change).toContainText("invite");
+  await expect(change).toContainText("closed");
+  await expect(change).toContainText(`(${ADMIN?.email ?? ""})`);
 
   // The sign-in page offers no account, and the sign-up page says whom to ask.
   await page.goto("/login");
