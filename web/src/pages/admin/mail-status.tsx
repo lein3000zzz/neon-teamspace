@@ -1,13 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Send } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { settingsQuery, useSendTestMail, type MailStatus } from "@/api/admin";
-import { ErrorNotice } from "@/components/feedback/error-notice";
+import { errorText } from "@/components/feedback/error-notice";
+import { Field } from "@/components/forms/field";
 import { Chip, ChipList } from "@/components/nodes/chip";
 import { KeyValueList, KeyValueRow } from "@/components/nodes/key-value";
+import { useMe } from "@/components/shell/signed-in";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { formatDateTime } from "@/lib/format";
 import { strings } from "@/lib/strings";
+import { emailProblem } from "@/lib/validation";
 
 const copy = strings.admin.settings.mail;
 
@@ -22,12 +26,17 @@ function outcome(mail: MailStatus): string {
 
 /**
  * Whether mail can go, how the mail server took the last mail since the
- * server started, and a test mail to the admin's own address. Mail goes
- * through the job queue, so after a test the settings are read again every
- * few seconds until the status changes, for a minute at most.
+ * server started, and a test mail to an address the admin picks, their own
+ * unless they type another. Mail goes through the job queue, so after a test
+ * the settings are read again every few seconds until the status changes, for
+ * a minute at most. Whatever keeps a test from going shows at the address.
  */
 export function MailStatusPanel({ mail }: { mail: MailStatus }) {
+  const me = useMe();
   const test = useSendTestMail();
+  const [to, setTo] = useState(me.email);
+  const [problem, setProblem] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
   const [watch, setWatch] = useState<{ from: string; until: number }>();
   useQuery({
     ...settingsQuery,
@@ -44,9 +53,21 @@ export function MailStatusPanel({ mail }: { mail: MailStatus }) {
   });
 
   const failure = mail.last_failure ?? undefined;
-  const sendTest = () => {
+  const refused = test.isError ? errorText(test.error) : undefined;
+  const sendTest = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!mail.configured || test.isPending) {
+      return;
+    }
+    test.reset();
+    const found = emailProblem(to);
+    setProblem(found);
+    if (found !== undefined) {
+      input.current?.focus();
+      return;
+    }
     const from = outcome(mail);
-    test.mutate(undefined, {
+    test.mutate(to.trim(), {
       onSuccess: () => setWatch({ from, until: Date.now() + WATCH_FOR_MS }),
     });
   };
@@ -87,16 +108,43 @@ export function MailStatusPanel({ mail }: { mail: MailStatus }) {
           )}
         </KeyValueRow>
       </KeyValueList>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" disabled={!mail.configured || test.isPending} onClick={sendTest}>
-          <Send aria-hidden />
-          {test.isPending ? copy.testPending : copy.test}
-        </Button>
+      <form noValidate onSubmit={sendTest} className="grid gap-3">
+        <Field label={copy.testTo} hint={copy.testToHint} error={problem ?? refused} announce>
+          {(control) => (
+            <div className="flex flex-wrap gap-3">
+              <Input
+                {...control}
+                ref={input}
+                name="to"
+                type="email"
+                autoComplete="email"
+                spellCheck={false}
+                value={to}
+                onChange={(event) => {
+                  setTo(event.target.value);
+                  setProblem(undefined);
+                  if (test.isError) {
+                    test.reset();
+                  }
+                }}
+                className="min-w-56 flex-1"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={!mail.configured || test.isPending}
+                className="shrink-0"
+              >
+                <Send aria-hidden />
+                {test.isPending ? copy.testPending : copy.test}
+              </Button>
+            </div>
+          )}
+        </Field>
         <output className="block text-sm text-muted-foreground empty:hidden">
           {test.isSuccess ? copy.testQueued(test.data) : ""}
         </output>
-      </div>
-      {test.isError && <ErrorNotice error={test.error} />}
+      </form>
     </div>
   );
 }

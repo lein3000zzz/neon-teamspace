@@ -921,15 +921,15 @@ describe("the mail status", () => {
     expect(mail.getByRole("button", { name: "Send a test mail" })).toBeDisabled();
   });
 
-  it("sends a test mail, then shows the mail server took it", async () => {
+  it("sends a test mail to the admin's own address, then shows the mail server took it", async () => {
     const sentAt = "2026-11-21T10:00:00Z";
     let status = ready;
-    let tests = 0;
+    const bodies: unknown[] = [];
     settings();
     server.use(
       http.get("/api/v1/admin/settings", () => HttpResponse.json(list(ALL, status))),
-      http.post("/api/v1/admin/mail/test", () => {
-        tests += 1;
+      http.post("/api/v1/admin/mail/test", async ({ request }) => {
+        bodies.push(await request.json());
         status = { ...ready, last_sent_at: sentAt };
         return HttpResponse.json({ queued: true, to: grace.email }, { status: 202 });
       }),
@@ -939,13 +939,110 @@ describe("the mail status", () => {
     const mail = mailRegion();
     expect(mail.getByText("Set up")).toBeInTheDocument();
     expect(mail.getAllByText("None since the server started")).toHaveLength(2);
+    const to = mail.getByRole("textbox", { name: "Send a test mail to" });
+    expect(to).toHaveValue(grace.email);
+    expect(to).toHaveAccessibleDescription(
+      "Your address, or any other. The mail says it is a test from this instance, sent by you.",
+    );
     await user.click(mail.getByRole("button", { name: "Send a test mail" }));
 
     expect(
       await mail.findByText(/A test mail to grace@example.com is in the queue/),
     ).toBeInTheDocument();
     expect(await mail.findByText(formatDateTime(sentAt))).toBeInTheDocument();
-    expect(tests).toBe(1);
+    expect(bodies).toEqual([{ to: grace.email }]);
+  });
+
+  it("sends a test mail to any address typed in, with Enter too", async () => {
+    const bodies: unknown[] = [];
+    settings(ALL, ready);
+    server.use(
+      http.post("/api/v1/admin/mail/test", async ({ request }) => {
+        const body = (await request.json()) as { to: string };
+        bodies.push(body);
+        return HttpResponse.json({ queued: true, to: body.to }, { status: 202 });
+      }),
+    );
+    const { user } = await renderMail();
+
+    const to = mailRegion().getByRole("textbox", { name: "Send a test mail to" });
+    await user.clear(to);
+    await user.type(to, "  postmaster@example.org {Enter}");
+
+    expect(
+      await mailRegion().findByText(/A test mail to postmaster@example.org is in the queue/),
+    ).toBeInTheDocument();
+    expect(bodies).toEqual([{ to: "postmaster@example.org" }]);
+    expect(to).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("says at the address what is wrong with it, and sends nothing", async () => {
+    let tests = 0;
+    settings(ALL, ready);
+    server.use(
+      http.post("/api/v1/admin/mail/test", () => {
+        tests += 1;
+        return HttpResponse.json({ queued: true, to: grace.email }, { status: 202 });
+      }),
+    );
+    const { user } = await renderMail();
+
+    const to = mailRegion().getByRole("textbox", { name: "Send a test mail to" });
+    const send = mailRegion().getByRole("button", { name: "Send a test mail" });
+    await user.clear(to);
+    await user.click(send);
+    expect(to).toHaveAttribute("aria-invalid", "true");
+    expect(to).toHaveAccessibleDescription(expect.stringContaining("Fill this in."));
+    expect(to).toHaveFocus();
+
+    await user.type(to, "grace at example");
+    expect(to).not.toHaveAttribute("aria-invalid");
+    await user.click(send);
+    expect(mailRegion().getByRole("alert")).toHaveTextContent(
+      "Enter an address like name@example.com.",
+    );
+    expect(to).toHaveAccessibleDescription(
+      expect.stringContaining("Enter an address like name@example.com."),
+    );
+    expect(tests).toBe(0);
+  });
+
+  it("says at the address why the server refused it, until it changes", async () => {
+    settings(ALL, ready);
+    server.use(
+      http.post("/api/v1/admin/mail/test", () =>
+        apiError(400, "invalid_email", "not an email address like name@example.com"),
+      ),
+    );
+    const { user } = await renderMail();
+
+    const to = mailRegion().getByRole("textbox", { name: "Send a test mail to" });
+    const send = mailRegion().getByRole("button", { name: "Send a test mail" });
+    await user.clear(to);
+    await user.type(to, "ops@intranet");
+    await user.click(send);
+
+    expect(await mailRegion().findByRole("alert")).toHaveTextContent(
+      "Not an email address like name@example.com.",
+    );
+    expect(to).toHaveAttribute("aria-invalid", "true");
+    expect(to).toHaveAccessibleDescription(
+      expect.stringContaining("Not an email address like name@example.com."),
+    );
+    await user.type(to, "s");
+    expect(mailRegion().queryByRole("alert")).toBeNull();
+    expect(to).not.toHaveAttribute("aria-invalid");
+
+    server.use(
+      http.post("/api/v1/admin/mail/test", () =>
+        apiError(429, "rate_limited", "too many attempts: try again in 20s", { retryAfter: 20 }),
+      ),
+    );
+    await user.click(send);
+    expect(await mailRegion().findByRole("alert")).toHaveTextContent(
+      "Too many attempts. Try again in 20 seconds.",
+    );
+    expect(to).toHaveAttribute("aria-invalid", "true");
   });
 
   it("asks again how a test mail went until the status changes, then stops", async () => {

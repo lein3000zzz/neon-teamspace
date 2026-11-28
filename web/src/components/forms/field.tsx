@@ -16,6 +16,11 @@ type FieldProps = {
   hint?: ReactNode;
   /** Shown under the control, which is then marked invalid. */
   error?: string | undefined;
+  /**
+   * Reads the error out as it appears: for one that comes back from the
+   * server after a press, which no move of the focus tells of.
+   */
+  announce?: boolean;
   /** Beside the label, such as a "Forgot your password?" link. */
   aside?: ReactNode;
   className?: string;
@@ -30,7 +35,7 @@ type FieldProps = {
  * A label, its control, then the error and the hint. The control is described
  * by both, so a screen reader reads why it is invalid as it lands on it.
  */
-export function Field({ label, hint, error, aside, className, children }: FieldProps) {
+export function Field({ label, hint, error, announce, aside, className, children }: FieldProps) {
   const id = useId();
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
@@ -57,7 +62,11 @@ export function Field({ label, hint, error, aside, className, children }: FieldP
         `${id}-label`,
       )}
       {error && (
-        <p id={errorId} className="flex items-start gap-1.5 text-sm text-bad">
+        <p
+          id={errorId}
+          role={announce === true ? "alert" : undefined}
+          className="flex items-start gap-1.5 text-sm text-bad"
+        >
           <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
           {error}
         </p>

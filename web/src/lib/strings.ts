@@ -704,6 +704,9 @@ export const strings = {
           test: "Test",
         } as Record<string, string>,
         test: "Send a test mail",
+        testTo: "Send a test mail to",
+        testToHint:
+          "Your address, or any other. The mail says it is a test from this instance, sent by you.",
         testPending: "Sending…",
         testQueued: (to: string) =>
           `A test mail to ${to} is in the queue. How the mail server takes it shows here.`,

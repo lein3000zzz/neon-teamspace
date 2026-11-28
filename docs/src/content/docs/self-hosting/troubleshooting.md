@@ -74,7 +74,8 @@ can go, and the server logs it as it starts: `mail goes out through mail.host`, 
 | `secrets.keys is not set: mail waits in the queue encrypted, as it carries one-time links` | Set `NEON_SECRETS__KEYS`; see [Secret keys](/docs/self-hosting/configuration/#secret-keys). |
 | `server.public_url is not set: the links in mail point there` | Set `NEON_SERVER__PUBLIC_URL`. |
 
-Once mail can go, **Send a test mail** queues one to you. When the relay does not take it,
+Once mail can go, **Send a test mail** queues one to you, or to the address you type in
+**Send a test mail to**. When the relay does not take it,
 `last_failure` holds why, and the log has `job failed`, with the error and when it is tried
 again, in the span of a `mail.send` job. Each step of a send has 30 seconds, and handing the
 mail over 5 minutes, so the failure shows within a minute or so, or 5 minutes when the relay

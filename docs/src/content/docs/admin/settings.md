@@ -97,9 +97,18 @@ when the mail server last took a mail, and the last delivery that failed: which 
 what the mail server answered, and whether it is tried again. [Mail](/docs/self-hosting/mail/)
 explains the settings and what each failure means.
 
-**Send a test mail**, once mail can go, queues a test mail to the signed-in admin's own
-address, with the saved settings. The status then follows how it goes for a minute, without
-reloading the page.
+**Send a test mail** queues a test mail with the saved settings, once mail can go. It goes to
+the address in **Send a test mail to**, which starts as the signed-in admin's own. Type another
+address to test delivery to a mailbox you read, such as one at a large mail provider. The mail
+says it is a test from this instance, gives the instance's address, and names the admin who
+sent it, so someone who never asked for it knows where it came from. The status then follows
+how it goes for a minute, without reloading the page.
+
+The server takes a bare address, such as `name@example.com`, as it does for an invite. Under
+the field, the page says why a test did not go: the address is not one, mail is not set up, or
+the admin sent too many. Each admin gets 3 tests at once, then one more every 20 seconds. The
+server's log line for a test names the admin and says whether the mail went to their own
+address. It never holds the address.
 
 ## History
 
