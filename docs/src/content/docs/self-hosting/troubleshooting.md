@@ -76,8 +76,9 @@ can go, and the server logs it as it starts: `mail goes out through mail.host`, 
 
 Once mail can go, **Send a test mail** queues one to you. When the relay does not take it,
 `last_failure` holds why, and the log has `job failed`, with the error and when it is tried
-again, in the span of a `mail.send` job. Each step of a send has 30 seconds, so the failure
-shows within a minute or so. A wrong host:
+again, in the span of a `mail.send` job. Each step of a send has 30 seconds, and handing the
+mail over 5 minutes, so the failure shows within a minute or so, or 5 minutes when the relay
+stalls on the mail itself. A wrong host:
 
 ```json
 {"at": "2026-11-27T10:00:00Z", "kind": "test", "error": "could not look up smtp.example.com: failed to lookup address information: Name or service not known", "permanent": false}
@@ -103,6 +104,8 @@ The error says which step failed:
 | `the mail server offers no sign-in on this connection` | Clear `mail.username` if the relay takes mail without one, or use its submission port. |
 | `the mail server refused the sign-in: 535` | A wrong username or password, or a relay that wants an app password. In `server.env`, a password with a `$` in it goes in single quotes. |
 | `the mail server did not take the mail` | A refusal for now, a `4xx`, such as a rate limit. |
+| `the mail server did not take the mail within 5m` | The relay did not finish taking the mail within 5 minutes, most often because a filter that checks each mail before the relay answers is stuck. A relay given up on then may deliver the mail anyway, so it can arrive twice once a later try goes through. |
+| `the send did not finish within 9m` | Each step finished in time, but together they took too long: several of the relay's addresses that do not answer, then a slow relay. |
 
 A mail is tried ten times over at most an hour and a half, then logged as `job failed for
 the last time`. One the relay refused for good, the recipient or the mail itself with a

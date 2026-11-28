@@ -121,9 +121,12 @@ sequenceDiagram
   IPv4, until one takes the connection. It greets the relay with its own address on that
   connection, as `EHLO [172.18.0.3]`, which RFC 5321 asks of a client without a host name of
   its own: the public URL's host names the web front, which may be elsewhere, and relays
-  that check the name look a host name up but take an address. Each step, connecting to one
-  address, the TLS handshake, the greeting, STARTTLS, signing in and handing the mail over,
-  has 30 seconds, and a failure says which step failed and why.
+  that check the name look a host name up but take an address. Each step before the mail is
+  handed over, looking the relay up, connecting to one address, the TLS handshake, the
+  greeting, STARTTLS and signing in, has 30 seconds. Handing the mail over has 5 minutes: a
+  relay may check a mail at length before it answers, and one given up on while it does may
+  deliver the mail all the same, so the next try would send it twice. A whole send has 9
+  minutes, and a failure says which step failed and why.
 - A relay that refuses the recipient or the mail for good, with a `55x` answer while the
   mail is handed over, ends the job at once. A link that expired while its mail waited is
   dropped unsent. Anything else, such as a relay that cannot be reached, or refuses the

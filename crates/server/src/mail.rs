@@ -10,12 +10,14 @@
 //!
 //! A send goes step by step: connecting, to each of the host's addresses in turn; the TLS
 //! handshake; the greeting; STARTTLS; signing in, by PLAIN or LOGIN, the mechanisms lettre
-//! has for a password; and handing the mail over. Each step has [`STEP_TIMEOUT`] to finish,
-//! and a failure says, in plain words, which step failed and why: the certificate's fault,
-//! the mechanisms the server offers instead, the greeting it refused. The greeting names this
-//! end of the connection by its address, as `EHLO [192.0.2.10]`, as RFC 5321 asks of a
-//! client without a name of its own: the public URL's host names the web front, which may
-//! sit elsewhere, and servers that check the name look up a host name but take an address.
+//! has for a password; and handing the mail over. Each step before the hand-over has
+//! [`STEP_TIMEOUT`] to finish, the hand-over [`HAND_OVER_TIMEOUT`], and the whole send
+//! [`SEND_TIMEOUT`]. A failure says, in plain words, which step failed and why: the
+//! certificate's fault, the mechanisms the server offers instead, the greeting it refused.
+//! The greeting names this end of the connection by its address, as `EHLO [192.0.2.10]`, as
+//! RFC 5321 asks of a client without a name of its own: the public URL's host names the web
+//! front, which may sit elsewhere, and servers that check the name look up a host name but
+//! take an address.
 //!
 //! A mail server's permanent refusal of the recipient or the mail, a 55x answer while the
 //! mail is handed over, is [`SendError::Rejected`], which ends the mail's job. Everything
@@ -63,9 +65,23 @@ use uuid::Uuid;
 
 use crate::tls;
 
-/// How long each step of a send may take: connecting to one address, the TLS handshake, the
-/// greeting, STARTTLS, signing in, and handing the mail over.
+/// How long each step of a send before the hand-over may take: looking the host up,
+/// connecting to one address, the TLS handshake, the greeting, STARTTLS, and signing in.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long handing the mail over may take, from `MAIL FROM` to the server's answer after
+/// the mail's last line. A server may check a mail at length before it answers, and one
+/// given up on while it does may deliver the mail all the same, so the next try would send it
+/// twice. RFC 5321 asks a client to wait 10 minutes for that answer, longer than a job's run
+/// may take, so this waits as long as [`SEND_TIMEOUT`] leaves room for.
+const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a whole send may take: less than the job worker gives a run, so a send that runs
+/// out of time is recorded as failed, with why, rather than cancelled without a word.
+const SEND_TIMEOUT: Duration = Duration::from_secs(9 * 60);
+
+/// How long the goodbye, `QUIT`, may take once a send is over, its mail taken or not.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The mechanisms Neon signs in by, the first the server offers: lettre's for a password.
 const MECHANISMS: [Mechanism; 2] = [Mechanism::Plain, Mechanism::Login];
@@ -76,7 +92,12 @@ const MAX_ANSWER: usize = 300;
 /// Sends mail through the SMTP server the settings name.
 pub struct SmtpMailer {
     settings: Arc<SettingsService>,
+    /// [`STEP_TIMEOUT`]; tests shorten it, as they do the next two.
     timeout: Duration,
+    /// [`HAND_OVER_TIMEOUT`].
+    hand_over: Duration,
+    /// [`SEND_TIMEOUT`].
+    deadline: Duration,
     /// Certificates trusted beside the bundled roots. Only tests add any.
     roots: Vec<CertificateDer<'static>>,
 }
@@ -86,6 +107,8 @@ impl SmtpMailer {
         Self {
             settings,
             timeout: STEP_TIMEOUT,
+            hand_over: HAND_OVER_TIMEOUT,
+            deadline: SEND_TIMEOUT,
             roots: Vec::new(),
         }
     }
@@ -194,15 +217,15 @@ impl SmtpMailer {
         }
         let envelope = message.envelope();
         let raw = message.formatted();
-        match timeout(self.timeout, connection.send(envelope, &raw)).await {
+        match timeout(self.hand_over, connection.send(envelope, &raw)).await {
             Ok(Ok(_)) => {
-                // QUIT, as lettre's own transport does, without waiting long for the goodbye.
-                let _ = timeout(self.timeout, connection.abort()).await;
+                quit(&mut connection).await;
                 Ok(())
             }
             Ok(Err(error)) => Err(refusal(&error)),
             Err(_) => Err(failed(format!(
-                "the mail server did not take the mail within {within}"
+                "the mail server did not take the mail within {}",
+                duration::format(self.hand_over)
             ))),
         }
     }
@@ -288,7 +311,7 @@ impl SmtpMailer {
         hello: &ClientId,
     ) -> Result<(), SendError> {
         if !connection.can_starttls() {
-            let _ = timeout(self.timeout, connection.abort()).await;
+            quit(connection).await;
             return Err(failed(
                 "the mail server does not offer STARTTLS, so nothing was sent: if it speaks TLS \
                  from the first byte, as on port 465, set mail.tls to tls",
@@ -344,7 +367,7 @@ impl SmtpMailer {
                     Ok(Ok(reply)) => Some(offered(&reply)),
                     Ok(Err(_)) | Err(_) => None,
                 };
-            let _ = timeout(self.timeout, connection.abort()).await;
+            quit(connection).await;
             return Err(failed(not_offered(offered.as_deref())));
         }
         let credentials =
@@ -369,7 +392,15 @@ impl Mailer for SmtpMailer {
         let config = self.config()?;
         let message = message(&config, mail)?;
         let started = Instant::now();
-        self.deliver(&config, &message).await?;
+        timeout(self.deadline, self.deliver(&config, &message))
+            .await
+            .map_err(|_| {
+                failed(format!(
+                    "the send did not finish within {}: no one step ran out of time, but \
+                     together they took too long",
+                    duration::format(self.deadline)
+                ))
+            })??;
         debug!(
             host = %config.host,
             took_ms = started.elapsed().as_secs_f64() * 1000.0,
@@ -459,6 +490,12 @@ fn literal(address: IpAddr) -> ClientId {
             None => ClientId::Ipv6(v6),
         },
     }
+}
+
+/// Says goodbye with `QUIT`, as lettre's own transport does, and closes the connection,
+/// waiting [`QUIT_TIMEOUT`] at most for the server's answer: the send is over either way.
+async fn quit(connection: &mut AsyncSmtpConnection) {
+    let _ = timeout(QUIT_TIMEOUT, connection.abort()).await;
 }
 
 /// Why `address` took no connection, in a few words.

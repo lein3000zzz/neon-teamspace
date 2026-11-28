@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neon_app::crypto::{Envelope, Keyring};
+use neon_app::jobs::WorkerConfig;
 use neon_app::mail::Recipient;
 use neon_app::settings::{Change, registry};
 use neon_domain::settings::Pinned;
@@ -59,6 +60,8 @@ enum Silent {
     Handshake,
     /// Before its greeting.
     Greeting,
+    /// After the mail, instead of answering `QUIT`.
+    Quit,
 }
 
 /// An SMTP server for tests. It offers sign-in by `mechanisms`, of which it takes PLAIN and
@@ -72,6 +75,8 @@ struct Fake {
     /// Answers a connection with a 554 rather than a greeting.
     turn_away: bool,
     silent: Silent,
+    /// How long it checks a mail, having taken it, before it answers the mail's last line.
+    answers_mail_after: Duration,
     refuse: Option<&'static str>,
     seen: Mutex<Seen>,
 }
@@ -220,8 +225,13 @@ impl Fake {
                     data.push_str(&line);
                 }
                 self.seen().messages.push(data);
+                tokio::time::sleep(self.answers_mail_after).await;
                 say(&mut stream, "250 2.0.0 Ok: queued").await;
             } else if upper == "QUIT" {
+                if self.silent == Silent::Quit {
+                    hold(stream).await;
+                    return None;
+                }
                 say(&mut stream, "221 2.0.0 Bye").await;
                 return None;
             } else {
@@ -355,6 +365,7 @@ fn plain() -> Fake {
         names: Names::Any,
         turn_away: false,
         silent: Silent::Never,
+        answers_mail_after: Duration::ZERO,
         refuse: None,
         seen: Mutex::default(),
     }
@@ -412,6 +423,8 @@ async fn mailer_for(
         .expect("valid settings");
     let mut mailer = SmtpMailer::new(Arc::new(settings));
     mailer.timeout = Duration::from_secs(5);
+    mailer.hand_over = Duration::from_secs(10);
+    mailer.deadline = Duration::from_secs(15);
     mailer
 }
 
@@ -942,6 +955,88 @@ async fn a_server_that_never_greets_is_given_up_on(pool: PgPool) {
     assert!(said.contains("no greeting within 1s"), "{said}");
     assert!(!said.contains("mail.tls to tls"), "it is set so: {said}");
     assert!(fake.seen().greetings.is_empty());
+}
+
+/// A relay may check a mail at length before it answers the mail's last line, and one given
+/// up on then may deliver it all the same, to have it sent again by the next try. That answer
+/// is waited for longer than any other step's.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_slow_answer_to_the_mail_is_waited_for_and_the_mail_goes_once(pool: PgPool) {
+    let (port, fake) = Fake {
+        answers_mail_after: Duration::from_secs(2),
+        ..plain()
+    }
+    .start()
+    .await;
+    let mut mailer = mailer(pool, port, "none", None).await;
+    mailer.timeout = Duration::from_secs(1);
+
+    send(&mailer, &hello()).await.expect("sent");
+
+    assert_eq!(fake.seen().messages.len(), 1);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_server_that_never_answers_the_mail_is_given_up_on(pool: PgPool) {
+    let (port, _fake) = Fake {
+        answers_mail_after: Duration::from_secs(60),
+        ..plain()
+    }
+    .start()
+    .await;
+    let mut mailer = mailer(pool, port, "none", None).await;
+    mailer.hand_over = Duration::from_secs(1);
+
+    let said = retried(send(&mailer, &hello()).await);
+
+    assert!(said.contains("did not take the mail within 1s"), "{said}");
+}
+
+/// Once the mail is taken, the goodbye is not waited for long, whatever a step may take.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_server_silent_after_taking_the_mail_is_left_soon(pool: PgPool) {
+    let (port, fake) = Fake {
+        silent: Silent::Quit,
+        ..plain()
+    }
+    .start()
+    .await;
+    let mut mailer = mailer(pool, port, "none", None).await;
+    mailer.timeout = Duration::from_secs(60);
+    let started = Instant::now();
+
+    send(&mailer, &hello()).await.expect("sent");
+
+    assert!(started.elapsed() < QUIT_TIMEOUT + Duration::from_secs(2));
+    assert_eq!(fake.seen().messages.len(), 1);
+}
+
+/// Steps that each finish in time may still add up past the job worker's limit on a run,
+/// which cancels the send before its failure is recorded: the send gives up first, and says
+/// so.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_send_past_its_deadline_is_given_up_on_and_says_so(pool: PgPool) {
+    let (port, _fake) = Fake {
+        silent: Silent::Greeting,
+        ..plain()
+    }
+    .start()
+    .await;
+    let mut mailer = mailer(pool, port, "none", None).await;
+    mailer.deadline = Duration::from_secs(1);
+
+    let said = retried(send(&mailer, &hello()).await);
+
+    assert!(said.contains("the send did not finish within 1s"), "{said}");
+}
+
+#[test]
+fn a_send_ends_before_the_job_worker_cancels_it() {
+    assert!(SEND_TIMEOUT < WorkerConfig::default().run_timeout);
+    // Looking the host up, connecting, the TLS handshake or STARTTLS, the greeting and signing
+    // in, then the hand-over and the goodbye: a send to a host whose first address answers has
+    // room for every step's whole time.
+    assert!(5 * STEP_TIMEOUT + HAND_OVER_TIMEOUT + QUIT_TIMEOUT < SEND_TIMEOUT);
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
