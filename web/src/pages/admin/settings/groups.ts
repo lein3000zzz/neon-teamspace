@@ -98,7 +98,12 @@ const LAYOUT: readonly Layout[] = [
   {
     slug: "oauth",
     prefixes: ["oauth"],
-    order: ["oauth.registration", "oauth.access_token_ttl", "oauth.refresh_token_ttl"],
+    order: [
+      "oauth.registration",
+      "oauth.full_access",
+      "oauth.access_token_ttl",
+      "oauth.refresh_token_ttl",
+    ],
   },
   { slug: "webhooks", prefixes: ["webhooks"] },
   {
