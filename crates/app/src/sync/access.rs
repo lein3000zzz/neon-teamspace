@@ -119,6 +119,32 @@ impl AccessChange {
         }
     }
 
+    /// Whether the change may concern a connection that works in `covers`, the workspaces
+    /// `principal` reaches that its identity is in, as last read: a change for everyone in a
+    /// workspace concerns it in one of those alone, so that one with every workspace or full
+    /// access does not look again at each change anywhere on the instance; any other, as
+    /// [`concerns_principal`](Self::concerns_principal) says, as a change for its identity
+    /// may be their joining a workspace it does not cover yet.
+    pub fn concerns_covering(&self, principal: &Principal, covers: &HashSet<Uuid>) -> bool {
+        match *self {
+            Self::Pages {
+                workspace_id,
+                user_id: None,
+                ..
+            }
+            | Self::Teamspace {
+                workspace_id,
+                user_id: None,
+                ..
+            }
+            | Self::Workspace {
+                workspace_id,
+                user_id: None,
+            } => covers.contains(&workspace_id) && principal.reaches(workspace_id),
+            _ => self.concerns_principal(principal),
+        }
+    }
+
     /// The page whose subtree the change is to, if it is to one.
     pub(crate) fn subtree(&self) -> Option<Uuid> {
         match *self {
@@ -340,5 +366,64 @@ mod tests {
             .concerns_principal(&several)
         );
         assert!(AccessChange::Agents.concerns_principal(&several));
+    }
+
+    #[test]
+    fn a_change_for_everyone_concerns_a_wide_connection_only_where_it_covers() {
+        let (covered, elsewhere) = (WORKSPACE, Uuid::from_u128(6));
+        let covers = HashSet::from([covered]);
+        let grant = Some(Uuid::from_u128(5));
+        for reach in [Reach::Workspaces(WorkspaceScope::All), Reach::Account] {
+            let wide = reaching(UserKind::Human, reach, grant, true);
+            let trashed = |workspace_id| AccessChange::Pages {
+                workspace_id,
+                page_id: Uuid::from_u128(9),
+                user_id: None,
+            };
+            let deleted = |workspace_id| AccessChange::Workspace {
+                workspace_id,
+                user_id: None,
+            };
+            let opened = |workspace_id| AccessChange::Teamspace {
+                workspace_id,
+                teamspace_id: Uuid::from_u128(10),
+                user_id: None,
+            };
+            for change in [trashed(covered), deleted(covered), opened(covered)] {
+                assert!(change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            // Anywhere else on the instance, it reaches but does not cover.
+            for change in [trashed(elsewhere), deleted(elsewhere), opened(elsewhere)] {
+                assert!(change.concerns_principal(&wide), "{change:?}");
+                assert!(!change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            // Joining a workspace it does not cover yet, and what is the identity's or the
+            // settings', concern it wherever.
+            for change in [
+                AccessChange::Workspace {
+                    workspace_id: elsewhere,
+                    user_id: Some(wide.user.id),
+                },
+                AccessChange::Pages {
+                    workspace_id: elsewhere,
+                    page_id: Uuid::from_u128(9),
+                    user_id: Some(wide.user.id),
+                },
+                AccessChange::Account {
+                    user_id: wide.user.id,
+                },
+                AccessChange::Agents,
+            ] {
+                assert!(change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            assert!(
+                !AccessChange::Workspace {
+                    workspace_id: elsewhere,
+                    user_id: Some(Uuid::from_u128(8)),
+                }
+                .concerns_covering(&wide, &covers),
+                "someone else's"
+            );
+        }
     }
 }

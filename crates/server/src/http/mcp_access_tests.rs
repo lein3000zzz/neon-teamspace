@@ -1047,3 +1047,39 @@ async fn past_the_span_my_tasks_reads_the_workspaces_it_lists(pool: PgPool) {
     client.close().await;
     finish(&state, server).await;
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_wide_session_looks_again_at_changes_in_its_own_workspaces_alone(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let page_a = page_in(&t.ada, &t.workspace, "Plan").await;
+    let theirs = workspace(&t.cy, "Cy's").await;
+    let page_theirs = page_in(&t.cy, &theirs, "Not Ada's").await;
+    let token = connect_as_person(&app, &t.ada, json!({"access": "full"}), &["read"]).await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+    client.ok("whoami", json!({})).await;
+    let trash = async |by: &Browser<'_>, page: &str| {
+        let trashed = by
+            .post(&format!("/api/v1/pages/{page}/trash"), json!({}))
+            .await;
+        assert!(trashed.status.is_success(), "{}", trashed.body);
+    };
+    let before = state.mcp.session_looks();
+
+    // A page trashed in a workspace Ada is not in, which full access reaches, concerns her
+    // session not.
+    trash(&t.cy, &page_theirs).await;
+    sleep(std::time::Duration::from_millis(300)).await;
+    // One trashed in hers does.
+    trash(&t.ada, &page_a).await;
+    eventually("the session to look again", || async {
+        state.mcp.session_looks() > before
+    })
+    .await;
+    sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(state.mcp.session_looks(), before + 1);
+    client.close().await;
+    finish(&state, server).await;
+}

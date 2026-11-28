@@ -195,6 +195,12 @@ impl Mcp {
         self.inner.sessions.tasks_running()
     }
 
+    /// How many times a session was looked at again.
+    #[cfg(test)]
+    pub(crate) fn session_looks(&self) -> usize {
+        self.inner.sessions.looks()
+    }
+
     /// How many subscriptions the sessions hold together.
     pub fn subscription_count(&self) -> usize {
         self.inner.sessions.subscriptions()
@@ -324,7 +330,7 @@ pub(crate) async fn serve(State(state): State<AppState>, request: Request) -> Re
             .get(HEADER_SESSION_ID)
             .and_then(|value| value.to_str().ok())
     {
-        opening.open(id, principal);
+        opening.open(id, principal).await;
     }
     track(response, activity).await
 }

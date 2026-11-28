@@ -31,9 +31,15 @@
 //!   a connection to several workspaces follows the workspaces it reaches now. A request on
 //!   a session that the gate refuses makes it look again at that session, so one whose
 //!   token expired ends at its next request. Every [`REVALIDATE`] it looks so at every
-//!   session, for what no change tells of.
+//!   session, for what no change tells of. A change for everyone in a workspace, a page
+//!   trashed or moved, a teamspace's access changed, concerns a spanning session only in
+//!   the workspaces it covers, those it reaches that its identity is in, which it reads as
+//!   it opens and at each look: one with every workspace or full access reaches every
+//!   workspace of the instance, and would otherwise look again at each such change anywhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -64,7 +70,7 @@ use uuid::Uuid;
 
 use super::Services;
 use super::resources;
-use super::tools::ToolError;
+use super::tools::{ToolError, spans};
 use super::watch::{self, Watch};
 
 /// How often every session is looked at again, as an access change would make it.
@@ -162,6 +168,9 @@ pub(crate) struct Sessions {
     tasks: TaskTracker,
     /// Stops the watcher: a child of the transport's token, which stops it too.
     watching: CancellationToken,
+    /// How many times a session was looked at again.
+    #[cfg(test)]
+    looks: AtomicUsize,
 }
 
 /// One of the transport's session workers, and when it was made.
@@ -266,6 +275,9 @@ impl State {
 /// A session's identity, use and subscriptions.
 struct Binding {
     principal: Principal,
+    /// For a spanning session, the workspaces it reaches that its identity is in, as last
+    /// read; `None` for one in one workspace, and while they cannot be read.
+    covers: Option<HashSet<Uuid>>,
     /// When a request last came or ended.
     seen: Instant,
     /// Requests in flight and streams open.
@@ -273,6 +285,16 @@ struct Binding {
     /// A refused request made the watcher look again at it, and it has not finished.
     checking: bool,
     watches: HashMap<String, Watch>,
+}
+
+impl Binding {
+    /// Whether `change` may concern the session: see the module docs.
+    fn concerned_by(&self, change: &AccessChange) -> bool {
+        match &self.covers {
+            Some(covers) => change.concerns_covering(&self.principal, covers),
+            None => change.concerns_principal(&self.principal),
+        }
+    }
 }
 
 /// A session being opened, counted against the bounds. Dropped without opening, it no
@@ -286,7 +308,8 @@ pub(crate) struct Opening {
 impl Opening {
     /// The session `id`, which the transport answered `initialize` with, bound to
     /// `principal`.
-    pub(crate) fn open(self, id: &str, principal: Principal) {
+    pub(crate) async fn open(self, id: &str, principal: Principal) {
+        let covers = self.sessions.covers(&principal).await;
         let live = self.sessions.workers().get(id).map(|_| SessionId::from(id));
         let mut state = self.sessions.state();
         if let Some(id) = live {
@@ -295,6 +318,7 @@ impl Opening {
                 id,
                 Binding {
                     principal,
+                    covers,
                     seen: Instant::now(),
                     active: 0,
                     checking: false,
@@ -347,6 +371,8 @@ impl Sessions {
             state: Mutex::new(State::default()),
             tasks: TaskTracker::new(),
             watching: stop.child_token(),
+            #[cfg(test)]
+            looks: AtomicUsize::new(0),
         });
         sessions.tasks.spawn(watch(
             Arc::downgrade(&sessions),
@@ -393,6 +419,33 @@ impl Sessions {
     #[cfg(test)]
     pub(crate) fn tasks_running(&self) -> usize {
         self.tasks.len()
+    }
+
+    /// How many times a session was looked at again.
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> usize {
+        self.looks.load(Ordering::SeqCst)
+    }
+
+    /// The workspaces a spanning connection of `principal` covers, those it reaches that its
+    /// identity is in; `None` for one in one workspace, and when they cannot be read, which
+    /// leaves every change to a workspace it reaches concerning it.
+    async fn covers(&self, principal: &Principal) -> Option<HashSet<Uuid>> {
+        if !spans(principal) {
+            return None;
+        }
+        match self.services.workspaces.list_workspaces(principal).await {
+            Ok(listed) => Some(
+                listed
+                    .into_iter()
+                    .map(|(workspace, _)| workspace.id)
+                    .collect(),
+            ),
+            Err(error) => {
+                warn!(%error, "cannot read the workspaces an MCP session covers");
+                None
+            }
+        }
     }
 
     /// Counts a session `principal` is opening, if the bounds leave room for it. At the
@@ -543,13 +596,13 @@ impl Sessions {
         }
     }
 
-    /// Looks again at the sessions whose principal `concerned` says to.
-    async fn recheck(&self, concerned: impl Fn(&Principal) -> bool) {
+    /// Looks again at the sessions `concerned` says to.
+    async fn recheck(&self, concerned: impl Fn(&Binding) -> bool) {
         let sessions: Vec<(SessionId, Principal)> = self
             .state()
             .bound
             .iter()
-            .filter(|(_, binding)| concerned(&binding.principal))
+            .filter(|(_, binding)| concerned(binding))
             .map(|(id, binding)| (id.clone(), binding.principal.clone()))
             .collect();
         futures_util::stream::iter(sessions)
@@ -564,6 +617,8 @@ impl Sessions {
     /// principal found now, and follows again the tasks of a connection whose workspaces
     /// changed.
     async fn look_again(&self, id: SessionId, principal: Principal) {
+        #[cfg(test)]
+        self.looks.fetch_add(1, Ordering::SeqCst);
         let s = &self.services;
         let fresh = match s.auth.refresh(&principal).await {
             Ok(fresh) => fresh,
@@ -602,17 +657,21 @@ impl Sessions {
             }
             return;
         }
+        let covers = self.covers(&fresh).await;
         let watched: Vec<(String, resources::Resource, Vec<Uuid>, Peer<RoleServer>)> = {
             let mut state = self.state();
             let Some(binding) = state.bound.get_mut(&id) else {
                 return;
             };
             binding.principal = fresh.clone();
+            binding.covers = covers;
+            for watch in binding.watches.values() {
+                watch.read_as(&fresh);
+            }
             binding
                 .watches
                 .iter()
                 .map(|(uri, watch)| {
-                    watch.read_as(&fresh);
                     (
                         uri.clone(),
                         watch.resource,
@@ -716,9 +775,8 @@ async fn watch(
                 // as, which concerns people too.
                 let everyone = changes.contains(&AccessChange::Agents);
                 sessions
-                    .recheck(|principal| {
-                        everyone
-                            || changes.iter().any(|change| change.concerns_principal(principal))
+                    .recheck(|binding| {
+                        everyone || changes.iter().any(|change| binding.concerned_by(change))
                     })
                     .await;
             }
@@ -844,6 +902,7 @@ mod tests {
     fn binding(seen: Instant, active: usize) -> Binding {
         Binding {
             principal: principal(),
+            covers: None,
             seen,
             active,
             checking: false,
