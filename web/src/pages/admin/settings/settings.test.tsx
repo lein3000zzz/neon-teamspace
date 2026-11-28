@@ -1007,7 +1007,7 @@ describe("the mail status", () => {
     expect(tests).toBe(0);
   });
 
-  it("says at the address why the server refused it, until it changes", async () => {
+  it("says at the address why the server refused it, calling it wrong only when it is", async () => {
     settings(ALL, ready);
     server.use(
       http.post("/api/v1/admin/mail/test", () =>
@@ -1042,7 +1042,10 @@ describe("the mail status", () => {
     expect(await mailRegion().findByRole("alert")).toHaveTextContent(
       "Too many attempts. Try again in 20 seconds.",
     );
-    expect(to).toHaveAttribute("aria-invalid", "true");
+    expect(to).toHaveAccessibleDescription(
+      expect.stringContaining("Too many attempts. Try again in 20 seconds."),
+    );
+    expect(to).not.toHaveAttribute("aria-invalid");
   });
 
   it("asks again how a test mail went until the status changes, then stops", async () => {

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { settingsQuery, useSendTestMail, type MailStatus } from "@/api/admin";
+import { hasCode } from "@/api/errors";
 import { errorText } from "@/components/feedback/error-notice";
 import { Field } from "@/components/forms/field";
 import { Chip, ChipList } from "@/components/nodes/chip";
@@ -29,7 +30,8 @@ function outcome(mail: MailStatus): string {
  * server started, and a test mail to an address the admin picks, their own
  * unless they type another. Mail goes through the job queue, so after a test
  * the settings are read again every few seconds until the status changes, for
- * a minute at most. Whatever keeps a test from going shows at the address.
+ * a minute at most. Whatever keeps a test from going shows at the address, which
+ * is marked invalid only when it is the address that is wrong.
  */
 export function MailStatusPanel({ mail }: { mail: MailStatus }) {
   const me = useMe();
@@ -54,6 +56,7 @@ export function MailStatusPanel({ mail }: { mail: MailStatus }) {
 
   const failure = mail.last_failure ?? undefined;
   const refused = test.isError ? errorText(test.error) : undefined;
+  const badAddress = problem !== undefined || hasCode(test.error, "invalid_email");
   const sendTest = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!mail.configured || test.isPending) {
@@ -109,7 +112,13 @@ export function MailStatusPanel({ mail }: { mail: MailStatus }) {
         </KeyValueRow>
       </KeyValueList>
       <form noValidate onSubmit={sendTest} className="grid gap-3">
-        <Field label={copy.testTo} hint={copy.testToHint} error={problem ?? refused} announce>
+        <Field
+          label={copy.testTo}
+          hint={copy.testToHint}
+          error={problem ?? refused}
+          invalid={badAddress}
+          announce
+        >
           {(control) => (
             <div className="flex flex-wrap gap-3">
               <Input
