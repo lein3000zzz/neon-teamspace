@@ -336,10 +336,10 @@ MCP clients and other programs connect through an OAuth 2.1 server, which
   account over or keep itself alive stays with a browser session: changing the password or
   email, listing or ending sessions, making or revoking API tokens, agents' tokens and
   connected apps, deleting the account, deleting or handing over a workspace, the admin
-  pages' account work and browser-only settings, and updating the server. Each refuses it
-  with `403 forbidden`, and the refusal is logged with the grant's id. It is offered while
-  `oauth.full_access` is on, never by default on the consent page, and connected apps narrow
-  it at once.
+  pages' account work and browser-only settings, a test mail to another address than the
+  admin's own, and updating the server. Each refuses it with `403 forbidden`, and the
+  refusal is logged with the grant's id. It is offered while `oauth.full_access` is on,
+  never by default on the consent page, and connected apps narrow it at once.
 - **Bounded registration.** Registering is rate limited by source, an IPv4 address or an
   IPv6 /64, the clients nobody connected are bounded in number for each source and for all
   together, so that one source cannot take the room every other has, and those are removed

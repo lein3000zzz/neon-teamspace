@@ -220,6 +220,7 @@ server's secret settings.
 | Make an account with a password | `POST /api/v1/admin/users` | An account its holder signs in to at a browser. |
 | Change a role, disable or enable an account | `PATCH /api/v1/admin/users/{id}` | Making admins, or locking admins out. |
 | Change a browser-only setting | `PATCH /api/v1/admin/settings` | Secrets, where they go, and what tokens may do, `oauth.full_access` among them. |
+| Send a test mail to another address than the admin's own | `POST /api/v1/admin/mail/test` with `to` | A token that leaked would mail strangers from the instance. |
 | Update the server | `POST /api/v1/admin/updates/apply` | It replaces the running server. |
 | Delete any workspace as an instance admin | `DELETE /api/v1/admin/workspaces/{id}` | It cannot be undone. |
 

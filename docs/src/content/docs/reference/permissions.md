@@ -309,8 +309,8 @@ What stays at a browser is refused it with `403 forbidden`: changing the passwor
 listing or ending sessions, making or revoking API tokens, agents' tokens and connected
 apps, deleting the account, deleting or handing over a workspace, making accounts with a
 password, changing roles or disabling accounts, the settings marked *browser session only*,
-and updating the server. [Access levels](/docs/guides/oauth/#access-levels) gives each with
-its routes and why.
+a test mail to another address than the admin's own, and updating the server.
+[Access levels](/docs/guides/oauth/#access-levels) gives each with its routes and why.
 
 The [MCP server](/docs/guides/agents-over-mcp/) takes tokens inside workspaces and OAuth
 tokens with full access, and refuses a person's API token across the instance. Its tools and
