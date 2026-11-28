@@ -286,31 +286,49 @@ pub fn registry() -> Registry {
                 "Neon Teamspace",
                 "The instance's name, shown in the interface and in mail.",
             )
+            .with_label("Instance name")
             .check(checks::non_blank)
             .check(checks::max_chars(100)),
         )
-        .define(Definition::enumeration(
-            auth::REGISTRATION,
-            RegistrationMode::TEXTS,
-            RegistrationMode::DEFAULT.as_str(),
-            "Who may create an account: anyone (open), people with an invite an admin made \
-             (invite), or nobody but admins, who add accounts themselves (closed).",
-        ))
-        .define(Definition::bool(
-            auth::VERIFY_EMAIL,
-            false,
-            "People who sign up themselves get a link by mail and can sign in once they \
-             open it; an account still unverified after 7 days is removed. Those who sign \
-             up with an invite mailed to them, and accounts admins make, count as verified. \
-             Needs mail set up first: see mail.enabled.",
-        ))
-        .define(Definition::bool(
-            auth::PASSWORD_RESET,
-            true,
-            "Forgotten passwords can be reset with a link mailed to the account, working \
-             once for an hour. Setting the new password signs the account out everywhere. \
-             Works while mail is set up.",
-        ))
+        .define(
+            Definition::enumeration(
+                auth::REGISTRATION,
+                RegistrationMode::TEXTS,
+                RegistrationMode::DEFAULT.as_str(),
+                "Who may create an account: anyone (open), people with an invite an admin made \
+                 (invite), or nobody but admins, who add accounts themselves (closed).",
+            )
+            .with_label("Registration"),
+        )
+        .define(
+            Definition::bool(
+                auth::VERIFY_EMAIL,
+                false,
+                "People who sign up themselves get a link by mail and can sign in once they \
+                 open it; an account still unverified after 7 days is removed. Those who sign \
+                 up with an invite mailed to them, and accounts admins make, count as verified. \
+                 Needs mail set up first: see mail.enabled.",
+            )
+            .with_label("Verify sign-ups")
+            .with_summary(
+                "People who sign up themselves confirm their address by a mailed link \
+                 before they sign in. Needs mail set up.",
+            ),
+        )
+        .define(
+            Definition::bool(
+                auth::PASSWORD_RESET,
+                true,
+                "Forgotten passwords can be reset with a link mailed to the account, working \
+                 once for an hour. Setting the new password signs the account out everywhere. \
+                 Works while mail is set up.",
+            )
+            .with_label("Password reset by mail")
+            .with_summary(
+                "Forgotten passwords can be reset with a link mailed to the account. \
+                 Works while mail is set up.",
+            ),
+        )
         .define(
             Definition::duration(
                 auth::INVITE_TTL,
@@ -318,28 +336,46 @@ pub fn registry() -> Registry {
                 "How long a new invite works, unless the admin making it sets its end. \
                  Applies to invites made from now.",
             )
+            .with_label("Invite lifetime")
             .check(between(Duration::from_secs(3600), MAX_LIFETIME)),
         )
-        .define(Definition::bool(
-            auth::INVITE_EMAIL,
-            true,
-            "Admins can mail an invite to an address, naming themselves; only that address \
-             signs up with it, once, and counts as verified. Works while mail is set up.",
-        ))
-        .define(Definition::bool(
-            auth::REQUESTS,
-            false,
-            "While registration is by invite, people without one can ask for it with a \
-             note. They confirm their address by a mailed link first; admins then approve, \
-             which mails them an invite, or deny. Needs mail set up first: see \
-             mail.enabled.",
-        ))
-        .define(Definition::bool(
-            auth::REQUEST_DENIED_MAIL,
-            true,
-            "Mail people whose request to join an admin denied, saying they may ask again \
-             in 30 days. Off, a denied request just closes.",
-        ))
+        .define(
+            Definition::bool(
+                auth::INVITE_EMAIL,
+                true,
+                "Admins can mail an invite to an address, naming themselves; only that address \
+                 signs up with it, once, and counts as verified. Works while mail is set up.",
+            )
+            .with_label("Invites by mail")
+            .with_summary(
+                "Admins can mail an invite that only its address can use, once. Works \
+                 while mail is set up.",
+            ),
+        )
+        .define(
+            Definition::bool(
+                auth::REQUESTS,
+                false,
+                "While registration is by invite, people without one can ask for it with a \
+                 note. They confirm their address by a mailed link first; admins then approve, \
+                 which mails them an invite, or deny. Needs mail set up first: see \
+                 mail.enabled.",
+            )
+            .with_label("Requests to join")
+            .with_summary(
+                "While registration is by invite, people without one can ask for one, for \
+                 admins to approve or deny. Needs mail set up.",
+            ),
+        )
+        .define(
+            Definition::bool(
+                auth::REQUEST_DENIED_MAIL,
+                true,
+                "Mail people whose request to join an admin denied, saying they may ask again \
+                 in 30 days. Off, a denied request just closes.",
+            )
+            .with_label("Mail denied requests"),
+        )
         .define(
             Definition::integer(
                 auth::MIN_PASSWORD_LENGTH,
@@ -347,6 +383,7 @@ pub fn registry() -> Registry {
                 "The fewest characters a new password has. Passwords set before keep \
                  working.",
             )
+            .with_label("Shortest password")
             .check(|n: &i64| {
                 let (least, most) = MIN_PASSWORD_LENGTH_BOUNDS;
                 if (least..=most).contains(n) {
@@ -363,6 +400,7 @@ pub fn registry() -> Registry {
                 "A browser session unused this long signs out. Applies to sessions in use \
                  from now.",
             )
+            .with_label("Idle sign-out")
             .check(between(session::MIN_TTL, MAX_SESSION_TTL)),
         )
         .define(
@@ -372,16 +410,24 @@ pub fn registry() -> Registry {
                 "A browser session signs out this long after it started, however active it \
                  is. Applies to sessions started from now.",
             )
+            .with_label("Longest session")
             .check(between(session::MIN_TTL, MAX_SESSION_TTL)),
         )
-        .define(Definition::bool(
-            mail::ENABLED,
-            false,
-            "Sends mail through the SMTP server mail.host names. Mail is set up once this is \
-             on and mail.host and mail.from are set. Mail also needs server.public_url, \
-             which its links point to, and secrets.keys, which seals it while it waits in \
-             the queue.",
-        ))
+        .define(
+            Definition::bool(
+                mail::ENABLED,
+                false,
+                "Sends mail through the SMTP server mail.host names. Mail is set up once this is \
+                 on and mail.host and mail.from are set. Mail also needs server.public_url, \
+                 which its links point to, and secrets.keys, which seals it while it waits in \
+                 the queue.",
+            )
+            .with_label("Send mail")
+            .with_summary(
+                "Sends mail through the mail server, once it and the From address are \
+                 set. Mail also needs server.public_url and secrets.keys.",
+            ),
+        )
         .define(
             Definition::string(
                 mail::HOST,
@@ -389,6 +435,7 @@ pub fn registry() -> Registry {
                 "The SMTP server mail goes through, such as smtp.example.com: a host name or \
                  an IP address, without a scheme or port.",
             )
+            .with_label("Mail server")
             .check(rules::check_host)
             .browser_only(),
         )
@@ -399,6 +446,7 @@ pub fn registry() -> Registry {
                 "The SMTP server's port: 587 for starttls, 465 for tls, 25 or a relay's own \
                  for none.",
             )
+            .with_label("Port")
             .check(|port: &i64| {
                 if (1..=65535).contains(port) {
                     Ok(())
@@ -419,6 +467,12 @@ pub fn registry() -> Registry {
                  later, and the server's certificate is always checked. A password is never \
                  sent over a plain connection, except to this host.",
             )
+            .with_label("Security")
+            .with_summary(
+                "starttls upgrades the connection to TLS, tls uses TLS from the start, \
+                 none stays plain, for a relay you trust. A password never crosses a \
+                 plain connection, except to this host.",
+            )
             .browser_only(),
         )
         .define(
@@ -428,13 +482,18 @@ pub fn registry() -> Registry {
                 "The account to sign in to the SMTP server with. Empty for a server that \
                  takes mail without signing in.",
             )
+            .with_label("Username")
             .browser_only(),
         )
-        .define(Definition::secret(
-            mail::PASSWORD,
-            "The password of that account. Saved here, it is kept encrypted, which needs \
-             secrets.keys.",
-        ))
+        .define(
+            Definition::secret(
+                mail::PASSWORD,
+                "The password of that account. Saved here, it is kept encrypted, which needs \
+                 secrets.keys.",
+            )
+            .with_label("Password")
+            .with_summary("The password of that account. Saving it needs secrets.keys."),
+        )
         .define(
             Definition::string(
                 mail::FROM,
@@ -442,6 +501,11 @@ pub fn registry() -> Registry {
                 "The address mail comes from, such as neon@example.com. The SMTP server must \
                  let the account send as it, and its domain needs SPF, DKIM and DMARC records \
                  for mail to arrive.",
+            )
+            .with_label("From address")
+            .with_summary(
+                "The address mail comes from, such as neon@example.com. The mail server \
+                 must let the account send as it.",
             )
             .check(|from: &str| {
                 if from.is_empty() || Email::parse(from).is_ok_and(|email| email.as_str() == from) {
@@ -457,23 +521,34 @@ pub fn registry() -> Registry {
                 "",
                 "The name shown beside the From address. Empty uses instance.name.",
             )
+            .with_label("From name")
             .check(checks::max_chars(100))
             .check(no_control),
         )
-        .define(Definition::bool(
-            mail::NOTIFICATIONS,
-            true,
-            "Mails people about activity that concerns them, while mail is set up: for now, \
-             admins hear of each confirmed request to join. Off, they see requests on the \
-             admin page only.",
-        ))
-        .define(Definition::enumeration(
-            workspaces::CREATION,
-            WorkspaceCreation::TEXTS,
-            WorkspaceCreation::DEFAULT.as_str(),
-            "Who may create a workspace: every account (anyone), or instance admins only \
-             (admins). Workspaces made before a change stay.",
-        ))
+        .define(
+            Definition::bool(
+                mail::NOTIFICATIONS,
+                true,
+                "Mails people about activity that concerns them, while mail is set up: for now, \
+                 admins hear of each confirmed request to join. Off, they see requests on the \
+                 admin page only.",
+            )
+            .with_label("Activity mail")
+            .with_summary(
+                "Mails admins of each confirmed request to join, while mail is set up. \
+                 Off, they see requests on the admin page only.",
+            ),
+        )
+        .define(
+            Definition::enumeration(
+                workspaces::CREATION,
+                WorkspaceCreation::TEXTS,
+                WorkspaceCreation::DEFAULT.as_str(),
+                "Who may create a workspace: every account (anyone), or instance admins only \
+                 (admins). Workspaces made before a change stay.",
+            )
+            .with_label("Who creates workspaces"),
+        )
         .define(
             Definition::integer(
                 workspaces::LIMIT_MEMBERS,
@@ -481,6 +556,11 @@ pub fn registry() -> Registry {
                 "The most people a workspace holds, guests included, unless an instance admin \
                  sets its own limit; 0 is no limit. A workspace at its limit refuses \
                  invitations, accepting them and joining by link; nobody in it is removed.",
+            )
+            .with_label("Members per workspace")
+            .with_summary(
+                "The most people a workspace holds, guests included, unless it has a \
+                 limit of its own; 0 is no limit.",
             )
             .check(not_negative),
         )
@@ -493,6 +573,11 @@ pub fn registry() -> Registry {
                  uploads, and imports that bring files; nothing in it is removed, and its \
                  pages stay editable.",
             )
+            .with_label("Storage per workspace (bytes)")
+            .with_summary(
+                "The most bytes a workspace's files take, unless it has a limit of its \
+                 own; 0 is no limit.",
+            )
             .check(not_negative),
         )
         .define(
@@ -504,26 +589,46 @@ pub fn registry() -> Registry {
                  makes no more; none it has is removed. People count against \
                  workspaces.limits.members instead.",
             )
+            .with_label("Agents per workspace")
+            .with_summary(
+                "The most agents and integrations a workspace has, unless it has a limit \
+                 of its own; 0 is no limit.",
+            )
             .check(not_negative),
         )
-        .define(Definition::set(
-            mcp::IDENTITIES,
-            IdentityMode::TEXTS,
-            IdentityMode::DEFAULT,
-            "Whom MCP clients may act as: the person who connects them (user), one of that \
-             person's agents (agent), or both. Without user, /mcp refuses people's tokens, \
-             OAuth's consent offers no acting as oneself, and the OAuth connections acting as \
-             people stop. Without agent, nobody makes agents and every agent's API tokens and \
-             OAuth connections are refused. What either leaves out works again once it is \
-             back.",
-        ))
-        .define(Definition::bool(
-            oauth::REGISTRATION,
-            true,
-            "MCP clients and other programs may register themselves with the OAuth server \
-             (RFC 7591 dynamic client registration), as they do before a person first \
-             connects them. Off, none registers; those registered keep working.",
-        ))
+        .define(
+            Definition::set(
+                mcp::IDENTITIES,
+                IdentityMode::TEXTS,
+                IdentityMode::DEFAULT,
+                "Whom MCP clients may act as: the person who connects them (user), one of that \
+                 person's agents (agent), or both. Without user, /mcp refuses people's tokens, \
+                 OAuth's consent offers no acting as oneself, and the OAuth connections acting as \
+                 people stop. Without agent, nobody makes agents and every agent's API tokens and \
+                 OAuth connections are refused. What either leaves out works again once it is \
+                 back.",
+            )
+            .with_label("MCP clients act as")
+            .with_summary(
+                "Whom MCP clients may act as: the person who connects them (user), one of \
+                 their agents (agent), or both. Leaving one out refuses every token and \
+                 connection that acts as it.",
+            ),
+        )
+        .define(
+            Definition::bool(
+                oauth::REGISTRATION,
+                true,
+                "MCP clients and other programs may register themselves with the OAuth server \
+                 (RFC 7591 dynamic client registration), as they do before a person first \
+                 connects them. Off, none registers; those registered keep working.",
+            )
+            .with_label("Client registration")
+            .with_summary(
+                "MCP clients and other programs may register themselves with the OAuth \
+                 server before they first connect. Off, those registered keep working.",
+            ),
+        )
         .define(
             Definition::bool(
                 oauth::FULL_ACCESS,
@@ -535,6 +640,12 @@ pub fn registry() -> Registry {
                  or connected apps. Off, the consent page offers workspace access alone, and \
                  the connections given full access stop until it is back on.",
             )
+            .with_label("Full access")
+            .with_summary(
+                "People may give a client full access, acting as them anywhere on this \
+                 server but for what only a browser does. Off, the connections given it \
+                 stop until it is back on.",
+            )
             .browser_only(),
         )
         .define(
@@ -543,6 +654,11 @@ pub fn registry() -> Registry {
                 DEFAULT_ACCESS_TTL,
                 "How long an OAuth access token works. A client gets a new one with its \
                  refresh token. Applies to tokens issued from now.",
+            )
+            .with_label("Access token lifetime")
+            .with_summary(
+                "How long an OAuth access token works. A client renews it with its \
+                 refresh token.",
             )
             .check(between(ACCESS_TTL_BOUNDS.0, ACCESS_TTL_BOUNDS.1)),
         )
@@ -555,6 +671,11 @@ pub fn registry() -> Registry {
                  again. Longer than oauth.access_token_ttl. Applies to tokens issued from \
                  now.",
             )
+            .with_label("Refresh token lifetime")
+            .with_summary(
+                "How long an OAuth refresh token works, longer than an access token. A \
+                 client unused this long connects again.",
+            )
             .check(between(REFRESH_TTL_BOUNDS.0, REFRESH_TTL_BOUNDS.1)),
         )
         .define(
@@ -564,6 +685,11 @@ pub fn registry() -> Registry {
                 "The most OAuth clients that nobody has connected there may be at once, as \
                  anyone may register one. Past it, registering waits until the hourly \
                  cleanup removes some; clients people connected never count.",
+            )
+            .with_label("Unused clients")
+            .with_summary(
+                "The most OAuth clients nobody has connected there may be at once. Past \
+                 it, registering waits for the hourly cleanup.",
             )
             .check(within_unused_clients_bounds),
         )
@@ -577,6 +703,11 @@ pub fn registry() -> Registry {
                  cleanup removes them, so that no one place takes all of \
                  oauth.max_unused_clients.",
             )
+            .with_label("Unused clients per address")
+            .with_summary(
+                "The most OAuth clients nobody has connected that one IPv4 address, or \
+                 one IPv6 /64 network, may have registered at once.",
+            )
             .check(within_unused_clients_bounds),
         )
         .define(
@@ -586,6 +717,11 @@ pub fn registry() -> Registry {
                 "How long an OAuth client that nobody connected, or whose connections all \
                  ended, is kept after it registered or was last used, before the hourly \
                  cleanup removes it.",
+            )
+            .with_label("Keep unused clients for")
+            .with_summary(
+                "How long an OAuth client nobody connected, or whose connections all \
+                 ended, is kept before the hourly cleanup removes it.",
             )
             .check(between(
                 UNUSED_CLIENT_TTL_BOUNDS.0,
@@ -600,6 +736,11 @@ pub fn registry() -> Registry {
                  One more is refused until one ends: a client closes it, it idles out, or what \
                  it acts as stops working.",
             )
+            .with_label("Sessions on the server")
+            .with_summary(
+                "The most MCP sessions this server holds at once. One more is refused \
+                 until one ends.",
+            )
             .check(between_counts(1, 100_000)),
         )
         .define(
@@ -609,6 +750,11 @@ pub fn registry() -> Registry {
                 "The most MCP sessions one person or agent holds at once on this server. One \
                  more ends their session used least recently that has no request or stream \
                  open, or is refused while each of theirs is in use.",
+            )
+            .with_label("Sessions per person or agent")
+            .with_summary(
+                "The most MCP sessions one person or agent holds at once. One more ends \
+                 their idle session used least recently, or is refused.",
             )
             .check(between_counts(1, 1000)),
         )
@@ -620,6 +766,11 @@ pub fn registry() -> Registry {
                  their agents together, so nobody takes every session through agents of \
                  theirs. One more is refused until one of theirs ends.",
             )
+            .with_label("Sessions per person, with agents")
+            .with_summary(
+                "The most MCP sessions one person holds at once, with their agents' \
+                 together. One more is refused until one ends.",
+            )
             .check(between_counts(1, 10_000)),
         )
         .define(
@@ -629,6 +780,11 @@ pub fn registry() -> Registry {
                 "How long an MCP session lasts without a request and without an open stream, \
                  then ends with its subscriptions. A client starts a new one when it comes \
                  back. A change applies to every session at once.",
+            )
+            .with_label("Idle session timeout")
+            .with_summary(
+                "How long an MCP session lasts without a request or an open stream. A \
+                 change applies to every session at once.",
             )
             .check(between(
                 Duration::from_secs(1),
@@ -641,6 +797,11 @@ pub fn registry() -> Registry {
                 Duration::from_secs(2),
                 "How often, at most, an MCP session is told that one resource it subscribes to \
                  changed. Changes meanwhile are told together, once the interval is over.",
+            )
+            .with_label("Change notices at most every")
+            .with_summary(
+                "How often, at most, an MCP session hears that a resource it subscribes \
+                 to changed. Changes meanwhile are told together.",
             )
             .check(between(
                 Duration::from_millis(100),
@@ -659,6 +820,12 @@ pub fn registry() -> Registry {
                  every delivery. Cloud metadata, multicast, broadcast, reserved and \
                  unspecified addresses stay refused either way.",
             )
+            .with_label("Private network addresses")
+            .with_summary(
+                "Lets outgoing webhooks reach the addresses of a private network, such as \
+                 a service beside the server. Cloud metadata and reserved addresses stay \
+                 refused.",
+            )
             .browser_only(),
         )
         .define(
@@ -668,6 +835,12 @@ pub fn registry() -> Registry {
                 "How long a page stays in the trash, with the pages trashed along with it, \
                  before the hourly cleanup deletes it for good. Until then, those who could \
                  edit it restore it. Applies to the whole trash at the next cleanup.",
+            )
+            .with_label("Keep trashed pages for")
+            .with_summary(
+                "How long a page stays in the trash, where those who could edit it restore \
+                 it, before the hourly cleanup deletes it for good. A change applies to the \
+                 whole trash.",
             )
             .check(between(MIN_TRASH_RETENTION, MAX_TRASH_RETENTION)),
         )
@@ -679,6 +852,11 @@ pub fn registry() -> Registry {
                  each time the server saves it changed. Older versions thin out to one a day, \
                  then one a week; the hourly cleanup applies it to every page.",
             )
+            .with_label("Keep every version for")
+            .with_summary(
+                "How long every version of a page is kept; older ones thin out to one a \
+                 day, then one a week. The hourly cleanup applies a change to every page.",
+            )
             .check(between(HISTORY_BOUNDS.0, HISTORY_BOUNDS.1)),
         )
         .define(
@@ -688,6 +866,11 @@ pub fn registry() -> Registry {
                 "Until how old a page keeps the latest version of each day, once older than \
                  history.keep_all; older still, it keeps that of each week, Monday to Sunday, \
                  UTC's days and weeks. At least history.keep_all.",
+            )
+            .with_label("Keep daily versions for")
+            .with_summary(
+                "Until how old a page keeps the latest version of each day; older, it \
+                 keeps that of each week. At least as long as every version is kept.",
             )
             .check(between(HISTORY_BOUNDS.0, HISTORY_BOUNDS.1)),
         )
@@ -699,16 +882,28 @@ pub fn registry() -> Registry {
                  always stays. A page that keeps one more is thinned at once, as the cleanup \
                  would thin it.",
             )
+            .with_label("Versions per page")
+            .with_summary(
+                "The most versions a page keeps, the latest, however young; the latest \
+                 one always stays.",
+            )
             .check(between_counts(1, 100_000)),
         )
-        .define(Definition::bool(
-            notifications::MAIL,
-            false,
-            "Mails people of their inbox: of each notification still unread a while after it \
-             came, those that come close together in one mail, or a digest every few hours, as \
-             each person's preference says, and never what they may no longer see. Every mail \
-             has a link that stops it without signing in. Needs mail set up.",
-        ))
+        .define(
+            Definition::bool(
+                notifications::MAIL,
+                false,
+                "Mails people of their inbox: of each notification still unread a while after it \
+                 came, those that come close together in one mail, or a digest every few hours, as \
+                 each person's preference says, and never what they may no longer see. Every mail \
+                 has a link that stops it without signing in. Needs mail set up.",
+            )
+            .with_label("Inbox mail")
+            .with_summary(
+                "Mails people what is unread in their inbox, as each person's preference \
+                 says, with a link that stops it. Needs mail set up.",
+            ),
+        )
         .define(
             Definition::duration(
                 notifications::MAIL_DELAY,
@@ -717,6 +912,11 @@ pub fn registry() -> Registry {
                  who want a mail for each: one read meanwhile, in the app or over MCP, is not \
                  mailed. Those that come while a mail waits go in it once they too have \
                  waited, or in the next, which goes 15 minutes after the last at the soonest.",
+            )
+            .with_label("Mail unread notifications after")
+            .with_summary(
+                "How long a notification waits unread before its own mail goes. One read \
+                 meanwhile is not mailed.",
             )
             .check(between(Duration::ZERO, Duration::from_secs(24 * 3600))),
         )
@@ -727,6 +927,7 @@ pub fn registry() -> Registry {
                 "How often, at most, those who want a digest get one, of what came to their \
                  inbox since the last and is still unread.",
             )
+            .with_label("Digests at most every")
             .check(between(
                 Duration::from_secs(3600),
                 Duration::from_secs(7 * 24 * 3600),
@@ -742,6 +943,12 @@ pub fn registry() -> Registry {
                  S3-compatible store such as SeaweedFS. Applies to files uploaded from now; \
                  the files kept before stay where they were, so move them with it.",
             )
+            .with_label("File storage")
+            .with_summary(
+                "Where uploaded files are kept: local, under the server's data directory, \
+                 or s3, in an S3-compatible bucket. Files kept before stay where they \
+                 were, so move them with it.",
+            )
             .browser_only(),
         )
         .define(
@@ -751,6 +958,11 @@ pub fn registry() -> Registry {
                 "The S3-compatible store's URL, such as http://seaweedfs:8333; empty for \
                  Amazon S3, whose endpoint comes from attachments.s3.region. http is for a \
                  store on a network you trust.",
+            )
+            .with_label("S3 endpoint")
+            .with_summary(
+                "The S3-compatible store's URL, such as http://seaweedfs:8333; empty for \
+                 Amazon S3.",
             )
             .check(check_endpoint)
             .browser_only(),
@@ -762,6 +974,7 @@ pub fn registry() -> Registry {
                 "The bucket files are kept in, which must exist. Needed while \
                  attachments.storage is s3.",
             )
+            .with_label("Bucket")
             .check(checks::max_chars(63))
             .check(no_control)
             .browser_only(),
@@ -773,6 +986,7 @@ pub fn registry() -> Registry {
                 "The bucket's region. Stores other than Amazon's take any, usually \
                  us-east-1.",
             )
+            .with_label("Region")
             .check(checks::non_blank)
             .check(checks::max_chars(64))
             .browser_only(),
@@ -784,14 +998,19 @@ pub fn registry() -> Registry {
                 "The access key that signs requests to the store, with \
                  attachments.s3.secret_access_key.",
             )
+            .with_label("Access key ID")
             .check(no_control)
             .browser_only(),
         )
-        .define(Definition::secret(
-            attachments::S3_SECRET_ACCESS_KEY,
-            "The secret of that access key. Saved here, it is kept encrypted, which needs \
-             secrets.keys.",
-        ))
+        .define(
+            Definition::secret(
+                attachments::S3_SECRET_ACCESS_KEY,
+                "The secret of that access key. Saved here, it is kept encrypted, which needs \
+                 secrets.keys.",
+            )
+            .with_label("Secret access key")
+            .with_summary("The secret of that access key. Saving it needs secrets.keys."),
+        )
         .define(
             Definition::bool(
                 attachments::S3_PATH_STYLE,
@@ -799,6 +1018,11 @@ pub fn registry() -> Registry {
                 "Names the bucket in the URL's path, http://store/bucket/key, as SeaweedFS, \
                  MinIO and most other stores want. Off, it names it in the host, \
                  http://bucket.store/key, as Amazon S3 prefers.",
+            )
+            .with_label("Path-style URLs")
+            .with_summary(
+                "Names the bucket in the URL's path, as SeaweedFS, MinIO and most stores \
+                 want. Off, it names it in the host, as Amazon S3 prefers.",
             )
             .browser_only(),
         )
@@ -809,6 +1033,7 @@ pub fn registry() -> Registry {
                 "The largest file one upload takes, in bytes. A larger one is refused as \
                  it arrives; files uploaded before stay.",
             )
+            .with_label("Largest file (bytes)")
             .check(between_counts(
                 MAX_FILE_BYTES_BOUNDS.0,
                 MAX_FILE_BYTES_BOUNDS.1,
@@ -823,22 +1048,37 @@ pub fn registry() -> Registry {
                  finds it so, before it is deleted for good. Undoing the removal within it \
                  keeps the file; restoring a kept version always does.",
             )
+            .with_label("Keep unused files for")
+            .with_summary(
+                "How long a file that no page, cover or kept version shows any more is \
+                 kept before it is deleted for good.",
+            )
             .check(between(MIN_ORPHAN_GRACE, MAX_ORPHAN_GRACE)),
         )
-        .define(Definition::bool(
-            updates::CHECK,
-            true,
-            "Asks GitHub once a day for the newest release of Neon Teamspace, and when an \
-             admin presses Check now, to show in Admin > Settings beside the server's version. \
-             A check sends GitHub the server's version in its User-Agent, from the server's \
-             address, and nothing else. Off, the server never asks GitHub.",
-        ))
-        .define(Definition::bool(
-            updates::PRERELEASES,
-            false,
-            "Counts pre-releases, such as 0.3.0-rc.1, as newer releases too, to update to \
-             before they are stable. Off, only stable releases count.",
-        ))
+        .define(
+            Definition::bool(
+                updates::CHECK,
+                true,
+                "Asks GitHub once a day for the newest release of Neon Teamspace, and when an \
+                 admin presses Check now, to show in Admin > Settings beside the server's version. \
+                 A check sends GitHub the server's version in its User-Agent, from the server's \
+                 address, and nothing else. Off, the server never asks GitHub.",
+            )
+            .with_label("Check for releases")
+            .with_summary(
+                "Asks GitHub once a day for the newest release, sending only the server's \
+                 version. Off, the server never asks GitHub.",
+            ),
+        )
+        .define(
+            Definition::bool(
+                updates::PRERELEASES,
+                false,
+                "Counts pre-releases, such as 0.3.0-rc.1, as newer releases too, to update to \
+                 before they are stable. Off, only stable releases count.",
+            )
+            .with_label("Count pre-releases"),
+        )
         .define(
             Definition::string(
                 updates::UPDATER_URL,
@@ -846,6 +1086,11 @@ pub fn registry() -> Registry {
                 "Where the server reaches the updater, which updates the stack to a release \
                  when an admin asks in Admin > Settings. The Compose file's updater profile \
                  runs it at http://updater:8080.",
+            )
+            .with_label("Updater address")
+            .with_summary(
+                "Where the server reaches the updater, which updates the stack from here. \
+                 The Compose file's updater profile runs it at http://updater:8080.",
             )
             .check(check_updater_url)
             .browser_only(),
@@ -857,6 +1102,11 @@ pub fn registry() -> Registry {
                  characters, such as the output of openssl rand -hex 32. Empty, no updater is \
                  set up, and Admin > Settings shows the commands to update by hand. Saved \
                  here, it is kept encrypted, which needs secrets.keys.",
+            )
+            .with_label("Updater token")
+            .with_summary(
+                "The updater's NEON_UPDATER_TOKEN, at least 32 characters; empty, no \
+                 updater is set up. Saving it needs secrets.keys.",
             )
             .check(|token: &Secret| check_updater_token(token.expose())),
         )
@@ -1084,6 +1334,47 @@ mod tests {
         assert!(!mail_set_up(&snapshot));
         assert!(snapshot.iter().all(|(_, r)| r.source == Source::Default));
         assert_eq!(registry.check_rules(&snapshot), Ok(()));
+    }
+
+    #[test]
+    fn every_setting_reads_short_on_the_admin_page() {
+        let registry = registry();
+        let mut labels = std::collections::BTreeSet::new();
+        for def in registry.definitions() {
+            let (key, label, summary) = (def.key(), def.label(), def.summary());
+            assert!(labels.insert(label), "{key}'s label is another's: {label}");
+            assert!(
+                label.chars().count() <= 40 && !label.ends_with('.'),
+                "{key}'s label is not a short name: {label}"
+            );
+            assert!(
+                summary.chars().count() <= 200 && summary.matches(". ").count() <= 1,
+                "{key}'s summary is more than a line or two: {summary}"
+            );
+            assert!(summary.ends_with('.'), "{key}'s summary is not a sentence");
+        }
+        assert_eq!(
+            registry.get("mail.host").map(Definition::label),
+            Some("Mail server")
+        );
+    }
+
+    #[test]
+    fn the_admin_page_warns_of_what_a_change_deletes_or_refuses() {
+        let registry = registry();
+        for (key, warning) in [
+            ("mcp.identities", "refuses every token and connection"),
+            ("oauth.full_access", "the connections given it stop"),
+            ("pages.trash_retention", "applies to the whole trash"),
+            ("history.keep_all", "applies a change to every page"),
+            ("attachments.storage", "move them with it"),
+        ] {
+            let summary = registry.get(key).map_or("", Definition::summary);
+            assert!(
+                summary.contains(warning),
+                "{key}'s summary leaves out that it {warning}: {summary}"
+            );
+        }
     }
 
     #[test]

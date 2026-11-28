@@ -36,6 +36,8 @@ ipnet = { workspace = true, features = ["serde"] }
 lettre.workspace = true
 metrics.workspace = true
 object_store.workspace = true
+# The user name and password of a proxy's URL, which the URL keeps percent-encoded.
+percent-encoding = "2.3.2"
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 rpassword.workspace = true
 schemars = { workspace = true, features = ["uuid1"] }

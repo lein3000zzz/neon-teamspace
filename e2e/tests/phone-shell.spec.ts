@@ -125,7 +125,11 @@ test("on a phone, the drawer shows a page's whole title, beside the menu that ho
   // The row's menu, a full touch target, adds a page inside it.
   const more = drawer.getByRole("button", { name: `More for ${title}` });
   const box = await more.boundingBox();
-  expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44);
+  // Layout at a fractional device scale can measure 44 CSS pixels as 43.99998; the check is
+  // for a 44-pixel target, so it compares at a hundredth of a pixel.
+  expect(
+    Math.round(Math.min(box?.width ?? 0, box?.height ?? 0) * 100) / 100,
+  ).toBeGreaterThanOrEqual(44);
   await expect(drawer.getByRole("button", { name: `Add a page inside ${title}` })).toHaveCount(0);
   await more.tap();
   await page.getByRole("menuitem", { name: "Add a page inside" }).tap();

@@ -46,7 +46,11 @@ test("a page is written, formatted and rearranged from the toolbar above the key
   await expect(page.locator(".bn-side-menu")).toHaveCount(0);
   for (const button of await bar.getByRole("button").all()) {
     const size = await button.boundingBox();
-    expect(Math.min(size?.width ?? 0, size?.height ?? 0)).toBeGreaterThanOrEqual(44);
+    // Layout at a fractional device scale can measure 44 CSS pixels as 43.99998; the check is
+    // for a 44-pixel target, so it compares at a hundredth of a pixel.
+    expect(
+      Math.round(Math.min(size?.width ?? 0, size?.height ?? 0) * 100) / 100,
+    ).toBeGreaterThanOrEqual(44);
   }
 
   // A divider goes in after the block, and comes out again with Undo.

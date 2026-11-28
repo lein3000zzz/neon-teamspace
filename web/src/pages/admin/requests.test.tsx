@@ -140,7 +140,7 @@ describe("requests to join", () => {
     expect(await screen.findByText(/Requests to join are off/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open the settings" })).toHaveAttribute(
       "href",
-      "/admin/settings",
+      "/admin/settings/accounts#auth.requests",
     );
     expect(await screen.findByText("No requests to join.")).toBeInTheDocument();
   });

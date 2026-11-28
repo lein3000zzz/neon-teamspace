@@ -395,3 +395,49 @@ async fn no_password_token_or_code_reaches_logs_spans_or_errors(pool: PgPool) {
         "a secret's part was written somewhere"
     );
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_test_mail_logs_its_admin_and_never_the_address_it_went_to(pool: PgPool) {
+    let recorded = Recorded::install();
+    let h = Harness::new(pool).await;
+    let admin = h.admin().await;
+
+    h.auth
+        .send_test_mail(&admin, Some("stranger@elsewhere.example"))
+        .await
+        .expect("queued");
+    h.auth.send_test_mail(&admin, None).await.expect("queued");
+    let refused = h
+        .auth
+        .send_test_mail(&admin, Some("stranger at elsewhere.example"))
+        .await
+        .expect_err("no address");
+
+    let mut seen = recorded.everything();
+    seen.push_str(&format!("{refused} {refused:?}\n"));
+    let queued: Vec<&str> = seen
+        .lines()
+        .filter(|line| line.contains(" INFO ") && line.contains("test mail queued"))
+        .collect();
+    assert_eq!(queued.len(), 2, "{seen}");
+    let actor = format!("actor_id={}", admin.user.id);
+    assert!(
+        queued[0].contains(&actor) && queued[0].contains("own_address=false"),
+        "{}",
+        queued[0]
+    );
+    assert!(
+        queued[1].contains(&actor) && queued[1].contains("own_address=true"),
+        "{}",
+        queued[1]
+    );
+    assert!(seen.contains("auth send_test_mail"), "the span is recorded");
+    assert!(
+        !seen.contains("stranger"),
+        "the address was written somewhere"
+    );
+    assert!(
+        !seen.contains("elsewhere.example"),
+        "the address's domain was written somewhere"
+    );
+}

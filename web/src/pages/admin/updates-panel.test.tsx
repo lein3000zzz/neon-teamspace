@@ -164,7 +164,7 @@ describe("the version and updates", () => {
     const { panel } = await renderPanel({ ...testUpdates, check: false });
 
     expect(panel.getByText(/The release check is off/)).toHaveTextContent(
-      "Turn on updates.check under Updates below",
+      "Turn on Check for releases in the Updates settings",
     );
     expect(panel.queryByText("Newest release")).toBeNull();
     expect(panel.queryByRole("button", { name: "Check now" })).toBeNull();

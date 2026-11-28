@@ -10,6 +10,7 @@ use neon_domain::settings::{
 use neon_store::settings::{self as repo, AuditEntry};
 use serde_json::{Value as Json, json};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -31,14 +32,54 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub key: &'static str,
+    /// Its name as people read it: see [`Definition::with_label`].
+    pub label: &'static str,
     pub kind: Kind,
     pub description: &'static str,
+    /// What the admin page says of it: see [`Definition::summary`].
+    pub summary: &'static str,
     pub value: Json,
     pub default: Json,
     pub source: Source,
     /// Changes only from a browser session: see [`Definition::browser_only`].
     pub browser_only: bool,
     pub env_var: String,
+}
+
+/// A change saved from the admin page, from the settings' audit trail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedChange {
+    pub id: Uuid,
+    pub key: String,
+    /// The setting's label, or its key once the server no longer has the setting.
+    pub label: String,
+    /// The setting is a secret, whose values were recorded redacted: see [`REDACTED`].
+    ///
+    /// [`REDACTED`]: neon_domain::settings::REDACTED
+    pub secret: bool,
+    /// What applied before and after, as they were displayed then.
+    pub old_value: Json,
+    pub new_value: Json,
+    pub changed_at: OffsetDateTime,
+    /// Who saved it; `None` for a change the server made itself.
+    pub changed_by: Option<ChangedBy>,
+}
+
+/// The account that saved a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedBy {
+    pub id: Uuid,
+    /// Its address and name now; `None` once the account is deleted.
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+}
+
+/// A page of the history, newest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryPage {
+    pub changes: Vec<RecordedChange>,
+    /// The last change listed, to start the next page after; `None` on the last page.
+    pub next: Option<Uuid>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +207,12 @@ impl SettingsService {
         &self.registry
     }
 
+    /// Whether `secrets.keys` holds a key to seal secrets with. Without one, secret settings
+    /// cannot be saved here.
+    pub fn has_secret_key(&self) -> bool {
+        self.envelope.has_key()
+    }
+
     /// Every setting in key order, for display.
     pub fn entries(&self) -> Vec<Entry> {
         let snapshot = self.current.load();
@@ -175,8 +222,10 @@ impl SettingsService {
                 let resolved = snapshot.resolved(def.key())?;
                 Some(Entry {
                     key: def.key(),
+                    label: def.label(),
                     kind: def.kind(),
                     description: def.description(),
+                    summary: def.summary(),
                     value: resolved.value.to_display_json(),
                     default: def.default_value().to_display_json(),
                     source: resolved.source,
@@ -282,6 +331,42 @@ impl SettingsService {
 }
 
 impl SettingsService {
+    /// The changes saved from the admin page, newest first: `limit` of them, after `after`,
+    /// the `next` of the page before. Values are as the audit trail recorded them, secrets
+    /// redacted.
+    pub async fn history(
+        &self,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<HistoryPage, sqlx::Error> {
+        let mut rows = repo::changes(&self.pool, after, limit.saturating_add(1)).await?;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = more.then(|| rows.last().map(|row| row.id)).flatten();
+        let changes = rows
+            .into_iter()
+            .map(|row| {
+                let def = self.registry.get(&row.key);
+                RecordedChange {
+                    label: def.map_or_else(|| row.key.clone(), |def| def.label().to_owned()),
+                    secret: def.is_some_and(|def| def.kind() == Kind::Secret),
+                    changed_by: row.changed_by.map(|id| ChangedBy {
+                        id,
+                        email: row.changed_by_email,
+                        display_name: row.changed_by_name,
+                    }),
+                    id: row.id,
+                    key: row.key,
+                    old_value: row.old_value,
+                    new_value: row.new_value,
+                    changed_at: row.changed_at,
+                }
+            })
+            .collect();
+        Ok(HistoryPage { changes, next })
+    }
+
     /// The JSON a value is saved as: sealed for a secret that is not empty.
     fn stored_json(&self, key: &str, value: &Value) -> Result<Json, String> {
         let Value::Secret(secret) = value else {

@@ -1,13 +1,14 @@
 //! The admin's work on accounts, and the test mail.
 
-use neon_domain::auth::{Principal, Role, User};
+use neon_domain::auth::{Email, Principal, Role, User};
 use neon_store::{sessions, users};
 use tracing::info;
 use uuid::Uuid;
 
 use super::verification::recipient;
 use super::{AuthError, AuthService, require_admin};
-use crate::mail::{Mail, Message};
+use crate::mail::{Mail, Message, Recipient};
+use crate::ratelimit::Bucket;
 
 /// The most accounts one page lists, and how many it lists unless told.
 pub(crate) const MAX_PAGE: i64 = 200;
@@ -140,24 +141,50 @@ impl AuthService {
         .await
     }
 
-    /// Queues a test mail to the admin asking, to see whether mail gets through, and
-    /// returns where it went. Whether it was delivered shows in the mail status, and in the
-    /// admin's inbox.
-    pub async fn send_test_mail(&self, actor: &Principal) -> Result<String, AuthError> {
+    /// Queues a test mail, to see whether mail gets through, and returns the address it
+    /// went to: `to`, or the admin's own address without one. Whether it was delivered
+    /// shows in the mail status, and in the recipient's inbox.
+    ///
+    /// `to` must be an address as every recipient's is, and another address than the
+    /// admin's own needs a browser session, so a token that leaked cannot mail strangers.
+    /// Each admin sends test mails at the [`TestMail`](Bucket::TestMail) rate. The log
+    /// names the admin and whether the mail went to their own address, never the address.
+    pub async fn send_test_mail(
+        &self,
+        actor: &Principal,
+        to: Option<&str>,
+    ) -> Result<String, AuthError> {
         self.observe("send_test_mail", async {
             require_admin(actor)?;
+            let other = to
+                .map(Email::parse)
+                .transpose()?
+                .filter(|email| !email.same_as(actor.user.address()));
+            if other.is_some() && !actor.via_session() {
+                return Err(AuthError::Forbidden(
+                    "a test mail to another address than your own needs a browser session: \
+                     an API token sends one only to its admin",
+                ));
+            }
             if !self.mail_configured() {
                 return Err(AuthError::MailNotSetUp(self.mail_status().problem));
             }
+            self.limit(Bucket::TestMail, &actor.user.id.to_string())
+                .await?;
+            let own_address = other.is_none();
             let mail = Mail {
-                to: recipient(&actor.user),
+                to: other.map_or_else(
+                    || recipient(&actor.user),
+                    |email| Recipient::new(email.as_str(), None),
+                ),
                 message: Message::Test {
                     sent_by: actor.user.address().to_owned(),
+                    sent_by_name: Some(actor.user.display_name.clone()),
                 },
             };
             let mut conn = self.pool().acquire().await?;
             self.queue(&mut conn, &mail).await?;
-            info!(actor_id = %actor.user.id, "test mail queued");
+            info!(actor_id = %actor.user.id, own_address, "test mail queued");
             Ok(mail.to.address)
         })
         .await
