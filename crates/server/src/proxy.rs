@@ -2,8 +2,8 @@
 //! starts into [`Proxies`]: `HTTPS_PROXY` for `https` destinations, `HTTP_PROXY` for `http`
 //! ones, and `NO_PROXY` for the hosts that stay direct. Each is also read in lowercase, the
 //! uppercase name first, and a blank value counts as unset. The clients that reach outside
-//! the stack connect through them: the release check and the S3 store. The updater client
-//! never does, and mail is not HTTP.
+//! the stack connect through them: the release check, the S3 store and webhooks. The
+//! updater client never does, and mail is not HTTP.
 //!
 //! - A proxy is an `http://` URL, port 80 unless it names one, with `user:password@` sent as
 //!   `Proxy-Authorization: Basic`. A value without a scheme is taken as `http://`. `https://`

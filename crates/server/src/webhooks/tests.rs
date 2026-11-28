@@ -10,6 +10,7 @@ use tokio_rustls::rustls::pki_types::ServerName;
 
 use super::receiver::{Receiver, Reply, ScriptedResolver};
 use super::*;
+use crate::proxy::testing::{TestProxy, TlsFront};
 use crate::tls::server_name;
 
 /// Connects as the system does, after noting each address it is asked for; or refuses
@@ -390,4 +391,223 @@ fn certificates_are_checked_against_the_urls_host() {
         host_header(&Url::parse("https://example.com:443/x").expect("a URL")),
         Some("example.com".to_owned())
     );
+}
+
+/// The proxy for both kinds of URL, with `no_proxy` as `NO_PROXY`.
+fn through(proxy: &TestProxy, no_proxy: &str) -> Arc<Proxies> {
+    Arc::new(proxy.proxies(no_proxy))
+}
+
+#[tokio::test]
+async fn through_a_proxy_a_delivery_goes_to_the_address_checked_named_as_an_address() {
+    let receiver = Receiver::start().await;
+    let port = receiver.addr().port();
+    // The proxy sends every tunnel to the receiver, whatever address it is asked for.
+    let proxy = TestProxy::start(receiver.addr()).await;
+    let resolver = ScriptedResolver::new(vec![vec![public(port)]]);
+    let dialer = RecordingDialer::refusing();
+    let transport =
+        HttpTransport::new(resolver.clone(), dialer.clone()).through(through(&proxy, ""));
+    let url = format!("http://hooks.example.com:{port}/in?x=1");
+
+    let answer = transport
+        .send(request(&url), false)
+        .await
+        .expect("delivered");
+
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        resolver.asked(),
+        [("hooks.example.com".to_owned(), port)],
+        "the server resolves the name, once"
+    );
+    let asked = proxy.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "CONNECT");
+    assert_eq!(
+        asked[0].target,
+        public(port).to_string(),
+        "the proxy is given the address checked, never the name"
+    );
+    assert!(dialer.dialed().is_empty(), "no direct connection");
+    let got = receiver.wait_for(1).await;
+    assert_eq!(got[0].path, "/in");
+    assert_eq!(got[0].query.as_deref(), Some("x=1"));
+    assert_eq!(
+        got[0].header("host"),
+        Some(format!("hooks.example.com:{port}").as_str())
+    );
+    assert_eq!(got[0].header("proxy-authorization"), None);
+}
+
+#[tokio::test]
+async fn through_a_proxy_tls_checks_the_url_s_host() {
+    let receiver = Receiver::start().await;
+    let (front, trusted) = TlsFront::start("hooks.example.com", receiver.addr()).await;
+    let proxy = TestProxy::start(front.addr()).await;
+    let resolver = ScriptedResolver::new(vec![vec![public(443)]]);
+    let transport = HttpTransport::new(resolver.clone(), RecordingDialer::refusing())
+        .through(through(&proxy, ""))
+        .trusting(trusted);
+
+    let answer = transport
+        .send(request("https://hooks.example.com/in"), false)
+        .await
+        .expect("delivered");
+
+    assert_eq!(answer.status, 200);
+    assert_eq!(proxy.asked()[0].target, "93.184.215.14:443");
+    let got = receiver.wait_for(1).await;
+    assert_eq!(got[0].header("host"), Some("hooks.example.com"));
+
+    // A certificate for another name is refused, as without a proxy.
+    let (elsewhere, trusted_elsewhere) =
+        TlsFront::start("elsewhere.example.com", receiver.addr()).await;
+    let other = TestProxy::start(elsewhere.addr()).await;
+    let transport = HttpTransport::new(resolver, RecordingDialer::refusing())
+        .through(through(&other, ""))
+        .trusting(trusted_elsewhere);
+    assert_eq!(
+        transport
+            .send(request("https://hooks.example.com/in"), false)
+            .await,
+        Err(SendError::Tls)
+    );
+    assert_eq!(receiver.received().len(), 1);
+}
+
+#[tokio::test]
+async fn through_a_proxy_private_targets_are_refused_before_the_proxy_hears_of_them() {
+    let receiver = Receiver::start().await;
+    let port = receiver.addr().port();
+    let proxy = TestProxy::start(receiver.addr()).await;
+    let proxies = through(&proxy, "");
+
+    let literal = HttpTransport::default().through(Arc::clone(&proxies));
+    for host in [
+        "127.0.0.1",
+        "2130706433",
+        "0x7f.1",
+        "[::ffff:127.0.0.1]",
+        "[::1]",
+        "10.0.0.7",
+        "192.168.1.13",
+        "169.254.169.254",
+        "[fd00:ec2::254]",
+    ] {
+        for scheme in ["http", "https"] {
+            let url = format!("{scheme}://{host}:{port}/");
+            let refused = literal.send(request(&url), false).await;
+            assert!(
+                matches!(refused, Err(SendError::Refused(_))),
+                "{url}: {refused:?}"
+            );
+        }
+    }
+
+    let private = HttpTransport::new(
+        ScriptedResolver::new(vec![vec![
+            public(443),
+            SocketAddr::from(([192, 168, 1, 13], 443)),
+        ]]),
+        RecordingDialer::refusing(),
+    )
+    .through(Arc::clone(&proxies));
+    assert_eq!(
+        private
+            .send(request("https://intranet.example.com/"), false)
+            .await,
+        Err(SendError::Refused(Blocked::Private))
+    );
+
+    // A name that answers a public address first and the receiver's after, as DNS
+    // rebinding does: the proxy hears of the public one alone.
+    let resolver = ScriptedResolver::new(vec![vec![public(port)], vec![receiver.addr()]]);
+    let rebinding =
+        HttpTransport::new(resolver, RecordingDialer::refusing()).through(Arc::clone(&proxies));
+    let url = format!("http://rebind.example.com:{port}/in");
+    rebinding
+        .send(request(&url), false)
+        .await
+        .expect("delivered to the public address");
+    assert_eq!(
+        rebinding.send(request(&url), false).await,
+        Err(SendError::Refused(Blocked::Loopback))
+    );
+
+    let targets: Vec<String> = proxy
+        .asked()
+        .into_iter()
+        .map(|asked| asked.target)
+        .collect();
+    assert_eq!(targets, [public(port).to_string()]);
+    assert_eq!(receiver.received().len(), 1);
+}
+
+#[tokio::test]
+async fn hosts_no_proxy_names_are_delivered_directly_and_checked_the_same() {
+    let receiver = Receiver::start().await;
+    let proxy = TestProxy::start(receiver.addr()).await;
+    let resolver = ScriptedResolver::new(vec![vec![receiver.addr()]]);
+    let dialer = Arc::new(RecordingDialer::default());
+    let transport = HttpTransport::new(resolver, dialer.clone()).through(through(&proxy, ".test"));
+    let url = format!("http://receiver.test:{}/hook", receiver.addr().port());
+
+    assert_eq!(
+        transport.send(request(&url), false).await,
+        Err(SendError::Refused(Blocked::Loopback))
+    );
+    let answer = transport
+        .send(request(&url), true)
+        .await
+        .expect("delivered");
+
+    assert_eq!(answer.status, 200);
+    assert_eq!(dialer.dialed(), [receiver.addr()]);
+    assert!(proxy.asked().is_empty(), "the proxy heard of neither");
+}
+
+#[tokio::test]
+async fn a_proxy_that_refuses_fails_the_delivery_to_connect() {
+    let receiver = Receiver::start().await;
+    let proxy = TestProxy::start(receiver.addr()).await;
+    proxy.answer(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    let second = SocketAddr::from(([93, 184, 215, 15], 443));
+    let resolver = ScriptedResolver::new(vec![vec![public(443), second]]);
+    let transport = HttpTransport::new(resolver.clone(), RecordingDialer::refusing())
+        .through(through(&proxy, ""));
+
+    assert_eq!(
+        transport
+            .send(request("https://hooks.example.com/"), false)
+            .await,
+        Err(SendError::Connect)
+    );
+    let targets: Vec<String> = proxy
+        .asked()
+        .into_iter()
+        .map(|asked| asked.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [public(443).to_string(), second.to_string()],
+        "each address checked, in order"
+    );
+
+    // A proxy that cannot be reached fails it the same way.
+    let closed = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let nowhere = closed.local_addr().expect("bound");
+    drop(closed);
+    let url = format!("http://{nowhere}");
+    let unreachable =
+        Proxies::from_vars(|name| (name == "HTTPS_PROXY").then(|| url.clone())).expect("proxies");
+    let transport =
+        HttpTransport::new(resolver, RecordingDialer::refusing()).through(Arc::new(unreachable));
+    assert_eq!(
+        transport
+            .send(request("https://hooks.example.com/"), false)
+            .await,
+        Err(SendError::Connect)
+    );
+    assert!(receiver.received().is_empty());
 }

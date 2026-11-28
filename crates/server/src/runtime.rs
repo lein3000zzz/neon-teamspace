@@ -222,7 +222,7 @@ fn report_proxies(proxies: &Proxies) {
         https = %shown(proxies.https()),
         http = %shown(proxies.http()),
         no_proxy = %proxies.bypass(),
-        "the release check and the S3 store connect through a proxy; the updater and mail never do"
+        "the release check, webhooks and the S3 store connect through a proxy; the updater and mail never do"
     );
 }
 
@@ -393,7 +393,7 @@ async fn start(loaded: Loaded, shutdown: &Shutdown) -> anyhow::Result<PgPool> {
             sync: live.clone(),
             comments: comments.clone(),
         },
-        Arc::new(HttpTransport::default()),
+        Arc::new(HttpTransport::default().through(Arc::clone(&proxies))),
     )
     .envelope(envelope)
     .limiter(Arc::clone(&limiter))
