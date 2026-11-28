@@ -79,8 +79,9 @@ relay must send the CA's intermediate certificate with its own, from a full chai
 as Let's Encrypt's `fullchain.pem`: the server does not fetch a missing one.
 
 With `mail.username` set, the server signs in by PLAIN or LOGIN, whichever the relay offers
-first in that order. A relay that offers neither, only CRAM-MD5 or SCRAM, is refused with
-the mechanisms it offers named; allow PLAIN or LOGIN on it, as TLS keeps them safe.
+first in that order. A relay that offers neither, only mechanisms such as CRAM-MD5, SCRAM
+or NTLM, is refused with the mechanisms it offers named; allow PLAIN or LOGIN on it, as TLS
+keeps them safe.
 
 A password never crosses the network in the clear: with `mail.tls` set to `none` and a
 username, the settings refuse any host but this one, `localhost` or a loopback address.
