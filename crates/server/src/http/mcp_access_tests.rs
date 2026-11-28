@@ -249,6 +249,15 @@ async fn a_spanning_connection_lists_its_workspaces_and_full_access_makes_one(po
         instructions(&client)
     );
     assert!(!instructions(&client).contains("full access"));
+    // A resource takes no workspace_id: the instructions name those that keep to one.
+    assert!(
+        instructions(&client).contains(
+            "neon://me/tasks and neon://me/inbox cover every workspace, and \
+             neon://workspace/{id}/tasks and neon://workspace/{id}/inbox keep to one."
+        ),
+        "{}",
+        instructions(&client)
+    );
     assert_eq!(template_uris(&client).await.len(), 7);
     let listed = client.ok("list_workspaces", json!({})).await;
     let mut names: Vec<&str> = listed["workspaces"]

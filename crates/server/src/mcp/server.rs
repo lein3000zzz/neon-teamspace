@@ -65,9 +65,10 @@ const SPANNING_START: &str = "Neon Teamspace: the pages and databases of several
 the token's identity sees them. Start with whoami and list_workspaces, which names each workspace \
 with your role there. A tool given a page, database, row, teamspace or thread works in that one's \
 workspace. list_members, list_teamspaces, get_page_tree without a teamspace, and create_page or \
-create_database with private: true take workspace_id. search, get_inbox, mark_read with all, and \
-neon://me/tasks cover every workspace unless workspace_id names one. When the person has not said \
-which workspace and more than one could fit, ask them rather than guess. ";
+create_database with private: true take workspace_id. search, get_inbox, and mark_read with all \
+cover every workspace unless workspace_id names one; neon://me/tasks and neon://me/inbox cover \
+every workspace, and neon://workspace/{id}/tasks and neon://workspace/{id}/inbox keep to one. When \
+the person has not said which workspace and more than one could fit, ask them rather than guess. ";
 
 /// What a connection with full access is told besides.
 const FULL_ACCESS: &str = " This connection has full access: create_workspace makes a \

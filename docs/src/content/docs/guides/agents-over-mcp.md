@@ -184,10 +184,11 @@ with full access, is offered `list_workspaces`, and, with full access, `create_w
   or `create_database` with `private: true` take `workspace_id`, which `list_workspaces`
   names. Without it, they answer `workspace_required`, whose structured content lists up to
   20 workspaces to choose from, each with `id` and `name`.
-- `search`, `get_inbox`, `mark_read` with `all`, and `neon://me/tasks` cover every workspace
-  of the connection unless `workspace_id` names one. Search ranks what it finds in them
-  together; filtering by `created_by` or `edited_by` leaves out the workspaces where you are
-  a guest.
+- `search`, `get_inbox` and `mark_read` with `all` cover every workspace of the connection
+  unless `workspace_id` names one. Search ranks what it finds in them together; filtering by
+  `created_by` or `edited_by` leaves out the workspaces where you are a guest.
+- `neon://me/tasks` and `neon://me/inbox` cover every workspace of the connection;
+  `neon://workspace/{id}/tasks` and `neon://workspace/{id}/inbox` keep to one.
 - A workspace named that the connection does not reach, or that you are not in, answers
   `not_found`, as one that does not exist, and so does everything in it.
 
