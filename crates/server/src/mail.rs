@@ -12,7 +12,10 @@
 //! handshake; the greeting; STARTTLS; signing in, by PLAIN or LOGIN, the mechanisms lettre
 //! has for a password; and handing the mail over. Each step has [`STEP_TIMEOUT`] to finish,
 //! and a failure says, in plain words, which step failed and why: the certificate's fault,
-//! the mechanisms the server offers instead, the greeting it refused.
+//! the mechanisms the server offers instead, the greeting it refused. The greeting names this
+//! end of the connection by its address, as `EHLO [192.0.2.10]`, as RFC 5321 asks of a
+//! client without a name of its own: the public URL's host names the web front, which may
+//! sit elsewhere, and servers that check the name look up a host name but take an address.
 //!
 //! A mail server's permanent refusal of the recipient or the mail, a 55x answer while the
 //! mail is handed over, is [`SendError::Rejected`], which ends the mail's job. Everything
@@ -23,7 +26,7 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::Arc;
@@ -56,7 +59,6 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{self, AlertDescription, CertificateError};
 use tracing::debug;
-use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::tls;
@@ -74,24 +76,15 @@ const MAX_ANSWER: usize = 300;
 /// Sends mail through the SMTP server the settings name.
 pub struct SmtpMailer {
     settings: Arc<SettingsService>,
-    /// The name the server is greeted with: the public URL's host.
-    hello: ClientId,
     timeout: Duration,
     /// Certificates trusted beside the bundled roots. Only tests add any.
     roots: Vec<CertificateDer<'static>>,
 }
 
 impl SmtpMailer {
-    pub fn new(settings: Arc<SettingsService>, public_url: Option<&Url>) -> Self {
-        let hello = match public_url.and_then(Url::host) {
-            Some(Host::Domain(name)) => ClientId::Domain(name.to_owned()),
-            Some(Host::Ipv4(address)) => ClientId::Ipv4(address),
-            Some(Host::Ipv6(address)) => ClientId::Ipv6(address),
-            None => ClientId::default(),
-        };
+    pub fn new(settings: Arc<SettingsService>) -> Self {
         Self {
             settings,
-            hello,
             timeout: STEP_TIMEOUT,
             roots: Vec::new(),
         }
@@ -140,7 +133,10 @@ impl SmtpMailer {
     async fn deliver(&self, config: &Config, message: &lettre::Message) -> Result<(), SendError> {
         let host = config.host.as_str();
         let (tcp, peer) = self.connect(host, config.port).await?;
-        let hello = &self.hello;
+        let hello = match tcp.local_addr() {
+            Ok(local) => literal(local.ip()),
+            Err(error) => return Err(failed(format!("the connection to {host} ended: {error}"))),
+        };
         let spoke = Arc::new(AtomicBool::new(false));
         let stream: Box<dyn AsyncTokioStream> = match config.security {
             Security::Tls => {
@@ -154,7 +150,7 @@ impl SmtpMailer {
         let within = duration::format(self.timeout);
         let greeted = timeout(
             self.timeout,
-            AsyncSmtpConnection::connect_with_transport(stream, hello),
+            AsyncSmtpConnection::connect_with_transport(stream, &hello),
         )
         .await;
         // Nothing is written before the server's greeting, and EHLO is written after it.
@@ -191,10 +187,10 @@ impl SmtpMailer {
             }
         };
         if config.security == Security::StartTls {
-            self.start_tls(&mut connection, host, hello).await?;
+            self.start_tls(&mut connection, host, &hello).await?;
         }
         if !config.username.is_empty() {
-            self.sign_in(&mut connection, hello, config).await?;
+            self.sign_in(&mut connection, &hello, config).await?;
         }
         let envelope = message.envelope();
         let raw = message.formatted();
@@ -450,6 +446,18 @@ where
 {
     fn peer_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.peer)
+    }
+}
+
+/// The greeting's name for this end of a connection from `address`: an address literal, as
+/// `[192.0.2.10]` or `[IPv6:2001:db8::10]`.
+fn literal(address: IpAddr) -> ClientId {
+    match address {
+        IpAddr::V4(v4) => ClientId::Ipv4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => ClientId::Ipv4(v4),
+            None => ClientId::Ipv6(v6),
+        },
     }
 }
 

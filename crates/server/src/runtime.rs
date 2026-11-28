@@ -416,7 +416,7 @@ async fn start(loaded: Loaded, shutdown: &Shutdown) -> anyhow::Result<PgPool> {
     let listener = TcpListener::bind(config.server.listen)
         .await
         .with_context(|| format!("listening on {}", config.server.listen))?;
-    let mailer = SmtpMailer::new(Arc::clone(&settings), public_url);
+    let mailer = SmtpMailer::new(Arc::clone(&settings));
     // Deliveries take slots of their own, at most DELIVERY_SLOTS, beside mail's.
     let jobs = WorkerConfig {
         concurrency: WorkerConfig::default().concurrency + DELIVERY_SLOTS,

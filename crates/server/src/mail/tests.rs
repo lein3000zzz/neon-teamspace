@@ -45,6 +45,9 @@ struct Seen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Names {
     Any,
+    /// Address literals, such as `[192.0.2.1]`, alone: a name is refused as one the DNS does
+    /// not know, as Postfix's `reject_unknown_helo_hostname` refuses it.
+    Literals,
     None,
 }
 
@@ -135,7 +138,7 @@ impl Fake {
             if upper.starts_with("EHLO") || upper.starts_with("HELO") {
                 self.seen().greetings.push(command.clone());
                 let name = command.get(5..).unwrap_or_default().trim();
-                if self.refuses() {
+                if self.refuses(name) {
                     let refusal =
                         format!("550 5.7.1 <{name}>: Helo command rejected: Host not found");
                     say(&mut stream, &refusal).await;
@@ -227,8 +230,12 @@ impl Fake {
         }
     }
 
-    fn refuses(&self) -> bool {
-        self.names == Names::None
+    fn refuses(&self, name: &str) -> bool {
+        match self.names {
+            Names::Any => false,
+            Names::Literals => !name.starts_with('['),
+            Names::None => true,
+        }
     }
 
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
@@ -403,8 +410,7 @@ async fn mailer_for(
         )
         .await
         .expect("valid settings");
-    let public_url = Url::parse("https://neon.example.com").expect("a URL");
-    let mut mailer = SmtpMailer::new(Arc::new(settings), Some(&public_url));
+    let mut mailer = SmtpMailer::new(Arc::new(settings));
     mailer.timeout = Duration::from_secs(5);
     mailer
 }
@@ -450,7 +456,6 @@ async fn a_plain_send_writes_both_parts_and_the_headers(pool: PgPool) {
         .expect("sent");
 
     let seen = fake.seen().clone();
-    assert_eq!(seen.greetings, ["EHLO neon.example.com"]);
     assert_eq!(seen.messages.len(), 1);
     let data = &seen.messages[0];
     let header = |name: &str| {
@@ -479,6 +484,26 @@ async fn a_plain_send_writes_both_parts_and_the_headers(pool: PgPool) {
     );
 }
 
+/// The greeting names this end of the connection by its address, which RFC 5321 asks of a
+/// client without a name of its own, so a server that looks names up takes it.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_greeting_names_this_end_of_the_connection(pool: PgPool) {
+    let (port, fake) = Fake {
+        names: Names::Literals,
+        ..plain()
+    }
+    .start()
+    .await;
+
+    send(&mailer(pool, port, "none", None).await, &hello())
+        .await
+        .expect("sent");
+
+    let seen = fake.seen().clone();
+    assert_eq!(seen.greetings, ["EHLO [127.0.0.1]"]);
+    assert_eq!(seen.messages.len(), 1);
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_refused_greeting_is_named_and_tried_again(pool: PgPool) {
     let (port, fake) = Fake {
@@ -491,7 +516,7 @@ async fn a_refused_greeting_is_named_and_tried_again(pool: PgPool) {
     let said = retried(send(&mailer(pool, port, "none", Some(PASSWORD)).await, &hello()).await);
 
     assert!(
-        said.contains("refused the greeting EHLO neon.example.com"),
+        said.contains("refused the greeting EHLO [127.0.0.1]"),
         "{said}"
     );
     assert!(said.contains("550 5.7.1"), "{said}");
@@ -773,7 +798,7 @@ async fn starttls_checks_the_certificate_then_signs_in_over_tls(pool: PgPool) {
     let seen = fake.seen().clone();
     assert!(seen.upgraded);
     // The refused try's greeting, then this send's, before STARTTLS and again after it.
-    assert_eq!(seen.greetings, ["EHLO neon.example.com"; 3]);
+    assert_eq!(seen.greetings, ["EHLO [127.0.0.1]"; 3]);
     assert_eq!(seen.sign_ins.len(), 1);
     assert!(!seen.signed_in_without_tls);
     assert_eq!(seen.messages.len(), 1);
@@ -811,7 +836,7 @@ async fn tls_from_the_start_signs_in_and_sends_through_a_chain(pool: PgPool) {
     send(&mailer, &hello()).await.expect("sent");
 
     let seen = fake.seen().clone();
-    assert_eq!(seen.greetings, ["EHLO neon.example.com"]);
+    assert_eq!(seen.greetings, ["EHLO [127.0.0.1]"]);
     assert_eq!(seen.mechanisms, ["PLAIN"]);
     assert_eq!(seen.sign_ins, [format!("neon:{PASSWORD}")]);
     assert!(!seen.signed_in_without_tls);
@@ -1013,7 +1038,7 @@ async fn a_password_never_crosses_the_network_in_the_clear(pool: PgPool) {
         ["mail.tls"]
     );
 
-    let error = SmtpMailer::new(Arc::new(settings), None)
+    let error = SmtpMailer::new(Arc::new(settings))
         .send(&hello())
         .await
         .expect_err("refused before connecting");
