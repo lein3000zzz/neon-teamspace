@@ -122,8 +122,8 @@ pub(crate) struct Plan {
     /// The services it updates, the updater's own last when it is one of the stack's.
     pub(crate) services: Vec<String>,
     /// The environment `docker` runs with, for the variables its arguments name without a
-    /// value: the values stay off its command line.
-    pub(crate) env: Vec<(String, String)>,
+    /// value: the values stay off its command line, and out of this plan's `Debug`.
+    pub(crate) env: ProxyEnv,
 }
 
 impl<R: Runner> Docker<R> {
@@ -153,7 +153,7 @@ impl<R: Runner> Docker<R> {
         let end = Tail::new(ERROR_SEARCH_BYTES);
         let both = Tee(out, &end);
         self.runner
-            .run(Program::Docker, &plan.args, &plan.env, &both)
+            .run(Program::Docker, &plan.args, plan.env.vars(), &both)
             .await
             .map_err(|error| match failure(&end.text()) {
                 Some(said) => anyhow!("{said}"),
@@ -253,13 +253,13 @@ impl<R: Runner> Docker<R> {
         // The proxy variables by name alone, which docker copies from its own environment:
         // their values, a proxy's password among them, stay off its command line.
         let env = if self.verify {
-            self.proxy.vars().to_vec()
+            self.proxy.clone()
         } else {
             args.extend(["--network".to_owned(), "none".to_owned()]);
-            Vec::new()
+            ProxyEnv::default()
         };
-        for (name, _) in &env {
-            args.extend(["--env".to_owned(), name.clone()]);
+        for name in env.names() {
+            args.extend(["--env".to_owned(), name.to_owned()]);
         }
         args.extend([
             "--mount".to_owned(),
@@ -564,6 +564,10 @@ mod tests {
                 .iter()
                 .all(|other| other.env.is_empty())
         );
+        // A plan shows the names alone, never the values.
+        let shown = format!("{:?}", docker.plan(&version()).await.unwrap());
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("HTTPS_PROXY"), "{shown}");
 
         // Without the signature check, the update has no network, and no proxy.
         docker.verify = false;
