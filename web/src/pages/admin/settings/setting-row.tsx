@@ -42,9 +42,9 @@ function status(setting: Setting): string {
 
 /**
  * One setting: its name, with its key beside it for the docs and the environment, its
- * control, a line on what it does, then where its value comes from and the way back to
- * the default. A setting the environment or the config file pins shows read-only, saying
- * where to change it.
+ * control, a line on what it does, then where its value comes from, its default while it
+ * is not at it, and the way back to the default. A setting the environment or the config
+ * file pins shows read-only, saying where to change it.
  */
 export function SettingRow({ setting, hasDraft, draft, problem, onChange }: SettingRowProps) {
   const pinned = setting.pinned;
@@ -52,6 +52,9 @@ export function SettingRow({ setting, hasDraft, draft, problem, onChange }: Sett
   const secret = setting.kind === "secret";
   const canReset = !pinned && !resetting && setting.source === "database";
   const canClear = canReset && secret && isSetSecret(setting);
+  const fallback = shown(setting.default);
+  // At its default, the control shows the default already: as its placeholder, or its value.
+  const atDefault = !pinned && (hasDraft ? draft === null : setting.source === "default");
 
   const hint = [
     setting.summary,
@@ -79,6 +82,7 @@ export function SettingRow({ setting, hasDraft, draft, problem, onChange }: Sett
             labelId={labelId}
             hasDraft={hasDraft}
             draft={draft}
+            atDefault={atDefault}
             onChange={onChange}
           />
         )}
@@ -95,6 +99,9 @@ export function SettingRow({ setting, hasDraft, draft, problem, onChange }: Sett
           <p className="text-xs text-muted-foreground">
             {setting.source === "yaml" ? copy.pinnedYaml : copy.pinnedBy(setting.env_var)}
           </p>
+        )}
+        {!secret && fallback !== "" && !atDefault && (
+          <p className="text-xs text-muted-foreground">{copy.defaultValue(fallback)}</p>
         )}
         {canReset && (!secret || canClear) && (
           <Button
@@ -125,6 +132,8 @@ type SettingControlProps = {
   labelId: string;
   hasDraft: boolean;
   draft: unknown;
+  /** Whether the setting is at its default, or goes back to it once saved. */
+  atDefault: boolean;
   onChange: (value: unknown) => void;
 };
 
@@ -139,6 +148,7 @@ function SettingControl({
   labelId,
   hasDraft,
   draft,
+  atDefault,
   onChange,
 }: SettingControlProps) {
   const disabled = setting.pinned;
@@ -218,8 +228,6 @@ function SettingControl({
       );
     default: {
       const typed = TYPED.has(setting.kind);
-      const atDefault =
-        !setting.pinned && (hasDraft ? draft === null : setting.source === "default");
       const fallback = shown(setting.default);
       const value = hasDraft && draft !== null ? draft : atDefault ? "" : setting.value;
       return (

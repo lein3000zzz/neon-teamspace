@@ -327,7 +327,29 @@ describe("a setting", () => {
     expect(accounts.getByLabelText("Shortest password")).toHaveValue("14");
     expect(accounts.getAllByText("Default")).toHaveLength(3);
     expect(accounts.getByText("Saved")).toBeInTheDocument();
-    expect(accounts.queryByText(/^Default:/)).toBeNull();
+  });
+
+  it("says its default beside it while it is not at it", async () => {
+    settings();
+    const { user } = await renderSettings();
+
+    const accounts = within(screen.getByRole("region", { name: "Accounts" }));
+    expect(accounts.getByText("Default: 12")).toBeInTheDocument();
+    // At the default, the placeholder, the select or the switch shows it already.
+    expect(accounts.queryByText("Default: 7d")).toBeNull();
+    expect(accounts.queryByText("Default: invite")).toBeNull();
+    expect(accounts.queryByText("Default: Off")).toBeNull();
+
+    await user.selectOptions(accounts.getByLabelText("Registration"), "open");
+    expect(accounts.getByText("Default: invite")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Reset Shortest password to its default" }),
+    );
+    expect(accounts.queryByText("Default: 12")).toBeNull();
+
+    await user.click(menu().getByRole("link", { name: "Instance" }));
+    const instance = within(await screen.findByRole("region", { name: "Instance" }));
+    expect(instance.getByText("Default: Neon Teamspace")).toBeInTheDocument();
   });
 
   it("shows the default as its field's placeholder", async () => {

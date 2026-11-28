@@ -67,8 +67,9 @@ Each kind of setting has its control: **On** and **Off** for a switch, a list fo
 several options, a button for each option of a set, such as `mcp.identities`, pressed for
 those it holds, a number, a duration such as `30m`, `12h` or `7d`, or text. A number, a
 duration or text at its default leaves its field empty and shows the default in it, such as
-**Default: 587**; emptying the field takes the setting back to its default. A setting saved
-here has **Reset to default**, which does the same.
+**Default: 587**; emptying the field takes the setting back to its default. A setting that is
+not at its default says its default beside it, and one saved here has **Reset to default**,
+which goes back to it.
 
 Changes collect across the pages, each marked **Unsaved** and counted in the menu beside its
 group, until **Save changes**, at the foot of the page, sends them together, or **Discard**
