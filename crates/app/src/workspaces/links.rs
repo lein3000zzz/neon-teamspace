@@ -13,7 +13,10 @@ use tracing::info;
 use uuid::Uuid;
 
 use super::lifecycle::Joined;
-use super::{WorkspaceError, WorkspaceService, locked_membership, membership, require_person};
+use super::{
+    WorkspaceError, WorkspaceService, locked_membership, membership, require_account,
+    require_person,
+};
 use crate::crypto::{OpenError, hash_secret, new_secret};
 use crate::ratelimit::Bucket;
 
@@ -221,6 +224,7 @@ impl WorkspaceService {
     ) -> Result<LinkPreview, WorkspaceError> {
         self.observe("preview_link", async {
             require_person(principal)?;
+            require_account(principal)?;
             let user = principal.user.id;
             self.limit(Bucket::WorkspaceLinkJoin, &user.to_string())
                 .await?;
@@ -250,6 +254,7 @@ impl WorkspaceService {
     ) -> Result<Joined, WorkspaceError> {
         self.observe("join_with_link", async {
             require_person(principal)?;
+            require_account(principal)?;
             let user = principal.user.id;
             self.limit(Bucket::WorkspaceLinkJoin, &user.to_string())
                 .await?;

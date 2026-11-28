@@ -361,3 +361,26 @@ fn require_person(principal: &Principal) -> Result<(), WorkspaceError> {
         ))
     }
 }
+
+/// Refuses a token inside workspaces what belongs to the account: making workspaces,
+/// answering invitations, joining by a link. The account's routes refuse it too; tools that
+/// call these use cases directly meet this.
+fn require_account(principal: &Principal) -> Result<(), WorkspaceError> {
+    if principal.account_wide() {
+        Ok(())
+    } else {
+        Err(WorkspaceError::TokenBound(principal.bound_refusal()))
+    }
+}
+
+/// `result`, noting an OAuth token refused an action only a browser session does.
+fn noted<T>(
+    principal: &Principal,
+    operation: &'static str,
+    result: Result<T, WorkspaceError>,
+) -> Result<T, WorkspaceError> {
+    if let Err(WorkspaceError::Forbidden(_)) = &result {
+        crate::auth::note_browser_only(principal, operation);
+    }
+    result
+}

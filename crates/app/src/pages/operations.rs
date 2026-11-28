@@ -167,6 +167,23 @@ impl PageService {
         .await
     }
 
+    /// The workspace of a page the caller may see, for a connection that works in several
+    /// and finds where to act from the page it is given. A page they may not see is not
+    /// found, as for [`page`](Self::page).
+    pub async fn workspace_of_page(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+    ) -> Result<Uuid, PageError> {
+        self.observe("workspace_of_page", async {
+            let mut conn = self.pool().acquire().await?;
+            let context = self.context(&mut conn, principal, id).await?;
+            context.check(Action::ViewPage)?;
+            Ok(context.page().workspace_id)
+        })
+        .await
+    }
+
     /// What the caller may do with a page's document now: edit it when they edit the page,
     /// it is out of the trash and their token, if any, has the write scope; else view it.
     /// A page they may not see is not found, as for [`page`](Self::page).

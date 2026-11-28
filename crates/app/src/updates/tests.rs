@@ -192,7 +192,8 @@ fn admin_token() -> Principal {
             id: Uuid::now_v7(),
             name: "ops".into(),
             scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
-            workspace_id: None,
+            reach: neon_domain::auth::Reach::Account,
+            grant_id: None,
         },
     }
 }

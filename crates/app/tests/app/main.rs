@@ -20,6 +20,7 @@ mod jobs;
 mod mail;
 mod notifications;
 mod oauth;
+mod oauth_access;
 mod pages;
 mod search;
 mod settings;

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use neon_domain::duration;
-use neon_domain::oauth::{ErrorCode, InvalidChoice, Problem, RequestProblem};
+use neon_domain::oauth::{ErrorCode, InvalidAccess, InvalidChoice, Problem, RequestProblem};
 use neon_domain::workspaces::Denied;
 
 /// Why an OAuth use case refused, or failed.
@@ -21,6 +21,9 @@ pub enum OAuthError {
     /// The scopes a person chose on the consent page.
     #[error(transparent)]
     Scopes(#[from] InvalidChoice),
+    /// The access a person chose on the consent page, or in connected apps.
+    #[error(transparent)]
+    Access(#[from] InvalidAccess),
     /// What the client would act as is not on offer: switched off, or not the person's.
     #[error("{0}")]
     IdentityUnavailable(&'static str),
@@ -57,6 +60,9 @@ impl OAuthError {
             Self::Request(problem) => problem.as_str(),
             Self::Protocol(problem) => problem.code.as_str(),
             Self::Scopes(_) => ErrorCode::InvalidScope.as_str(),
+            Self::Access(InvalidAccess::NotTheirs(_)) => "not_found",
+            Self::Access(InvalidAccess::FullOff) => "access_unavailable",
+            Self::Access(_) => "invalid_access",
             Self::IdentityUnavailable(_) => "identity_unavailable",
             Self::Forbidden(_) => "forbidden",
             Self::NotFound(_) => "not_found",
@@ -113,6 +119,18 @@ mod tests {
             "invalid_scope"
         );
         assert_eq!(OAuthError::ClientLimit.code(), "temporarily_unavailable");
+        assert_eq!(
+            OAuthError::Access(InvalidAccess::NoWorkspace).code(),
+            "invalid_access"
+        );
+        assert_eq!(
+            OAuthError::Access(InvalidAccess::NotTheirs(uuid::Uuid::nil())).code(),
+            "not_found"
+        );
+        assert_eq!(
+            OAuthError::Access(InvalidAccess::FullOff).code(),
+            "access_unavailable"
+        );
         assert_eq!(OAuthError::SourceLimit.code(), "too_many_clients");
         assert_eq!(OAuthError::Internal("x".into()).code(), "internal");
     }

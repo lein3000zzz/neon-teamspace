@@ -7,8 +7,11 @@
 //!   the clients nobody connected are bounded in number, for each source and for all, and
 //!   removed after a while.
 //! - **Consent** happens on the web app's page, from a browser session alone: the person
-//!   chooses a workspace, whom the client acts as, themselves or one of their agents that
-//!   works, as `mcp.identities` and the workspace's agent switch allow, and its scopes.
+//!   chooses whom the client acts as, themselves or one of their agents that works, as
+//!   `mcp.identities` and the workspace's agent switch allow, how far it reaches, and its
+//!   scopes. Acting as themselves it has workspace access, to the workspaces they tick or
+//!   to every workspace of theirs, or full access while `oauth.full_access` allows it;
+//!   acting as an agent, it works in the agent's one workspace.
 //!   Errors in a request are shown to the person, never sent to the client's redirect URI
 //!   on their own, as anyone may register one; only approving and denying send the browser
 //!   back.
@@ -21,11 +24,17 @@
 //!   scopes. Each grant exchanges a few at a time, as each refresh token spent is kept
 //!   until it expires, to catch a second use.
 //! - **Every use** reads the grant again: its tokens stop at once when it is revoked, the
-//!   person is disabled or out of its workspace, the agent it acts as is suspended, deleted,
-//!   handed to someone else or switched off, or `mcp.identities` drops its mode. The bearer
+//!   person is disabled or out of every workspace it names, the agent it acts as is
+//!   suspended, deleted, handed to someone else or switched off, `mcp.identities` drops its
+//!   mode, or `oauth.full_access` is turned off for one with full access. The bearer
 //!   authentication of [`AuthService`](crate::auth::AuthService) resolves an access token
-//!   to the same principal as an API token bound to the workspace, acting as the person or
-//!   the agent, so every rule applies to it alike.
+//!   to a principal whose reach is the access it was given that its grant still has, acting
+//!   as the person or the agent, so every rule applies to it as to an API token of that
+//!   reach. Each workspace it acts in is then checked against the person's membership and
+//!   role there, as for any token.
+//! - **Connected apps** list a person's grants with how far each reaches; the person
+//!   narrows one at once from a browser session, and gives one more only through the
+//!   consent page.
 //!
 //! Every public use case runs in a span named `oauth <operation>` and is measured as RED
 //! metrics of [`SUBSYSTEM`]: a refusal is `ok`, only failures of the server are `error`.
@@ -49,8 +58,8 @@ use sqlx::PgPool;
 use tracing::{Instrument as _, info_span, warn};
 use uuid::Uuid;
 
-pub use apps::ConnectedApp;
-pub use authorize::{Approval, Consent, ConsentWorkspace};
+pub use apps::{ConnectedApp, Narrowing};
+pub use authorize::{Approval, Consent, ConsentWorkspace, PersonAccess};
 pub use cleanup::{Cleanup, CleanupReport};
 pub use error::OAuthError;
 pub use tokens::{IssuedTokens, TokenRequest};

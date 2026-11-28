@@ -21,7 +21,8 @@ fn admin_token(principal: &Principal) -> Principal {
             id: Uuid::now_v7(),
             name: "ops".into(),
             scopes: vec![Scope::Admin],
-            workspace_id: None,
+            reach: neon_domain::auth::Reach::Account,
+            grant_id: None,
         },
     }
 }
@@ -189,7 +190,8 @@ async fn people_who_are_not_instance_admins_do_none_of_it(pool: PgPool) {
             id: Uuid::now_v7(),
             name: "old".into(),
             scopes: vec![Scope::Read, Scope::Write],
-            workspace_id: None,
+            reach: neon_domain::auth::Reach::Account,
+            grant_id: None,
         },
     };
 

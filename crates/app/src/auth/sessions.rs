@@ -6,7 +6,7 @@ use neon_domain::auth::email::{self, MAX_EMAIL_LENGTH};
 use neon_domain::auth::password::MAX_PASSWORD_BYTES;
 use neon_domain::auth::session::{TOUCH_INTERVAL, truncate_user_agent};
 use neon_domain::auth::token::API_TOKEN_PREFIX;
-use neon_domain::auth::{Credential, Principal, Session, User};
+use neon_domain::auth::{Credential, Principal, Reach, Session, User};
 use neon_domain::network::client_source;
 use neon_domain::oauth::ACCESS_TOKEN_PREFIX;
 use neon_domain::settings::Secret;
@@ -15,7 +15,7 @@ use neon_store::{api_tokens, sessions, users};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{AuthError, AuthService, require_session};
+use super::{AuthError, AuthService, note_browser_only, require_session};
 use crate::crypto::{hash_secret, new_secret};
 use crate::oauth::access;
 use crate::ratelimit::Bucket;
@@ -323,9 +323,17 @@ impl AuthService {
         AuthError::agent_stopped(found.standing.status(found.user.kind, agents_on))
     }
 
-    /// The principal's sessions that have not expired, newest first.
+    /// The principal's sessions that have not expired, newest first. An OAuth token never
+    /// sees them, at any level: where and on what its person signs in is not a client's to
+    /// know. The API tokens the person makes at a browser for their own scripts do.
     pub async fn list_sessions(&self, principal: &Principal) -> Result<Vec<Session>, AuthError> {
         self.observe("list_sessions", async {
+            if principal.via_grant().is_some() {
+                note_browser_only(principal, "list_sessions");
+                return Err(AuthError::Forbidden(
+                    "this needs a browser session: connected apps do not see your sessions",
+                ));
+            }
             Ok(sessions::list_for_user(self.pool(), principal.user.id, self.now()).await?)
         })
         .await
@@ -334,7 +342,7 @@ impl AuthService {
     /// Ends one of the principal's sessions, the current one included.
     pub async fn revoke_session(&self, principal: &Principal, id: Uuid) -> Result<(), AuthError> {
         self.observe("revoke_session", async {
-            require_session(principal)?;
+            require_session(principal, "revoke_session")?;
             if !sessions::delete_of_user(self.pool(), principal.user.id, id).await? {
                 return Err(AuthError::NotFound("no such session"));
             }
@@ -348,7 +356,7 @@ impl AuthService {
     /// Ends every session of the principal but the current one, and says how many ended.
     pub async fn revoke_other_sessions(&self, principal: &Principal) -> Result<u64, AuthError> {
         self.observe("revoke_other_sessions", async {
-            require_session(principal)?;
+            require_session(principal, "revoke_other_sessions")?;
             let ended =
                 sessions::delete_for_user(self.pool(), principal.user.id, principal.session_id())
                     .await?;
@@ -371,7 +379,8 @@ fn token_principal(found: Found) -> Principal {
             id: found.token.id,
             name: found.token.name,
             scopes,
-            workspace_id: found.token.workspace_id,
+            reach: Reach::bound(found.token.workspace_id),
+            grant_id: None,
         },
     }
 }

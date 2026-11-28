@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use neon_domain::auth::{Credential, Principal, Scope, User};
+use neon_domain::auth::{self, Credential, Principal, Scope, User};
 use neon_domain::databases::{PropertyKind, Schema, unique_id};
 use neon_domain::pages::PageKind;
 use neon_domain::webhooks::{AttemptOutcome, EventType, PAYLOAD_VERSION, TEST_EVENT, check_url};
@@ -487,7 +487,8 @@ impl WebhookService {
                 id: webhook.id,
                 name: "webhook".to_owned(),
                 scopes: vec![Scope::Read],
-                workspace_id: Some(webhook.workspace_id),
+                reach: auth::Reach::workspace(webhook.workspace_id),
+                grant_id: None,
             },
         };
         match told {

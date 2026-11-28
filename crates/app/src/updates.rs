@@ -231,6 +231,7 @@ impl UpdateService {
         self.observe("apply", async {
             require_admin(actor)?;
             if !actor.via_session() {
+                crate::auth::note_browser_only(actor, "apply_update");
                 return Err(UpdatesError::Forbidden(
                     "updating the server needs a browser session: an API token cannot",
                 ));

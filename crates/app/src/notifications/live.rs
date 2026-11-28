@@ -146,7 +146,7 @@ fn concerns(change: &AccessChange, principal: &Principal) -> bool {
             user_id: Some(user_id),
             ..
         } => theirs(user_id),
-        AccessChange::Agents => owner_of(principal).is_some() || principal.workspace().is_some(),
+        AccessChange::Agents => crate::sync::tokens_follow_settings(principal),
         AccessChange::Workspace { user_id: None, .. }
         | AccessChange::Pages { .. }
         | AccessChange::Teamspace { .. } => false,

@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use neon_domain::agents::{AgentOwner, AgentStatus};
-use neon_domain::auth::{Credential, Principal, Scope, UserKind};
+use neon_domain::auth::{Credential, Principal, Reach, Scope, UserKind};
 use neon_domain::network::client_source;
 use neon_domain::pages::{PageAccess, PageKind};
 use neon_domain::settings::Secret;
@@ -639,7 +639,8 @@ impl WebhookService {
                 id: hook.id,
                 name: hook.name.clone(),
                 scopes: vec![Scope::Read, Scope::Write],
-                workspace_id: Some(hook.workspace_id),
+                reach: Reach::workspace(hook.workspace_id),
+                grant_id: None,
             },
         };
         match order {

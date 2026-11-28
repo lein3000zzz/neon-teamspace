@@ -14,6 +14,7 @@ use neon_domain::databases::{Property, PropertyKind, Schema, StatusGroup, Value}
 use neon_domain::workspaces::Action;
 use neon_store::databases as repo;
 use serde_json::Value as Json;
+use sqlx::PgConnection;
 use tracing::info;
 use uuid::Uuid;
 
@@ -25,6 +26,7 @@ use super::rows::{
 use super::schema::member_names;
 use super::{DatabaseError, DatabaseService, RowView, StoredRow, domain_row, row_view};
 use crate::pages::{Facts, in_workspace};
+use crate::standing::Standing;
 
 /// The most tasks a list holds: the most recently changed.
 pub const MAX_TASKS: usize = 100;
@@ -43,6 +45,8 @@ pub struct Holder {
 /// A row assigned to someone, as they see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Task {
+    /// The workspace it is in.
+    pub workspace_id: Uuid,
     pub row: RowView,
     /// Its database's title, when they see the database.
     pub database_title: Option<String>,
@@ -241,71 +245,114 @@ impl DatabaseService {
         self.observe("tasks", async {
             let mut conn = self.pages().pool().acquire().await?;
             let standing = in_workspace(&mut conn, principal, workspace_id).await?;
-            let members_hidden = standing.members_hidden();
-            let ids = repo::assigned_rows(&mut *conn, workspace_id, principal.user.id, CANDIDATES)
-                .await?;
-            let mut seen = Facts::read(&mut conn, principal, &ids)
-                .await?
-                .seen(principal)?;
-            let visible: Vec<_> = ids
-                .iter()
-                .filter_map(|id| seen.remove(id).flatten())
-                .filter(|view| !view.page.is_trashed())
-                .take(MAX_TASKS)
-                .collect();
-            let rows: HashMap<Uuid, repo::RowData> = repo::rows_of(
-                &mut *conn,
-                &visible.iter().map(|view| view.page.id).collect::<Vec<_>>(),
-            )
-            .await?
-            .into_iter()
-            .map(|row| (row.page_id, row))
-            .collect();
-            let databases: Vec<Uuid> = rows
-                .values()
-                .map(|row| row.database_id)
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            let shown: HashMap<Uuid, String> = Facts::read(&mut conn, principal, &databases)
-                .await?
-                .seen(principal)?
-                .into_iter()
-                .filter_map(|(id, view)| Some((id, view?.page.title)))
-                .collect();
-            let mut schemas: HashMap<Uuid, Schema> = HashMap::new();
-            for database_id in &databases {
-                schemas.insert(*database_id, schema_of(&mut conn, *database_id).await?);
-            }
-            Ok(visible
-                .into_iter()
-                .filter_map(|view| {
-                    let data = rows.get(&view.page.id)?;
-                    let schema = schemas.get(&data.database_id)?;
-                    let title = shown.get(&data.database_id).cloned();
-                    // Someone who does not see the database sees none of its properties,
-                    // the status among them.
-                    let status = title.as_ref().and_then(|_| status_of(schema, &data.cells));
-                    let row = row_view(
-                        schema,
-                        title.is_some().then_some(data.database_id),
-                        StoredRow {
-                            page: &view.page,
-                            number: data.number,
-                            cells: &data.cells,
-                        },
-                        view.access,
-                        members_hidden,
-                    );
-                    Some(Task {
-                        row,
-                        database_title: title,
-                        status,
-                    })
-                })
-                .collect())
+            let hidden = HashMap::from([(workspace_id, standing.members_hidden())]);
+            self.tasks_in(&mut conn, principal, hidden).await
         })
         .await
+    }
+
+    /// The rows of the databases of the workspaces of `workspace_ids` that a person property
+    /// names the caller in, as [`tasks`](Self::tasks) gives them in one: for a connection
+    /// that works in several. Each workspace the caller's token does not reach, or that they
+    /// are not in, is left out.
+    pub async fn tasks_across(
+        &self,
+        principal: &Principal,
+        workspace_ids: &[Uuid],
+    ) -> Result<Vec<Task>, DatabaseError> {
+        self.observe("tasks_across", async {
+            let mut conn = self.pages().pool().acquire().await?;
+            let mut hidden = HashMap::new();
+            for workspace_id in workspace_ids {
+                let standing = Standing::read(&mut conn, principal, *workspace_id).await?;
+                if standing.role().is_some() {
+                    hidden.insert(*workspace_id, standing.members_hidden());
+                }
+            }
+            self.tasks_in(&mut conn, principal, hidden).await
+        })
+        .await
+    }
+
+    /// The caller's tasks in the workspaces of `members_hidden`, each saying whether the
+    /// caller knows no other member there.
+    async fn tasks_in(
+        &self,
+        conn: &mut PgConnection,
+        principal: &Principal,
+        members_hidden: HashMap<Uuid, bool>,
+    ) -> Result<Vec<Task>, DatabaseError> {
+        if members_hidden.is_empty() {
+            return Ok(Vec::new());
+        }
+        let workspace_ids: Vec<Uuid> = members_hidden.keys().copied().collect();
+        let ids =
+            repo::assigned_rows(&mut *conn, &workspace_ids, principal.user.id, CANDIDATES).await?;
+        let mut seen = Facts::read(&mut *conn, principal, &ids)
+            .await?
+            .seen(principal)?;
+        let visible: Vec<_> = ids
+            .iter()
+            .filter_map(|id| seen.remove(id).flatten())
+            .filter(|view| !view.page.is_trashed())
+            .take(MAX_TASKS)
+            .collect();
+        let rows: HashMap<Uuid, repo::RowData> = repo::rows_of(
+            &mut *conn,
+            &visible.iter().map(|view| view.page.id).collect::<Vec<_>>(),
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.page_id, row))
+        .collect();
+        let databases: Vec<Uuid> = rows
+            .values()
+            .map(|row| row.database_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let shown: HashMap<Uuid, String> = Facts::read(&mut *conn, principal, &databases)
+            .await?
+            .seen(principal)?
+            .into_iter()
+            .filter_map(|(id, view)| Some((id, view?.page.title)))
+            .collect();
+        let mut schemas: HashMap<Uuid, Schema> = HashMap::new();
+        for database_id in &databases {
+            schemas.insert(*database_id, schema_of(&mut *conn, *database_id).await?);
+        }
+        Ok(visible
+            .into_iter()
+            .filter_map(|view| {
+                let data = rows.get(&view.page.id)?;
+                let schema = schemas.get(&data.database_id)?;
+                let title = shown.get(&data.database_id).cloned();
+                // Someone who does not see the database sees none of its properties,
+                // the status among them.
+                let status = title.as_ref().and_then(|_| status_of(schema, &data.cells));
+                let hidden = members_hidden
+                    .get(&view.page.workspace_id)
+                    .copied()
+                    .unwrap_or(true);
+                let row = row_view(
+                    schema,
+                    title.is_some().then_some(data.database_id),
+                    StoredRow {
+                        page: &view.page,
+                        number: data.number,
+                        cells: &data.cells,
+                    },
+                    view.access,
+                    hidden,
+                );
+                Some(Task {
+                    workspace_id: view.page.workspace_id,
+                    row,
+                    database_title: title,
+                    status,
+                })
+            })
+            .collect())
     }
 
     /// A row the caller sees, with its values, and each property of its database with the

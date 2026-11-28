@@ -14,7 +14,10 @@ use tracing::info;
 use uuid::Uuid;
 
 use super::lifecycle::Joined;
-use super::{WorkspaceError, WorkspaceService, locked_membership, membership, require_person};
+use super::{
+    WorkspaceError, WorkspaceService, locked_membership, membership, require_account,
+    require_person,
+};
 use crate::ratelimit::Bucket;
 
 const NO_INVITATION: &str = "no such pending invitation";
@@ -189,6 +192,7 @@ impl WorkspaceService {
         principal: &Principal,
     ) -> Result<Vec<ReceivedInvitation>, WorkspaceError> {
         self.observe("my_invitations", async {
+            require_account(principal)?;
             Ok(
                 repo::pending_for_user(self.pool(), principal.user.id, self.now())
                     .await?
@@ -214,6 +218,7 @@ impl WorkspaceService {
     ) -> Result<Joined, WorkspaceError> {
         self.observe("accept_invitation", async {
             require_person(principal)?;
+            require_account(principal)?;
             let user = principal.user.id;
             let now = self.now();
             // The workspace's lock comes before the invitation's, in the order every
@@ -261,6 +266,7 @@ impl WorkspaceService {
         id: Uuid,
     ) -> Result<(), WorkspaceError> {
         self.observe("decline_invitation", async {
+            require_account(principal)?;
             let invitation = self.open_invitation(id, principal.user.id).await?;
             let invitee = repo::decide(
                 self.pool(),

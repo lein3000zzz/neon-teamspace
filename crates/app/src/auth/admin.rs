@@ -93,6 +93,7 @@ impl AuthService {
                     .disabled
                     .is_some_and(|disabled| disabled != user.is_disabled());
             if changes_access && !actor.via_session() {
+                super::note_browser_only(actor, "update_user");
                 return Err(AuthError::Forbidden(
                     "changing a role, or disabling or enabling an account, needs a browser \
                      session: API tokens may only verify addresses here",

@@ -14,13 +14,14 @@ use uuid::Uuid;
 
 use super::{
     AccessChange, Membership, WorkspaceError, WorkspaceService, locked_membership, membership,
+    noted,
 };
 use crate::webhooks;
 
 const NO_MEMBER: &str = "no such member";
 
 /// Whom a request acts as: its identity as the people it works with see it, and the one
-/// workspace its token is bound to, while the identity is in it.
+/// workspace its token works in, for a token of one workspace, while the identity is in it.
 #[derive(Debug, Clone)]
 pub struct Identity {
     pub person: Person,
@@ -53,7 +54,7 @@ impl WorkspaceService {
                 hue_override: user.hue_override,
                 owner,
             };
-            let workspace = match principal.workspace() {
+            let workspace = match principal.single_workspace() {
                 Some(id) => {
                     let membership = membership(&mut conn, principal, id).await?;
                     membership
@@ -239,7 +240,11 @@ impl WorkspaceService {
             let membership = locked_membership(&mut tx, principal, workspace_id).await?;
             membership.check(Action::ViewWorkspace)?;
             let target = target(&mut tx, workspace_id, to).await?;
-            check_member(principal, &membership, &target, Action::TransferOwnership)?;
+            noted(
+                principal,
+                "transfer_ownership",
+                check_member(principal, &membership, &target, Action::TransferOwnership),
+            )?;
             self.set_role(&mut tx, workspace_id, to, target.role, WorkspaceRole::Owner)
                 .await?;
             repo::set_member_role(
