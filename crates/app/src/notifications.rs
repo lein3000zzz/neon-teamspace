@@ -556,15 +556,15 @@ impl Scope {
     }
 }
 
-/// The inbox the principal reads: of the workspace asked for, which its token must reach
-/// and they must be in, or of every workspace its token reaches; with invitations for a
-/// person reading across the account.
+/// The inbox the principal reads: of the workspace asked for, or the one its token reaches
+/// if it reaches one, which it must reach and they must be in; or of every workspace its
+/// token reaches; with invitations for a person reading across the account.
 async fn scope(
     conn: &mut PgConnection,
     principal: &Principal,
     workspace_id: Option<Uuid>,
 ) -> Result<Scope, InboxError> {
-    let workspace_ids = match workspace_id {
+    let workspace_ids = match workspace_id.or_else(|| principal.single_workspace()) {
         Some(asked) => {
             let theirs = principal.reaches(asked)
                 && workspaces::member_role(&mut *conn, asked, principal.user.id)

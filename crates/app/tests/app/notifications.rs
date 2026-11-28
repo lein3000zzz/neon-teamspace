@@ -897,6 +897,49 @@ async fn invitations_come_to_the_inbox_while_they_wait(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_token_bound_to_a_workspace_its_person_left_reads_no_inbox_there(pool: PgPool) {
+    let t = team(pool).await;
+    t.post(&t.bea, &format!("{} look", mention(&t.cy))).await;
+    let (secret, _) =
+        t.h.auth
+            .create_api_token(
+                &t.cy,
+                "bound",
+                None,
+                &[Scope::Read, Scope::Write],
+                Some(t.workspace),
+            )
+            .await
+            .expect("made");
+    let token =
+        t.h.auth
+            .authenticate_token(secret.expose())
+            .await
+            .expect("works");
+    assert_eq!(t.inbox.unread_count(&token, None).await.ok(), Some(1));
+
+    t.h.workspaces
+        .remove_member(&t.ada, t.workspace, t.cy.user.id)
+        .await
+        .expect("removed");
+    // A person's token still works once they left its workspace, but reads nothing there.
+    let token =
+        t.h.auth
+            .authenticate_token(secret.expose())
+            .await
+            .expect("still works");
+    let listed = t.inbox.inbox(&token, InboxQuery::default()).await;
+    assert!(matches!(listed, Err(InboxError::NotFound(_))), "{listed:?}");
+    let counted = t.inbox.unread_count(&token, None).await;
+    assert!(
+        matches!(counted, Err(InboxError::NotFound(_))),
+        "{counted:?}"
+    );
+    let marked = t.inbox.mark_all_read(&token, None).await;
+    assert!(matches!(marked, Err(InboxError::NotFound(_))), "{marked:?}");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_token_bound_to_a_workspace_reads_its_notifications_alone(pool: PgPool) {
     let t = team(pool).await;
     let scout = t.h.agent(&t.bea, t.workspace, "Scout").await;
