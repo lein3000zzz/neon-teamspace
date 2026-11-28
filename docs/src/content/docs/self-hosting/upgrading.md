@@ -66,6 +66,13 @@ They are in two places:
 4. Check `GET /api/v1/meta` for the new version, and the server's log for warnings, as
    [What happens](#what-happens) shows.
 
+The server follows the proxy variables in its environment, `HTTPS_PROXY`, `HTTP_PROXY` and
+`NO_PROXY`, those that Docker's client configuration puts in every container included.
+Releases up to 0.2.0 ignored them. If the server's start-up line names a proxy after the
+upgrade, check its `NO_PROXY`, as
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#in-the-compose-stack)
+describes.
+
 ### With the Compose archive
 
 In the directory the [install](/docs/self-hosting/install/#starting-it) unpacked the archive
@@ -239,6 +246,8 @@ GitHub, forgets what it found, and offers no update from the admin settings; the
 the check is off, and updating works [by hand](#upgrading-a-compose-install) as before.
 Where the server cannot reach GitHub, the config file's `updates.github_api_url` names a
 mirror of its API instead, as [Configuration](/docs/self-hosting/configuration/#the-config-file)
+describes. Where it reaches GitHub through an HTTP proxy, `HTTPS_PROXY` names the proxy, as
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies)
 describes.
 
 ## What happens
@@ -408,6 +417,7 @@ variables, of which the Compose file passes the token and `NEON_UPDATER_VERIFY` 
 | `NEON_UPDATER_PROJECT` | its own container's | The Compose project of the stack it updates. |
 | `NEON_UPDATER_IMAGE` | its own container's | The image each update runs in. |
 | `NEON_UPDATER_VERIFY` | `true` | Whether an update checks the images' signatures, as [below](#the-signature-check). |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | none | Passed on, each one set, to every update that checks signatures, for cosign; see [Outgoing traffic and proxies](/docs/self-hosting/configuration/#the-updater). |
 
 ### What it may do
 
@@ -448,6 +458,8 @@ files alone, never from the shell or service manager that started the stack. A v
 only there, such as `NEON_DOMAIN`, `NEON_HTTP_PORT`, `NEON_HTTPS_PORT` or
 `NEON_UPDATER_TOKEN`, is unset for the update, and the recreated services fall back to the
 Compose file's default for it. Keep every variable the stack needs in `deployments/.env`.
+The container's own environment holds nothing of the updater's but the proxy variables, when
+the updater has them, for cosign.
 
 The update:
 
@@ -479,7 +491,9 @@ signing certificate's identity must be
 followed by the version, and its issuer `https://token.actions.githubusercontent.com`. It is
 the check [Checking the images](#checking-the-images) does by hand, held to the one tag. An
 image without such a signature, or one cosign cannot check, as when the registry or Sigstore
-cannot be reached, stops the update before anything changes.
+cannot be reached, stops the update before anything changes. Where only an HTTP proxy reaches
+them, give the updater the proxy's variables, as
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#in-the-compose-stack) shows.
 
 Images built outside this repository's release workflow and pushed to a registry carry no
 such signature. For them, set `NEON_UPDATER_VERIFY=false` in `deployments/.env` and start the

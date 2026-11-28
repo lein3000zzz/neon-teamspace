@@ -2045,6 +2045,7 @@ dependencies = [
  "neon-store",
  "neon-updater",
  "object_store",
+ "percent-encoding",
  "rcgen",
  "rmcp",
  "rpassword",

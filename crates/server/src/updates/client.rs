@@ -1,8 +1,12 @@
 //! The HTTP/1.1 client of the release check and the updater: one request per connection,
 //! over TLS for `https`, as [`crate::tls`] sets it up, with a redirect an answer like any
-//! other. Connecting may take [`CONNECT_TIMEOUT`]; the whole exchange, and the most of an
-//! answer that is read, are each request's own.
+//! other. Connecting may take [`CONNECT_TIMEOUT`], through a proxy too; the whole exchange,
+//! and the most of an answer that is read, are each request's own.
+//!
+//! The release check's client connects through the proxies of [`Proxies`]; the updater's,
+//! the default, never does, as the updater is inside the stack.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST};
@@ -17,6 +21,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 use url::{Host, Url};
+
+use crate::proxy::Proxies;
 
 /// How long connecting may take, TLS included.
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,23 +63,42 @@ pub(super) enum FetchError {
     TooLarge(usize),
     #[error("the exchange with {0} failed")]
     Protocol(String),
+    /// The proxy could not be reached, or refused the tunnel: its message, which names the
+    /// proxy by its address.
+    #[error("{0}")]
+    Proxy(String),
 }
 
-/// Sends requests; see the module docs.
+/// Sends requests; see the module docs. The default connects directly.
 #[derive(Clone)]
 pub(super) struct Client {
     tls: TlsConnector,
+    proxies: Arc<Proxies>,
 }
 
 impl Default for Client {
     fn default() -> Self {
         Self {
-            tls: TlsConnector::from(std::sync::Arc::new(crate::tls::http_client_config())),
+            tls: TlsConnector::from(Arc::new(crate::tls::http_client_config())),
+            proxies: Arc::default(),
         }
     }
 }
 
 impl Client {
+    /// Connects through `proxies`, as they say for each URL.
+    pub(super) fn through(mut self, proxies: Arc<Proxies>) -> Self {
+        self.proxies = proxies;
+        self
+    }
+
+    /// Trusts the certificates `config` trusts, instead of the web PKI's.
+    #[cfg(test)]
+    pub(super) fn trusting(mut self, config: tokio_rustls::rustls::ClientConfig) -> Self {
+        self.tls = TlsConnector::from(Arc::new(config));
+        self
+    }
+
     pub(super) async fn send(&self, request: Outgoing<'_>) -> Result<Answer, FetchError> {
         let timeout = request.timeout;
         tokio::time::timeout(timeout, self.exchange(request))
@@ -90,18 +115,28 @@ impl Client {
         };
         let host = url.host_str().ok_or(FetchError::Url)?.to_owned();
         let port = url.port_or_known_default().ok_or(FetchError::Url)?;
-        let connect = async {
-            match url.host() {
-                Some(Host::Domain(name)) => TcpStream::connect((name, port)).await,
-                Some(Host::Ipv4(ip)) => TcpStream::connect((ip, port)).await,
-                Some(Host::Ipv6(ip)) => TcpStream::connect((ip, port)).await,
-                None => Err(std::io::ErrorKind::InvalidInput.into()),
+        let tcp = match self.proxies.proxy_for(secure, &host) {
+            Some(proxy) => {
+                tokio::time::timeout(CONNECT_TIMEOUT, proxy.tunnel(&format!("{host}:{port}")))
+                    .await
+                    .map_err(|_| FetchError::Timeout(CONNECT_TIMEOUT))?
+                    .map_err(|error| FetchError::Proxy(error.to_string()))?
+            }
+            None => {
+                let connect = async {
+                    match url.host() {
+                        Some(Host::Domain(name)) => TcpStream::connect((name, port)).await,
+                        Some(Host::Ipv4(ip)) => TcpStream::connect((ip, port)).await,
+                        Some(Host::Ipv6(ip)) => TcpStream::connect((ip, port)).await,
+                        None => Err(std::io::ErrorKind::InvalidInput.into()),
+                    }
+                };
+                tokio::time::timeout(CONNECT_TIMEOUT, connect)
+                    .await
+                    .map_err(|_| FetchError::Timeout(CONNECT_TIMEOUT))?
+                    .map_err(|_| FetchError::Connect(host.clone()))?
             }
         };
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connect)
-            .await
-            .map_err(|_| FetchError::Timeout(CONNECT_TIMEOUT))?
-            .map_err(|_| FetchError::Connect(host.clone()))?;
         if !secure {
             return round_trip(tcp, request, &host).await;
         }
