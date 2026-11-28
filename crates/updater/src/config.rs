@@ -1,5 +1,6 @@
 //! What `neon-updater serve` reads from its environment.
 
+use std::fmt;
 use std::net::SocketAddr;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -18,6 +19,13 @@ pub const PROJECT_VAR: &str = "NEON_UPDATER_PROJECT";
 pub const IMAGE_VAR: &str = "NEON_UPDATER_IMAGE";
 /// Whether an update checks the images' signatures, true unless set to false.
 pub const VERIFY_VAR: &str = "NEON_UPDATER_VERIFY";
+/// The proxy variables an update's container gets, for cosign: each name in capitals, which
+/// wins, then in lowercase.
+pub const PROXY_VARS: [[&str; 2]; 3] = [
+    ["HTTPS_PROXY", "https_proxy"],
+    ["HTTP_PROXY", "http_proxy"],
+    ["NO_PROXY", "no_proxy"],
+];
 
 const DEFAULT_ADDR: &str = "0.0.0.0:8080";
 const DEFAULT_SERVICES: &str = "server,web";
@@ -31,6 +39,43 @@ pub struct ServeConfig {
     pub project: Option<String>,
     pub image: Option<String>,
     pub verify: bool,
+    /// The proxy variables set, each under its name in capitals, as [`PROXY_VARS`] reads
+    /// them.
+    pub proxy: ProxyEnv,
+}
+
+/// Proxy variables, each name in capitals with its value, which [`fmt::Debug`] shows by name
+/// alone, as a proxy's URL may hold a password.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProxyEnv(Vec<(String, String)>);
+
+impl ProxyEnv {
+    #[must_use]
+    pub fn new(vars: Vec<(String, String)>) -> Self {
+        Self(vars)
+    }
+
+    /// The names and their values.
+    #[must_use]
+    pub fn vars(&self) -> &[(String, String)] {
+        &self.0
+    }
+
+    /// The names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for ProxyEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.names()).finish()
+    }
 }
 
 impl ServeConfig {
@@ -98,6 +143,18 @@ impl ServeConfig {
             },
         };
 
+        // Passed on as they are: cosign reads them, not the updater.
+        let proxy = ProxyEnv::new(
+            PROXY_VARS
+                .iter()
+                .filter_map(|[upper, lower]| {
+                    get(upper)
+                        .or_else(|| get(lower))
+                        .map(|value| ((*upper).to_owned(), value.trim().to_owned()))
+                })
+                .collect(),
+        );
+
         Ok(Self {
             token,
             addr,
@@ -105,6 +162,7 @@ impl ServeConfig {
             project,
             image,
             verify,
+            proxy,
         })
     }
 }
@@ -154,6 +212,44 @@ mod tests {
         assert_eq!(config.project, None);
         assert_eq!(config.image, None);
         assert!(config.verify);
+        assert!(config.proxy.is_empty());
+    }
+
+    #[test]
+    fn the_proxy_variables_set_are_kept_under_their_names_in_capitals() {
+        let config = read(&[
+            (TOKEN_VAR, TOKEN),
+            ("HTTPS_PROXY", " http://neon:secret@192.168.1.10:3128 "),
+            ("https_proxy", "http://lower:3128"),
+            ("http_proxy", "http://192.168.1.10:3128"),
+            ("NO_PROXY", ""),
+            ("no_proxy", "localhost,127.0.0.1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.proxy.vars(),
+            [
+                (
+                    "HTTPS_PROXY".to_owned(),
+                    "http://neon:secret@192.168.1.10:3128".to_owned()
+                ),
+                (
+                    "HTTP_PROXY".to_owned(),
+                    "http://192.168.1.10:3128".to_owned()
+                ),
+                ("NO_PROXY".to_owned(), "localhost,127.0.0.1".to_owned()),
+            ],
+            "the uppercase name wins, a blank one is unset"
+        );
+        let shown = format!("{config:?}");
+        assert!(
+            shown.contains(r#"proxy: ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]"#),
+            "{shown}"
+        );
+        assert!(!shown.contains("secret"), "{shown}");
+
+        let blank = read(&[(TOKEN_VAR, TOKEN), ("HTTPS_PROXY", " "), ("NO_PROXY", "")]).unwrap();
+        assert!(blank.proxy.is_empty());
     }
 
     #[test]

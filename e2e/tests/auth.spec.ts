@@ -1,5 +1,6 @@
-import { clientAddress } from "./accounts";
+import { asAdmin, clientAddress, runOf } from "./accounts";
 import { ADMIN, type Meta, SERVER_VERSION, expect, loadMoreUntil, signIn, test } from "./fixtures";
+import { instanceName, MAIL, mailTo } from "./mail";
 
 test.skip(ADMIN === undefined, "needs the first admin that make e2e creates");
 
@@ -122,29 +123,82 @@ test("an admin invites someone, who signs up with the link in another browser", 
 
 test("an admin reads the runtime settings, with what the stack pins", async ({ page }) => {
   const { email, password } = admin();
-  await page.goto("/login?next=%2Fadmin%2Fsettings");
+  await page.goto("/login?next=%2Fadmin%2Fsettings%2Faccounts");
   await signIn(page, email, password);
 
+  // Each setting reads by its name, with its key beside it; one at its default shows the
+  // default as its field's placeholder.
   const accounts = page.getByRole("region", { name: "Accounts" });
-  await expect(accounts.getByLabel("auth.registration")).toHaveValue("invite");
-  await expect(accounts.getByLabel("auth.min_password_length")).toHaveValue("12");
+  await expect(accounts.getByLabel("Registration", { exact: true })).toHaveValue("invite");
+  await expect(accounts.getByText("auth.registration", { exact: true })).toBeVisible();
+  const shortest = accounts.getByLabel("Shortest password");
+  await expect(shortest).toHaveValue("");
+  await expect(shortest).toHaveAttribute("placeholder", "Default: 12");
 
   // The stack sets the instance's name in the environment, which pins it.
+  const menu = page.getByRole("navigation", { name: "Settings pages" });
+  await menu.getByRole("link", { name: "Instance" }).click();
   const instance = page.getByRole("region", { name: "Instance" });
-  const name = instance.getByLabel("instance.name");
+  const name = instance.getByLabel("Instance name");
   await expect(name).toBeDisabled();
   const configured = process.env.E2E_INSTANCE_NAME;
   if (configured !== undefined && configured !== "") {
     await expect(name).toHaveValue(configured);
   }
-  await expect(instance.getByText("Pinned")).toBeVisible();
-  await expect(instance.getByText("Environment")).toBeVisible();
+  await expect(instance.getByText("Set in the environment")).toBeVisible();
   await expect(instance.getByText("Change it with NEON_SETTINGS__INSTANCE__NAME.")).toBeVisible();
 
-  // The stack sets mail up in the environment, to its Mailpit, so it can go.
+  // The search, which / reaches, finds the mail server in the Mail group. The stack sets mail
+  // up in the environment, to its Mailpit, so it can go.
+  await page.keyboard.press("/");
+  await expect(page.getByRole("searchbox", { name: "Search settings" })).toBeFocused();
+  await page.keyboard.type("mail server");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/admin\/settings\/mail#mail\.host$/);
   const mail = page.getByRole("region", { name: "Mail" });
   await expect(mail.getByText("Set up", { exact: true })).toBeVisible();
-  await expect(mail.getByLabel("mail.host")).toHaveValue("mailpit");
-  await expect(mail.getByLabel("mail.host")).toBeDisabled();
+  await expect(mail.getByLabel("Mail server")).toHaveValue("mailpit");
+  await expect(mail.getByLabel("Mail server")).toBeDisabled();
   await expect(mail.getByRole("button", { name: "Send a test mail" })).toBeEnabled();
+
+  // A reload keeps the group open.
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Mail" })).toBeVisible();
+});
+
+test("an admin sends a test mail to another address, which says where it is from and who sent it", async ({
+  page,
+  baseURL,
+}) => {
+  test.skip(MAIL === "", "needs the Mailpit that make e2e sets up");
+  const { email } = admin();
+  const origin = new URL(baseURL ?? "").origin;
+  const instance = await instanceName(page.request);
+  const to = `postmaster-${runOf()}@e2e.example`;
+  await asAdmin(page);
+  await page.goto("/admin/settings/mail");
+
+  // The address starts as the admin's own.
+  const mail = page.getByRole("region", { name: "Mail" });
+  const address = mail.getByRole("textbox", { name: "Send a test mail to" });
+  await expect(address).toHaveValue(email);
+  const send = mail.getByRole("button", { name: "Send a test mail" });
+
+  // What is no address is refused at the field, and nothing goes.
+  await address.fill("postmaster at e2e");
+  await send.click();
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await expect(mail.getByRole("alert")).toHaveText("Enter an address like name@example.com.");
+
+  await address.fill(to);
+  await expect(address).not.toHaveAttribute("aria-invalid");
+  await send.click();
+  await expect(mail.getByText(`A test mail to ${to} is in the queue.`)).toBeVisible();
+
+  // Mailpit gets it there, saying which instance sent it, who asked for it, and that whoever
+  // did not expect it may ignore it.
+  const sent = await mailTo(to, `Test mail from ${instance}`);
+  expect(sent.text).toContain(`This is a test mail from ${instance}, at ${origin}.`);
+  expect(sent.text).toContain(`(${email}), an admin there, sent it from the admin settings`);
+  expect(sent.text).toContain("Not expecting it? Ignore this mail");
 });

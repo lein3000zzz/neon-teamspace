@@ -159,6 +159,7 @@ fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(admin::approve_join))
         .routes(routes!(admin::deny_join))
         .routes(routes!(admin::list_settings, admin::update_settings))
+        .routes(routes!(admin::list_setting_changes))
         .routes(routes!(admin::send_test_mail))
         .routes(routes!(admin_updates::get_updates))
         .routes(routes!(admin_updates::check_updates))

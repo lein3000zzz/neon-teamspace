@@ -35,7 +35,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The most of an answer that is read: a status, with the end of its log, 16 KiB at most.
 const MAX_ANSWER: usize = 64 * 1024;
 
-/// Asks the updater; see the module docs.
+/// Asks the updater; see the module docs. It connects directly, never through a proxy the
+/// standard variables name, as the updater is inside the stack.
 #[derive(Default)]
 pub struct UpdaterClient {
     client: Client,

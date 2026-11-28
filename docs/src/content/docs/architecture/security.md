@@ -102,9 +102,10 @@ never has `admin`.
 An admin's token does less than the admin at a browser. Creating an account with a password,
 changing a role, and disabling or enabling an account need a browser session; a token
 invites people and verifies addresses instead. So does a setting that is a secret or says
-where one goes, such as `mail.host`. A leaked admin token therefore cannot make an account
-its holder signs in to at a browser, nor make an admin of one it got through an invite, nor
-demote or disable any admin, its owner included.
+where one goes, such as `mail.host`, and so does a test mail to another address than the
+admin's own: a token sends the test to its admin alone. A leaked admin token therefore cannot
+make an account its holder signs in to at a browser, nor make an admin of one it got through
+an invite, nor demote or disable any admin, its owner included, nor mail strangers.
 
 ## The MCP server
 
@@ -208,8 +209,10 @@ then ten a second, so agents of one person do not multiply their rate.
 `page-edit:user:` counts one person's or agent's edits of pages' content, through the
 markdown API and MCP's `edit_page` together, 100 at once, then two a second, since each may
 go over the whole page. `file-upload:user:` counts one person's or agent's uploads of
-attachments, 60 at once, then one a second, as dropping a folder of images uploads each. A
-request over a limit gets `429` with the code `rate_limited` and a `Retry-After` header.
+attachments, 60 at once, then one a second, as dropping a folder of images uploads each.
+`test-mail:user:` counts one admin's test mails from the mail settings, 3 at once, then one
+every 20 seconds, as each may go to any address the admin types. A request over a limit gets
+`429` with the code `rate_limited` and a `Retry-After` header.
 
 Mailed links have limits of their own, kept in the database: one a minute and five a day of
 each kind per account, and five confirmation links per request to join.
@@ -342,7 +345,12 @@ at registration too. An identity has at most 10 webhooks and a workspace 200, so
 fans out to a bounded number of deliveries, which run in slots of their own in the job
 worker, never in mail's. Private ranges open only with
 `webhooks.allow_private`, which changes only from a browser session; metadata services and
-reserved ranges never do.
+reserved ranges never do. Through an outgoing HTTP proxy, only `https` deliveries to public
+addresses go through it. The server asks the proxy to `CONNECT` to the address it checked,
+never to the name, and TLS holds the tunnel to the URL's host. A proxy that resolves the name
+again reaches only a server with that host's certificate, and a private address on its side
+fails the handshake. `http` deliveries, and addresses that only `webhooks.allow_private`
+admits, are sent directly.
 
 Deliveries are signed with HMAC-SHA256 over a timestamp and the body, with a secret per
 webhook that the server makes, shows once and keeps sealed; receivers refuse timestamps more

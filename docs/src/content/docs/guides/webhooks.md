@@ -327,6 +327,16 @@ from a browser session.
 Connecting may take 5 seconds, TLS included, and the whole exchange 10. At most 64 KiB of an
 answer's body is read; the rest is dropped with the connection.
 
+Through an HTTP proxy, which `HTTPS_PROXY` names, `https` webhooks keep the same checks, and
+they come first. The server asks the proxy to connect to the address it checked, never to the
+host's name. TLS checks the certificate against the URL's host at the other end of the
+tunnel, so a proxy that takes the delivery to a private address of its own reaches no server
+with that host's certificate, and the delivery fails as `tls`. `http` webhooks,
+and addresses that only `webhooks.allow_private` admits, are always sent directly, never
+through the proxy.
+[Webhooks through a proxy](/docs/self-hosting/configuration/#webhooks-through-a-proxy) has
+the details.
+
 ## Incoming webhooks
 
 ### Making one

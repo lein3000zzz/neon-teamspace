@@ -13,6 +13,8 @@ export type SectionLink = {
   /** The address's parameters, for a part under /w/{slug}. */
   params?: LinkProps["params"];
   label: ReactNode;
+  /** Current only at its own address, unless false: then at the pages under it too. */
+  exact?: boolean;
 };
 
 type SectionNavProps = {
@@ -34,7 +36,7 @@ export function SectionNav({ label, links }: SectionNavProps) {
             <Link
               to={link.to}
               {...(link.params === undefined ? {} : { params: link.params })}
-              activeOptions={{ exact: true }}
+              activeOptions={{ exact: link.exact ?? true }}
               className="relative flex min-h-(--tap) items-center px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary after:opacity-0 after:shadow-glow hover:text-foreground aria-[current=page]:text-foreground aria-[current=page]:after:opacity-100"
             >
               {link.label}

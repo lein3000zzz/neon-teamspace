@@ -35,8 +35,8 @@ Report it here too when Neon Teamspace's use of it is what makes it exploitable.
 
 Fixes ship in a new patch release of the newest minor version, such as 0.2.1 after 0.2.0, and
 in no older line: until 1.0.0, upgrading to the newest release is how an instance gets them.
-[Upgrading](../docs/src/content/docs/self-hosting/upgrading.md) covers the move. The `dev`
-and `main` branches get each fix as it merges.
+[Upgrading](https://neon.lein3000.dev/docs/self-hosting/upgrading/) covers the move. The
+`dev` and `main` branches get each fix as it merges.
 
 | Version | Fixes |
 |---|---|
@@ -60,8 +60,8 @@ Please keep the details private until the advisory is published, or until 90 day
 report, whichever comes first. A report that turns out not to be a vulnerability is closed
 with the reason, and may become an ordinary issue.
 
-The [security model](../docs/src/content/docs/architecture/security.md) describes how the
-server keeps secrets, tells who a request is, and limits guessing and forgery; the
-[Apps guide's security model](../docs/src/content/docs/guides/apps.md#security-model)
+The [security model](https://neon.lein3000.dev/docs/architecture/security/) describes how
+the server keeps secrets, tells who a request is, and limits guessing and forgery; the
+[Apps guide's security model](https://neon.lein3000.dev/docs/guides/apps/#security-model)
 describes what a server's pages may do in the apps. A server or an app that does less than
 those pages say is a vulnerability.

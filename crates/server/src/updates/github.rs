@@ -1,7 +1,9 @@
 //! The [`Releases`] port over GitHub's REST API: the latest releases of Neon Teamspace's
 //! repository, asked without credentials, with a `User-Agent` that names the product and
-//! the server's version and nothing else.
+//! the server's version and nothing else, through the proxy the standard variables name for
+//! it, if any.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,6 +18,7 @@ use time::format_description::well_known::Rfc3339;
 use url::Url;
 
 use super::client::{Client, Outgoing};
+use crate::proxy::Proxies;
 
 /// The GitHub API the release check asks unless `updates.github_api_url` names another.
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
@@ -63,6 +66,20 @@ impl GitHubReleases {
             )),
             client: Client::default(),
         }
+    }
+
+    /// Asks through `proxies`, as they say for the API's URL. Without, it connects directly.
+    #[must_use]
+    pub fn through(mut self, proxies: Arc<Proxies>) -> Self {
+        self.client = self.client.through(proxies);
+        self
+    }
+
+    /// Trusts the certificates `config` trusts, instead of the web PKI's.
+    #[cfg(test)]
+    pub(super) fn trusting(mut self, config: tokio_rustls::rustls::ClientConfig) -> Self {
+        self.client = self.client.trusting(config);
+        self
     }
 }
 

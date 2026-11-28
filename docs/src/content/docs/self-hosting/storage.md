@@ -66,6 +66,11 @@ in memory. On local disk, a file goes to the file it is written to 256 KiB at a 
 needs to read, write and delete objects in the bucket, and to make and finish multipart
 uploads. It needs no other right.
 
+With an HTTP proxy for outgoing traffic, the server reaches the store through it, as it does
+any destination, unless `NO_PROXY` names the endpoint's host. A store inside the network,
+such as the `seaweedfs` profile's, belongs in `NO_PROXY`; see
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies).
+
 Every setting that says where files go, the secret among them, changes only from a browser
 session, as the mail server's settings do. A leaked API token cannot point uploads elsewhere.
 Set in the environment or the file, these settings are

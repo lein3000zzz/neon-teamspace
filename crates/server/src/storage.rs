@@ -3,9 +3,14 @@
 //! against the bundled web PKI roots with the endpoint's host as the certificate's name.
 //!
 //! The store's own retries and signing are `object_store`'s; this only carries requests.
-//! Connecting may take [`CONNECT_TIMEOUT`], and an answer's headers [`ANSWER_TIMEOUT`]; a
-//! body streams for as long as it takes, as files may be large. Idle connections are kept
-//! for [`IDLE_TIMEOUT`], so the requests of one page's images share a few.
+//! Connecting may take [`CONNECT_TIMEOUT`], through a proxy too, and an answer's headers
+//! [`ANSWER_TIMEOUT`]; a body streams for as long as it takes, as files may be large. Idle
+//! connections are kept for [`IDLE_TIMEOUT`], so the requests of one page's images share a
+//! few.
+//!
+//! It connects through the proxies of [`Proxies`] as they say for the endpoint's host, like
+//! any client that reaches outside, so an endpoint inside the network stays direct only when
+//! `NO_PROXY` names it.
 
 use std::future::Future;
 use std::io;
@@ -31,6 +36,8 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_util::either::Either;
 
+use crate::proxy::Proxies;
+
 /// How long connecting to the store may take, TLS included.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -40,14 +47,26 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an idle connection to the store is kept for the next request.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Makes the client the S3 store sends its requests through; see the module docs.
+/// Makes the client the S3 store sends its requests through; see the module docs. The
+/// default connects directly.
 #[derive(Debug, Default)]
-pub struct S3Connector;
+pub struct S3Connector {
+    proxies: Arc<Proxies>,
+}
+
+impl S3Connector {
+    /// Connects through `proxies`, as they say for the endpoint's host.
+    #[must_use]
+    pub fn through(proxies: Arc<Proxies>) -> Self {
+        Self { proxies }
+    }
+}
 
 impl HttpConnector for S3Connector {
     fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
         let dialer = Dialer {
             tls: TlsConnector::from(Arc::new(crate::tls::http_client_config())),
+            proxies: Arc::clone(&self.proxies),
         };
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(IDLE_TIMEOUT)
@@ -84,10 +103,12 @@ impl HttpService for S3Http {
     }
 }
 
-/// Opens connections to the store: TCP, then TLS for `https`.
+/// Opens connections to the store: TCP, through its proxy if it has one, then TLS for
+/// `https`.
 #[derive(Clone)]
 struct Dialer {
     tls: TlsConnector,
+    proxies: Arc<Proxies>,
 }
 
 impl std::fmt::Debug for Dialer {
@@ -107,6 +128,7 @@ impl tower::Service<Uri> for Dialer {
 
     fn call(&mut self, uri: Uri) -> Self::Future {
         let tls = self.tls.clone();
+        let proxies = Arc::clone(&self.proxies);
         Box::pin(async move {
             let secure = match uri.scheme_str() {
                 Some("https") => true,
@@ -126,7 +148,7 @@ impl tower::Service<Uri> for Dialer {
                 .to_owned();
             let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
             let connect = async {
-                let tcp = TcpStream::connect((host.as_str(), port)).await?;
+                let tcp = proxies.connect(secure, &host, port).await?;
                 tcp.set_nodelay(true)?;
                 if !secure {
                     return Ok(Stream(Either::Left(tcp)));
@@ -192,3 +214,6 @@ impl AsyncWrite for Stream {
         self.0.is_write_vectored()
     }
 }
+
+#[cfg(test)]
+mod tests;

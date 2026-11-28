@@ -344,6 +344,7 @@ COPY --from=updater-build --chown=65532:65532 /home-neon-updater /home/neon-upda
 LABEL org.opencontainers.image.title="neon-teamspace-updater" \
       org.opencontainers.image.description="Neon Teamspace's updater, which updates a Compose stack to a release" \
       org.opencontainers.image.source="https://github.com/lein3000zzz/neon-teamspace" \
+      org.opencontainers.image.documentation="https://neon.lein3000.dev/docs/" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
 # Root to start, as the socket's group is the host's to choose: neon-updater serve looks at the
@@ -372,6 +373,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a8
 LABEL org.opencontainers.image.title="neon-teamspace-server" \
       org.opencontainers.image.description="Neon Teamspace's server, the neon binary" \
       org.opencontainers.image.source="https://github.com/lein3000zzz/neon-teamspace" \
+      org.opencontainers.image.documentation="https://neon.lein3000.dev/docs/" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
 # Heap profiling switched on in jemalloc, which reads this once as the process starts. It costs

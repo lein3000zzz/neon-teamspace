@@ -74,7 +74,14 @@ NEON_SETTINGS__MAIL__FROM=neon@example.com
 
 With TLS, the version is 1.2 or later and the server's certificate is always checked,
 against the Mozilla root certificates built into the server. A self-signed certificate is
-refused; put the relay behind a certificate from a public CA, such as Let's Encrypt.
+refused; put the relay behind a certificate from a public CA, such as Let's Encrypt. The
+relay must send the CA's intermediate certificate with its own, from a full chain file such
+as Let's Encrypt's `fullchain.pem`: the server does not fetch a missing one.
+
+With `mail.username` set, the server signs in by PLAIN or LOGIN, whichever the relay offers
+first in that order. A relay that offers neither, only mechanisms such as CRAM-MD5, SCRAM
+or NTLM, is refused with the mechanisms it offers named; allow PLAIN or LOGIN on it, as TLS
+keeps them safe.
 
 A password never crosses the network in the clear: with `mail.tls` set to `none` and a
 username, the settings refuse any host but this one, `localhost` or a loopback address.
@@ -111,11 +118,21 @@ sequenceDiagram
   that moment: a plain text part, and an HTML part in the app's look with the link as a
   button. Each mail has a `Message-ID` on the From address's domain and
   `Auto-Submitted: auto-generated`, so auto-responders leave it be.
-- A relay that refuses the recipient or the mail for good, with a `55x` answer, ends the
-  job at once. A link that expired while its mail waited is dropped unsent. Anything else,
-  such as a relay that cannot be reached or refuses the sign-in, is tried again after a
-  delay that starts at 10 seconds and doubles each time, ten tries in all, over at most an
-  hour and a half.
+- The server tries each of the relay's addresses in the order DNS gives them, IPv6 and
+  IPv4, until one takes the connection. It greets the relay with its own address on that
+  connection, as `EHLO [172.18.0.3]`, which RFC 5321 asks of a client without a host name of
+  its own: the public URL's host names the web front, which may be elsewhere, and relays
+  that check the name look a host name up but take an address. Each step before the mail is
+  handed over, looking the relay up, connecting to one address, the TLS handshake, the
+  greeting, STARTTLS and signing in, has 30 seconds. Handing the mail over has 5 minutes: a
+  relay may check a mail at length before it answers, and one given up on while it does may
+  deliver the mail all the same, so the next try would send it twice. A whole send has 9
+  minutes, and a failure says which step failed and why.
+- A relay that refuses the recipient or the mail for good, with a `55x` answer while the
+  mail is handed over, ends the job at once. A link that expired while its mail waited is
+  dropped unsent. Anything else, such as a relay that cannot be reached, or refuses the
+  greeting or the sign-in, is tried again after a delay that starts at 10 seconds and
+  doubles each time, ten tries in all, over at most an hour and a half.
 - Logs name the kind of mail, such as `password_reset`, never the recipient or the link. A
   relay's answer often names the recipient, as in `550 5.1.1 <bob@example.com>: Recipient
   address rejected`, so every address in it is replaced by `[address]` before it is logged
@@ -144,11 +161,34 @@ as large providers expect of mail sent in bulk.
 
 ## Sending a test
 
-`POST /api/v1/admin/mail/test` queues a test mail to the admin who calls it, and answers
-`202` once it is queued, or `409` with what is missing while mail cannot go. Whether the
-relay took it shows in the inbox, and in the mail status of `GET /api/v1/admin/settings`:
-`last_sent_at`, and `last_failure` with what the relay answered when it did not, its
-addresses redacted. The status covers deliveries since the server started.
+**Admin > Settings > Mail** sends a test to the address you type, your own until you change
+it, as [the admin settings page](/docs/admin/settings/#mail) shows. Through the API,
+`POST /api/v1/admin/mail/test` queues one to the address in its body,
+`{"to": "someone@example.com"}`. Without a body, it goes to the admin who calls. The answer is
+`202` with the address it went to:
+
+```json
+{"queued": true, "to": "someone@example.com"}
+```
+
+The mail says it is a test from the instance, gives its public URL, and names the admin who
+sent it. Someone who never asked for it knows where it came from, and that they can ignore it.
+The route refuses a test with:
+
+- `400` and `invalid_email` for anything but a bare address, as for every recipient.
+- `403` for an API token that names another address than its admin's. Only a browser session
+  sends a test elsewhere. A token with the admin scope still sends one to its admin.
+- `429` and `rate_limited`, with `Retry-After`, past 3 tests at once and then one every 20
+  seconds, for each admin.
+- `409` and what is missing, while mail cannot go.
+
+The log line `test mail queued` names the admin and says whether the mail went to their own
+address. It never holds the address.
+
+Whether the relay took a test shows in the recipient's inbox, and in the mail status of
+`GET /api/v1/admin/settings`: `last_sent_at`, and `last_failure` with what the relay
+answered when it did not, its addresses redacted. The status covers deliveries since the
+server started.
 
 ## A relay
 
@@ -165,7 +205,9 @@ Any SMTP server that takes mail for your domain works.
   recipients' servers on port 25, so it needs what the next section describes.
 
 Run on the same host as the server, a relay can be reached with `mail.tls` set to `none`
-on `localhost`. Across a network, use `starttls` or `tls`.
+on `localhost`. Across a network, use `starttls` or `tls`. The server connects to the relay
+directly, never through the HTTP proxy that `HTTPS_PROXY` names, as SMTP is not HTTP; see
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies).
 
 ## Deliverability
 
@@ -195,8 +237,9 @@ part and tells you the records for the domain's. A relay you run needs all of th
   _dmarc.example.com.  TXT  "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
   ```
 
-To check, send a test mail to a mailbox at a large provider and read the message's headers:
-`Authentication-Results` should show `spf=pass`, `dkim=pass` and `dmarc=pass`.
+To check, [send a test mail](#sending-a-test) to a mailbox at a large provider, typing its
+address in **Send a test mail to**, and read the message's headers: `Authentication-Results`
+should show `spf=pass`, `dkim=pass` and `dmarc=pass`.
 
 ## Development
 
@@ -232,11 +275,13 @@ at it in `deployments/server.env`, with host `mailpit`, port `1025` and TLS `non
 
 - **Mail cannot go.** The mail status in `GET /api/v1/admin/settings` says what is missing,
   and the server logs it as it starts.
-- **The relay refused it.** `last_failure` in the mail status holds what the relay answered:
-  a `535` is a wrong username or password; a certificate error means the relay's certificate
-  is self-signed or names another host; `STARTTLS` not offered means it wants `none` on
-  another port, or `tls`. A connection that times out is often a port blocked between the
-  two. The server's log has a line for every mail sent and every failure, by kind.
+- **The relay refused it.** `last_failure` in the mail status says which step failed and
+  why, with what the relay answered: `refused the sign-in: 535` is a wrong username or
+  password; `the TLS handshake failed` says what was wrong with the certificate; `sent no
+  greeting` with a hint to set `mail.tls` to `tls` is port 465 set to `starttls`. A
+  connection nobody answers is often a port blocked between the two.
+  [Troubleshooting](/docs/self-hosting/troubleshooting/#mail-is-not-sent) lists each failure
+  and its fix. The server's log has a line for every mail sent and every failure, by kind.
 - **It went to spam, or nowhere.** The relay took it, so the receiving side decided: see
   [Deliverability](#deliverability), and the relay's own logs.
 

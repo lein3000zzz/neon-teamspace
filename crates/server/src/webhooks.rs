@@ -10,6 +10,17 @@
 //! `User-Agent`; a redirect is an answer like any other, never followed. Connecting may take
 //! [`CONNECT_TIMEOUT`], the whole exchange [`TOTAL_TIMEOUT`], and at most [`MAX_ANSWER`]
 //! bytes of the answer's body are read.
+//!
+//! Through a proxy, as [`HttpTransport::through`] sets one, the checks are the same and come
+//! first. Only `https` URLs go through it: the transport resolves and checks the addresses
+//! itself, then asks the proxy to `CONNECT` to the first address it checked that it reaches,
+//! as an address and a port, never the name. The URL's host stays the name TLS checks the
+//! certificate for and the `Host` header, so a proxy that sends the tunnel anywhere else,
+//! as one that reads the name from the handshake and resolves it again may, fails the
+//! handshake before the request is sent. `http` URLs connect directly, as their request
+//! names the host in the clear for a proxy to act on. So do URLs whose host `NO_PROXY`
+//! names, and URLs with an address that only `allow_private` admits: such an address is on
+//! the server's own network, and the proxy's loopback and network are others.
 
 use std::io;
 use std::net::SocketAddr;
@@ -34,6 +45,8 @@ use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::debug;
 use url::Url;
+
+use crate::proxy::{Proxies, Proxy};
 
 /// Finds the addresses of a host name.
 #[async_trait]
@@ -71,6 +84,7 @@ impl Dial for SystemDialer {
 pub struct HttpTransport {
     resolver: Arc<dyn Resolve>,
     dialer: Arc<dyn Dial>,
+    proxies: Arc<Proxies>,
     tls: TlsConnector,
     connect_timeout: Duration,
     total_timeout: Duration,
@@ -83,15 +97,31 @@ impl Default for HttpTransport {
 }
 
 impl HttpTransport {
-    /// A transport that resolves with `resolver` and connects with `dialer`.
+    /// A transport that resolves with `resolver` and connects with `dialer`, directly.
     pub fn new(resolver: Arc<dyn Resolve>, dialer: Arc<dyn Dial>) -> Self {
         Self {
             resolver,
             dialer,
+            proxies: Arc::default(),
             tls: TlsConnector::from(Arc::new(crate::tls::http_client_config())),
             connect_timeout: CONNECT_TIMEOUT,
             total_timeout: TOTAL_TIMEOUT,
         }
+    }
+
+    /// Connects through `proxies`, as they say for each URL, to the addresses it checked;
+    /// see the module docs.
+    #[must_use]
+    pub fn through(mut self, proxies: Arc<Proxies>) -> Self {
+        self.proxies = proxies;
+        self
+    }
+
+    /// Trusts the certificates `config` trusts, instead of the web PKI's.
+    #[cfg(test)]
+    pub fn trusting(mut self, config: tokio_rustls::rustls::ClientConfig) -> Self {
+        self.tls = TlsConnector::from(Arc::new(config));
+        self
     }
 
     /// Bounds connecting, and the whole exchange, by others than [`CONNECT_TIMEOUT`] and
@@ -147,10 +177,60 @@ impl HttpTransport {
             .map_err(|_| SendError::Timeout)?
     }
 
+    /// A tunnel through `proxy` to the first of `addresses` it reaches, each named to it as
+    /// an address and a port, never as the URL's host.
+    async fn tunnel(
+        &self,
+        proxy: &Proxy,
+        addresses: &[SocketAddr],
+    ) -> Result<TcpStream, SendError> {
+        let attempt = async {
+            for address in addresses {
+                match proxy.tunnel(&address.to_string()).await {
+                    Ok(stream) => return Ok(stream),
+                    // The reason alone: logs never name where a webhook goes.
+                    Err(error) => {
+                        debug!(
+                            proxy = %proxy.address(),
+                            reason = %error.reason(),
+                            "a webhook address was not reached through the proxy"
+                        );
+                        if error.is_the_proxys() {
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(SendError::Connect)
+        };
+        tokio::time::timeout(self.connect_timeout, attempt)
+            .await
+            .map_err(|_| SendError::Timeout)?
+    }
+
+    /// The proxy a delivery to `url`, at the checked `addresses`, goes through; `None` to
+    /// connect directly. Only an `https` delivery goes through one: TLS checks the URL's host
+    /// at the end of the tunnel, so a proxy that sends it elsewhere fails the handshake. An
+    /// `http` request carries its host in the clear, which a proxy could read and resolve
+    /// again instead of the address it was given. An address that only `allow_private` admits
+    /// is on the server's own network, which the proxy's loopback and network are not, so it
+    /// is never named to the proxy either.
+    fn proxy_for(&self, url: &Url, addresses: &[SocketAddr]) -> Option<&Proxy> {
+        let public = addresses
+            .iter()
+            .all(|address| check_ip(address.ip(), false).is_ok());
+        self.proxies
+            .for_url(url)
+            .filter(|_| url.scheme() == "https" && public)
+    }
+
     async fn exchange(&self, request: Outgoing, allow_private: bool) -> Result<Answer, SendError> {
         let url = request.url.clone();
         let addresses = self.addresses(&url, allow_private).await?;
-        let stream = self.connect(&addresses).await?;
+        let stream = match self.proxy_for(&url, &addresses) {
+            Some(proxy) => self.tunnel(proxy, &addresses).await?,
+            None => self.connect(&addresses).await?,
+        };
         if url.scheme() == "https" {
             let name = crate::tls::server_name(&url).ok_or(SendError::Tls)?;
             let tls = tokio::time::timeout(self.connect_timeout, self.tls.connect(name, stream))
