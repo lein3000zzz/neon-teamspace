@@ -267,6 +267,8 @@ export const strings = {
       hint: "Apps you connected over OAuth, such as MCP clients, each in one workspace, as you or as one of your agents. Disconnecting one stops its tokens at once; it asks again to connect.",
       none: "No apps are connected.",
       workspace: "Workspace",
+      fullAccess: "Full access",
+      allWorkspaces: "All workspaces",
       actsAs: "Acts as",
       you: "You",
       scopes: "It may",

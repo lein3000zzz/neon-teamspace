@@ -11,6 +11,11 @@ const asAda: ConnectedApp = {
   id: "0193a5b2-0000-7000-8000-00000000e001",
   client: { id: "0193a5b2-0000-7000-8000-00000000d001", name: "Example CLI" },
   workspace: { id: design().id, name: "Design", slug: "design" },
+  access: {
+    level: "workspaces",
+    all_workspaces: false,
+    workspaces: [{ id: design().id, name: "Design", slug: "design", connected_by_in: true }],
+  },
   identity: people.ada,
   connected_by: { id: people.ada.id, display_name: "Ada" },
   scopes: ["read", "write"],

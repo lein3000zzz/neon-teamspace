@@ -45,10 +45,19 @@ export function ConnectedAppsPage() {
   );
 }
 
+/** Where an app works: its one workspace, the workspaces it names, or how far it reaches. */
+function reach(app: ConnectedApp): string {
+  if (app.workspace) return app.workspace.name;
+  if (app.access.level === "full") return copy.fullAccess;
+  if (app.access.all_workspaces) return copy.allWorkspaces;
+  return app.access.workspaces.map((workspace) => workspace.name).join(", ");
+}
+
 function AppCard({ app, onDone }: { app: ConnectedApp; onDone: (message: string) => void }) {
   const disconnect = useDisconnectApp();
   const [confirming, setConfirming] = useState(false);
   const name = app.client.name;
+  const where = reach(app);
   const actsAs = app.identity.kind === "human" ? copy.you : app.identity.display_name;
 
   return (
@@ -66,7 +75,7 @@ function AppCard({ app, onDone }: { app: ConnectedApp; onDone: (message: string)
           </p>
         )}
         <KeyValueList className="text-sm">
-          <KeyValueRow label={copy.workspace}>{app.workspace.name}</KeyValueRow>
+          <KeyValueRow label={copy.workspace}>{where}</KeyValueRow>
           <KeyValueRow label={copy.actsAs}>
             {app.identity.kind === "human" ? copy.you : <PersonLabel person={app.identity} />}
           </KeyValueRow>
@@ -82,7 +91,7 @@ function AppCard({ app, onDone }: { app: ConnectedApp; onDone: (message: string)
           variant="outline"
           size="sm"
           disabled={disconnect.isPending}
-          aria-label={copy.disconnectLabel(name, app.workspace.name, actsAs)}
+          aria-label={copy.disconnectLabel(name, where, actsAs)}
           onClick={() => setConfirming(true)}
         >
           {copy.disconnect}
