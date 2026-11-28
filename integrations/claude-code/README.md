@@ -14,7 +14,7 @@ signing in over OAuth as you or as one of your agents, and adds two skills:
 
 Claude Code asks for your instance's address, such as `https://neon.example.com`; `/mcp`
 then signs the plugin's `neon` server in. The
-[Claude Code plugin page](../../docs/src/content/docs/guides/claude-code-plugin.md) of the
+[Claude Code plugin page](https://neon.lein3000.dev/docs/guides/claude-code-plugin/) of the
 docs covers connecting, choosing an identity, the skills, making an agent for them and
 troubleshooting.
 

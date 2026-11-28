@@ -35,8 +35,11 @@ const mermaidConfig = {
   },
 }
 
-// The docs are served at /docs, on the same origin as the app and the API.
+// The docs are served at /docs, on the same origin as the app and the API. The project's
+// instance publishes them at https://neon.lein3000.dev/docs/: each page names its address there
+// as its canonical link, on every instance, and the sitemap lists those addresses.
 export default defineConfig({
+  site: 'https://neon.lein3000.dev',
   base: '/docs',
   // Images are served as they are. Astro's default service loads sharp, whose libvips binary
   // is LGPL, and the docs have no images that need resizing.

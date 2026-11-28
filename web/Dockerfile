@@ -128,7 +128,7 @@ LABEL org.opencontainers.image.title="neon-teamspace-web" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0" \
       org.opencontainers.image.version="" \
       org.opencontainers.image.url="" \
-      org.opencontainers.image.documentation="" \
+      org.opencontainers.image.documentation="https://neon.lein3000.dev/docs/" \
       org.opencontainers.image.vendor=""
 
 # Not root. Docker lets any user in a container bind ports 80 and 443, and elsewhere the

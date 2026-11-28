@@ -5,6 +5,8 @@ description = "The Neon Teamspace apps: a shell that loads a chosen server's web
 edition = "2024"
 rust-version = "1.100"
 license = "PolyForm-Noncommercial-1.0.0"
+homepage = "https://neon.lein3000.dev/docs/"
+documentation = "https://neon.lein3000.dev/docs/guides/apps/"
 repository = "https://github.com/lein3000zzz/neon-teamspace"
 publish = false
 

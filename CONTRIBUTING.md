@@ -33,7 +33,7 @@ Dependencies only point inward: `server` → `app` → `store` → `domain`. `bl
 `domain`, depending on neither, and `updater` stands apart, using none of them; only the
 server's tests use it, to hold the server's updater client to the updater's own routes. Each
 crate's `Cargo.toml` lists what it may use, so the compiler enforces the direction. The
-[architecture overview](docs/src/content/docs/architecture/overview.md) goes further.
+[architecture overview](https://neon.lein3000.dev/docs/architecture/overview/) goes further.
 
 ## Development setup
 
@@ -61,8 +61,9 @@ crate's `Cargo.toml` lists what it may use, so the compiler enforces the directi
 `make db-up` starts the development Compose file: Postgres 18 on `127.0.0.1:55432`, with
 credentials meant only for development, and Mailpit, which shows the server's mail at
 `http://127.0.0.1:58025/`. `.env.example` holds the matching URLs, and its commented block at
-the end sends mail to Mailpit, as the [mail page](docs/src/content/docs/self-hosting/mail.md#development)
-explains. Git ignores `.env`.
+the end sends mail to Mailpit, as the
+[mail page](https://neon.lein3000.dev/docs/self-hosting/mail/#development) explains. Git
+ignores `.env`.
 
 ```sh
 make db-up                 # make db-down stops it and keeps the data
@@ -86,13 +87,14 @@ SQLX_OFFLINE=true cargo run -p neon-server -- migrate
 `make run` exports `.env` and starts `neon serve`, which listens on `0.0.0.0:8080`, applies
 pending migrations as it starts, and serves its admin listener, with metrics and health
 checks, on `127.0.0.1:9090`. `curl localhost:8080/api/v1/meta` answers with the instance's
-name and version. The [install page](docs/src/content/docs/self-hosting/install.md#commands)
-lists the `neon` binary's other commands, and `neon.example.yaml` every configuration key with
-its default.
+name and version. The
+[install page](https://neon.lein3000.dev/docs/self-hosting/install/#commands) lists the `neon`
+binary's other commands, and `neon.example.yaml` every configuration key with its default.
 
 `make obs-up` starts Grafana with Prometheus, Tempo, Loki and Pyroscope on
 `http://127.0.0.1:3001`, beside `make run`, and prints the variables that send traces and
-profiles to it; see the [observability stack](docs/src/content/docs/self-hosting/observability.md).
+profiles to it; see the
+[observability stack](https://neon.lein3000.dev/docs/self-hosting/observability/).
 
 ### The web app and the docs
 
@@ -157,8 +159,8 @@ Store Connect. `bun run tauri ios dev` in `apps/shell` runs it in a simulator. T
 project is generated in `apps/shell/src-tauri/gen/apple/`; `bun run tauri ios init` in
 `apps/shell` makes it again after Tauri's template changes.
 
-The [Apps guide](docs/src/content/docs/guides/apps.md) covers installing the apps, connecting
-them to a server, and their security model, which a change to the apps must keep.
+The [Apps guide](https://neon.lein3000.dev/docs/guides/apps/) covers installing the apps,
+connecting them to a server, and their security model, which a change to the apps must keep.
 
 ### The whole stack from the checkout
 
@@ -166,10 +168,10 @@ them to a server, and their security model, which a change to the apps must keep
 `http://127.0.0.1:3000/`, once `deployments/.env` is copied from `deployments/.env.example`
 with `POSTGRES_PASSWORD` set. `make down` stops it and keeps the data. `make updater-image`
 builds the updater image for this machine, and `make updater-image-check` checks its version
-and the programs and notices in it. The server's own
-settings go in `deployments/server.env`, as the [install page](docs/src/content/docs/self-hosting/install.md)
-describes, along with the Compose profiles `mail`, `observability`, `seaweedfs` and
-`updater`.
+and the programs and notices in it. The server's own settings go in
+`deployments/server.env`, as the
+[install page](https://neon.lein3000.dev/docs/self-hosting/install/) describes, along with the
+Compose profiles `mail`, `observability`, `seaweedfs` and `updater`.
 
 ## Generated files
 
@@ -317,8 +319,8 @@ that the crates, the images, the Compose file, the apps, the plugin and the pack
 and the changelog among them, states the same one. The apps' crate, in
 `apps/shell/src-tauri/Cargo.toml`, belongs to a workspace of its own and states the version
 itself, as do its `Cargo.lock` and `apps/shell/package.json`; the check holds them to it too.
-[Upgrading](docs/src/content/docs/self-hosting/upgrading.md#releases) explains how releases
-are numbered and tagged.
+[Upgrading](https://neon.lein3000.dev/docs/self-hosting/upgrading/#releases) explains how
+releases are numbered and tagged.
 
 ## Dependency licenses
 

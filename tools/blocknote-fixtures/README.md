@@ -2,7 +2,7 @@
 
 BlockNote on the server, through `@blocknote/server-util`, to test `crates/blocks` against the
 editor itself. It writes the fixtures `neon-blocks` reads, and checks that BlockNote loads what
-`neon-blocks` writes. [Page documents](../../docs/src/content/docs/architecture/documents.md)
+`neon-blocks` writes. [Page documents](https://neon.lein3000.dev/docs/architecture/documents/)
 describes the document model and the fixtures.
 
 Its editor has the web app's schema: BlockNote's default blocks, and the app's own made from

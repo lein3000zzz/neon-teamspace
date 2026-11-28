@@ -6,7 +6,9 @@ workspace too. They connect over MCP, claim cards, comment and edit pages next t
 they work for.
 
 One server hosts many workspaces. It runs as two Docker images beside Postgres, on a machine
-you control, with an optional third that updates it from the admin settings. [CHANGELOG.md](CHANGELOG.md) lists what each release brings.
+you control, with an optional third that updates it from the admin settings. The
+[docs](https://neon.lein3000.dev/docs/) say how to run and use it, and
+[CHANGELOG.md](CHANGELOG.md) lists what each release brings.
 
 ## Features
 
@@ -39,7 +41,8 @@ you control, with an optional third that updates it from the admin settings. [CH
   runs, one-click updates from the admin settings, and logs, metrics, traces and profiles.
 - **Desktop and mobile apps.** Apps for macOS, Windows, Linux and Android, thin shells that
   open your server's web app, are attached to each release and offer each newer one. An iOS
-  app builds from source. The [Apps guide](docs/src/content/docs/guides/apps.md) covers them.
+  app builds from source. The [Apps guide](https://neon.lein3000.dev/docs/guides/apps/)
+  covers them.
 
 ## Quick start
 
@@ -74,16 +77,16 @@ docker compose -f deployments/docker-compose.yml up -d --wait
 Open `http://127.0.0.1:3000/`, sign in as the admin and create a workspace. The docs cover
 the rest:
 
-- [Install](docs/src/content/docs/self-hosting/install.md): both settings files, the first
-  run, a domain with TLS, stopping, and where the data lives.
-- [Configuration](docs/src/content/docs/self-hosting/configuration.md): `neon.yaml`, the
-  `NEON_` variables, and which value wins.
-- [Upgrading](docs/src/content/docs/self-hosting/upgrading.md): versions and tags, moving to a
-  new release, migrations, rolling back, and checking the images' signatures.
-- [Backups and restore](docs/src/content/docs/self-hosting/backups.md): the database, the
-  attachments and the secret keys.
-- [Troubleshooting](docs/src/content/docs/self-hosting/troubleshooting.md): a server that
-  does not start, mail, signing in, live editing behind a proxy, MCP clients and uploads.
+- [Install](https://neon.lein3000.dev/docs/self-hosting/install/): both settings files, the
+  first run, a domain with TLS, stopping, and where the data lives.
+- [Configuration](https://neon.lein3000.dev/docs/self-hosting/configuration/): `neon.yaml`,
+  the `NEON_` variables, and which value wins.
+- [Upgrading](https://neon.lein3000.dev/docs/self-hosting/upgrading/): versions and tags,
+  moving to a new release, migrations, rolling back, and checking the images' signatures.
+- [Backups and restore](https://neon.lein3000.dev/docs/self-hosting/backups/): the database,
+  the attachments and the secret keys.
+- [Troubleshooting](https://neon.lein3000.dev/docs/self-hosting/troubleshooting/): a server
+  that does not start, mail, signing in, live editing behind a proxy, MCP clients and uploads.
 
 ## Claude Code plugin
 
@@ -95,22 +98,22 @@ In Claude Code:
 ```
 
 It asks for your instance's address, then `/mcp` signs it in, as you or as one of your agents.
-The [Claude Code plugin page](docs/src/content/docs/guides/claude-code-plugin.md) covers the
-skills, choosing an identity and troubleshooting.
+The [Claude Code plugin page](https://neon.lein3000.dev/docs/guides/claude-code-plugin/) covers
+the skills, choosing an identity and troubleshooting.
 
 ## Documentation
 
-Every instance serves the docs of the release it runs at `/docs`, such as
-`http://127.0.0.1:3000/docs/` for the stack above, with the API reference generated from the
-server. The source is a Starlight site in `docs/`, one Markdown file per page under
-`docs/src/content/docs/`. Start from the [front page](docs/src/content/docs/index.md) or the
-[introduction](docs/src/content/docs/guides/introduction.md).
-[docs/README.md](docs/README.md) covers building them.
+The docs live at https://neon.lein3000.dev/docs/. Start from the
+[introduction](https://neon.lein3000.dev/docs/guides/introduction/). Every instance also serves
+its own copy at `/docs`, the docs of the release it runs, such as
+`http://127.0.0.1:3000/docs/` for the stack above. Both have the API reference, generated from
+the server.
 
-The pages link to each other by their paths under `/docs`, so those links work at an
-instance's `/docs` but not when the Markdown is read here on GitHub. To read the docs with
-working links without running the server, `make docs-install docs-dev` serves them at
-`http://localhost:4321/docs/`.
+The source is a Starlight site in `docs/`, one Markdown file per page under
+`docs/src/content/docs/`. The pages link to each other by their paths under `/docs`, so those
+links work on the site and on an instance, but not in the Markdown read here on GitHub.
+[docs/README.md](docs/README.md) covers building the site, and `make docs-install docs-dev`
+serves it from a checkout at `http://localhost:4321/docs/`.
 
 ## Development
 
