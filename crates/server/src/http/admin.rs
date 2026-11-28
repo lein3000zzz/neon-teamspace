@@ -1,7 +1,6 @@
 //! `/api/v1/admin`: accounts, invites, requests to join, runtime settings, their history and
-//! mail. Every
-//! route needs an admin: a session of one, or their API token with the admin scope. Making
-//! accounts, changing their role or disable, and the settings that say where secrets go
+//! mail. Every route needs an admin: a session of one, or their API token with the admin scope.
+//! Making accounts, changing their role or disable, and the settings that say where secrets go
 //! need the session.
 
 use std::collections::BTreeMap;
