@@ -35,7 +35,12 @@ export function RequestsPage() {
       {config.data && !config.data.requests && (
         <p className="text-sm text-muted-foreground">
           {copy.off}{" "}
-          <Link to="/admin/settings" className="text-foreground underline underline-offset-4">
+          <Link
+            to="/admin/settings/$group"
+            params={{ group: "accounts" }}
+            hash="auth.requests"
+            className="text-foreground underline underline-offset-4"
+          >
             {copy.changeSetting}
           </Link>
           .

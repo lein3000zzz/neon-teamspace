@@ -26,7 +26,7 @@ export function AdminLayout() {
           { to: "/admin/invites", label: copy.tabs.invites },
           { to: "/admin/join-requests", label: copy.tabs.requests },
           { to: "/admin/workspaces", label: copy.tabs.workspaces },
-          { to: "/admin/settings", label: copy.tabs.settings },
+          { to: "/admin/settings", label: copy.tabs.settings, exact: false },
         ]}
       />
       <div className={afterSectionNav}>

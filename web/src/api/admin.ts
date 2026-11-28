@@ -13,6 +13,8 @@ export type Invite = Schemas["Invite"];
 export type CreatedInvite = Schemas["CreatedInvite"];
 export type JoinRequest = Schemas["JoinRequest"];
 export type Setting = Schemas["Setting"];
+export type SettingList = Schemas["SettingList"];
+export type SettingChange = Schemas["SettingChange"];
 export type MailStatus = Schemas["MailStatus"];
 export type AdminWorkspace = Schemas["AdminWorkspace"];
 export type SetLimits = Schemas["SetLimits"];
@@ -154,8 +156,9 @@ export const settingsQuery = queryOptions({
  * nothing: when one is invalid, none is saved and the error lists each. The
  * sign-in forms and the instance name read settings, whether invites can be
  * mailed follows the mail settings, and the updates status follows the updates
- * settings, so those are read again. The updates status asks the updater for
- * up to 3 seconds, so the save does not wait for it.
+ * settings, so those are read again, as is the history the save adds to. The
+ * updates status asks the updater for up to 3 seconds, so the save does not
+ * wait for it.
  */
 export function useUpdateSettings() {
   const queryClient = useQueryClient();
@@ -171,12 +174,35 @@ export function useUpdateSettings() {
     onSuccess: async (list) => {
       queryClient.setQueryData(keys.settings, list);
       void queryClient.invalidateQueries({ queryKey: keys.updates });
+      void queryClient.invalidateQueries({ queryKey: keys.settingsHistory });
       await queryClient.invalidateQueries({ queryKey: keys.authConfig });
       await queryClient.invalidateQueries({ queryKey: keys.meta });
       await queryClient.invalidateQueries({ queryKey: keys.invites });
     },
   });
 }
+
+/** Changes per page of the settings' history; the server takes up to 200. */
+export const SETTINGS_HISTORY_PAGE = 50;
+
+/** The changes saved to the settings, a page at a time, newest first. */
+export const settingsHistoryQuery = infiniteQueryOptions({
+  queryKey: keys.settingsHistory,
+  queryFn: ({ pageParam, signal }) =>
+    call(
+      api.GET("/api/v1/admin/settings/history", {
+        params: {
+          query: {
+            limit: SETTINGS_HISTORY_PAGE,
+            ...(pageParam === undefined ? {} : { after: pageParam }),
+          },
+        },
+        signal,
+      }),
+    ),
+  initialPageParam: undefined as string | undefined,
+  getNextPageParam: (page) => page.next ?? undefined,
+});
 
 /**
  * Queues a test mail to the admin signed in; answers the address it goes to.

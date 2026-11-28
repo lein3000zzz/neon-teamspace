@@ -42,6 +42,9 @@ import { Route as AuthJoinConfirmRouteImport } from './routes/_auth/join/confirm
 import { Route as AuthOauthConsentRouteImport } from './routes/_auth/oauth/consent'
 import { Route as AuthWorkspaceInviteIndexRouteImport } from './routes/_auth/workspace-invite/index'
 import { Route as AuthWorkspaceInviteTokenRouteImport } from './routes/_auth/workspace-invite/$token'
+import { Route as AppAdminSettingsIndexRouteImport } from './routes/_app/admin/settings/index'
+import { Route as AppAdminSettingsGroupRouteImport } from './routes/_app/admin/settings/$group'
+import { Route as AppAdminSettingsHistoryRouteImport } from './routes/_app/admin/settings/history'
 import { Route as AppWSlugIndexRouteImport } from './routes/_app/w/$slug/index'
 import { Route as AppWSlugSearchRouteImport } from './routes/_app/w/$slug/search'
 import { Route as AppWSlugSettingsRouteImport } from './routes/_app/w/$slug/settings'
@@ -220,6 +223,21 @@ const AuthWorkspaceInviteTokenRoute =
     path: '/workspace-invite/$token',
     getParentRoute: () => AuthRoute,
   } as any)
+const AppAdminSettingsIndexRoute = AppAdminSettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppAdminSettingsRoute,
+} as any)
+const AppAdminSettingsGroupRoute = AppAdminSettingsGroupRouteImport.update({
+  id: '/$group',
+  path: '/$group',
+  getParentRoute: () => AppAdminSettingsRoute,
+} as any)
+const AppAdminSettingsHistoryRoute = AppAdminSettingsHistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
+  getParentRoute: () => AppAdminSettingsRoute,
+} as any)
 const AppWSlugIndexRoute = AppWSlugIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -305,7 +323,7 @@ export interface FileRoutesByFullPath {
   '/account/tokens': typeof AppAccountTokensRoute
   '/admin/invites': typeof AppAdminInvitesRoute
   '/admin/join-requests': typeof AppAdminJoinRequestsRoute
-  '/admin/settings': typeof AppAdminSettingsRoute
+  '/admin/settings': typeof AppAdminSettingsRouteWithChildren
   '/admin/workspaces': typeof AppAdminWorkspacesRoute
   '/w/$slug': typeof AppWSlugRouteWithChildren
   '/workspaces/new': typeof AppWorkspacesNewRoute
@@ -316,9 +334,12 @@ export interface FileRoutesByFullPath {
   '/admin/': typeof AppAdminIndexRoute
   '/join/': typeof AuthJoinIndexRoute
   '/workspace-invite/': typeof AuthWorkspaceInviteIndexRoute
+  '/admin/settings/$group': typeof AppAdminSettingsGroupRoute
+  '/admin/settings/history': typeof AppAdminSettingsHistoryRoute
   '/w/$slug/search': typeof AppWSlugSearchRoute
   '/w/$slug/settings': typeof AppWSlugSettingsRouteWithChildren
   '/w/$slug/trash': typeof AppWSlugTrashRoute
+  '/admin/settings/': typeof AppAdminSettingsIndexRoute
   '/w/$slug/': typeof AppWSlugIndexRoute
   '/w/$slug/p/$pageId': typeof AppWSlugPPageIdRoute
   '/w/$slug/settings/agents': typeof AppWSlugSettingsAgentsRoute
@@ -348,7 +369,6 @@ export interface FileRoutesByTo {
   '/account/tokens': typeof AppAccountTokensRoute
   '/admin/invites': typeof AppAdminInvitesRoute
   '/admin/join-requests': typeof AppAdminJoinRequestsRoute
-  '/admin/settings': typeof AppAdminSettingsRoute
   '/admin/workspaces': typeof AppAdminWorkspacesRoute
   '/workspaces/new': typeof AppWorkspacesNewRoute
   '/join/confirm': typeof AuthJoinConfirmRoute
@@ -358,8 +378,11 @@ export interface FileRoutesByTo {
   '/admin': typeof AppAdminIndexRoute
   '/join': typeof AuthJoinIndexRoute
   '/workspace-invite': typeof AuthWorkspaceInviteIndexRoute
+  '/admin/settings/$group': typeof AppAdminSettingsGroupRoute
+  '/admin/settings/history': typeof AppAdminSettingsHistoryRoute
   '/w/$slug/search': typeof AppWSlugSearchRoute
   '/w/$slug/trash': typeof AppWSlugTrashRoute
+  '/admin/settings': typeof AppAdminSettingsIndexRoute
   '/w/$slug': typeof AppWSlugIndexRoute
   '/w/$slug/p/$pageId': typeof AppWSlugPPageIdRoute
   '/w/$slug/settings/agents': typeof AppWSlugSettingsAgentsRoute
@@ -394,7 +417,7 @@ export interface FileRoutesById {
   '/_app/account/tokens': typeof AppAccountTokensRoute
   '/_app/admin/invites': typeof AppAdminInvitesRoute
   '/_app/admin/join-requests': typeof AppAdminJoinRequestsRoute
-  '/_app/admin/settings': typeof AppAdminSettingsRoute
+  '/_app/admin/settings': typeof AppAdminSettingsRouteWithChildren
   '/_app/admin/workspaces': typeof AppAdminWorkspacesRoute
   '/_app/w/$slug': typeof AppWSlugRouteWithChildren
   '/_app/workspaces/new': typeof AppWorkspacesNewRoute
@@ -405,9 +428,12 @@ export interface FileRoutesById {
   '/_app/admin/': typeof AppAdminIndexRoute
   '/_auth/join/': typeof AuthJoinIndexRoute
   '/_auth/workspace-invite/': typeof AuthWorkspaceInviteIndexRoute
+  '/_app/admin/settings/$group': typeof AppAdminSettingsGroupRoute
+  '/_app/admin/settings/history': typeof AppAdminSettingsHistoryRoute
   '/_app/w/$slug/search': typeof AppWSlugSearchRoute
   '/_app/w/$slug/settings': typeof AppWSlugSettingsRouteWithChildren
   '/_app/w/$slug/trash': typeof AppWSlugTrashRoute
+  '/_app/admin/settings/': typeof AppAdminSettingsIndexRoute
   '/_app/w/$slug/': typeof AppWSlugIndexRoute
   '/_app/w/$slug/p/$pageId': typeof AppWSlugPPageIdRoute
   '/_app/w/$slug/settings/agents': typeof AppWSlugSettingsAgentsRoute
@@ -452,9 +478,12 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/join/'
     | '/workspace-invite/'
+    | '/admin/settings/$group'
+    | '/admin/settings/history'
     | '/w/$slug/search'
     | '/w/$slug/settings'
     | '/w/$slug/trash'
+    | '/admin/settings/'
     | '/w/$slug/'
     | '/w/$slug/p/$pageId'
     | '/w/$slug/settings/agents'
@@ -484,7 +513,6 @@ export interface FileRouteTypes {
     | '/account/tokens'
     | '/admin/invites'
     | '/admin/join-requests'
-    | '/admin/settings'
     | '/admin/workspaces'
     | '/workspaces/new'
     | '/join/confirm'
@@ -494,8 +522,11 @@ export interface FileRouteTypes {
     | '/admin'
     | '/join'
     | '/workspace-invite'
+    | '/admin/settings/$group'
+    | '/admin/settings/history'
     | '/w/$slug/search'
     | '/w/$slug/trash'
+    | '/admin/settings'
     | '/w/$slug'
     | '/w/$slug/p/$pageId'
     | '/w/$slug/settings/agents'
@@ -540,9 +571,12 @@ export interface FileRouteTypes {
     | '/_app/admin/'
     | '/_auth/join/'
     | '/_auth/workspace-invite/'
+    | '/_app/admin/settings/$group'
+    | '/_app/admin/settings/history'
     | '/_app/w/$slug/search'
     | '/_app/w/$slug/settings'
     | '/_app/w/$slug/trash'
+    | '/_app/admin/settings/'
     | '/_app/w/$slug/'
     | '/_app/w/$slug/p/$pageId'
     | '/_app/w/$slug/settings/agents'
@@ -792,6 +826,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthWorkspaceInviteTokenRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_app/admin/settings/': {
+      id: '/_app/admin/settings/'
+      path: '/'
+      fullPath: '/admin/settings/'
+      preLoaderRoute: typeof AppAdminSettingsIndexRouteImport
+      parentRoute: typeof AppAdminSettingsRoute
+    }
+    '/_app/admin/settings/$group': {
+      id: '/_app/admin/settings/$group'
+      path: '/$group'
+      fullPath: '/admin/settings/$group'
+      preLoaderRoute: typeof AppAdminSettingsGroupRouteImport
+      parentRoute: typeof AppAdminSettingsRoute
+    }
+    '/_app/admin/settings/history': {
+      id: '/_app/admin/settings/history'
+      path: '/history'
+      fullPath: '/admin/settings/history'
+      preLoaderRoute: typeof AppAdminSettingsHistoryRouteImport
+      parentRoute: typeof AppAdminSettingsRoute
+    }
     '/_app/w/$slug/': {
       id: '/_app/w/$slug/'
       path: '/'
@@ -903,10 +958,25 @@ const AppAccountRouteWithChildren = AppAccountRoute._addFileChildren(
   AppAccountRouteChildren,
 )
 
+interface AppAdminSettingsRouteChildren {
+  AppAdminSettingsGroupRoute: typeof AppAdminSettingsGroupRoute
+  AppAdminSettingsHistoryRoute: typeof AppAdminSettingsHistoryRoute
+  AppAdminSettingsIndexRoute: typeof AppAdminSettingsIndexRoute
+}
+
+const AppAdminSettingsRouteChildren: AppAdminSettingsRouteChildren = {
+  AppAdminSettingsGroupRoute: AppAdminSettingsGroupRoute,
+  AppAdminSettingsHistoryRoute: AppAdminSettingsHistoryRoute,
+  AppAdminSettingsIndexRoute: AppAdminSettingsIndexRoute,
+}
+
+const AppAdminSettingsRouteWithChildren =
+  AppAdminSettingsRoute._addFileChildren(AppAdminSettingsRouteChildren)
+
 interface AppAdminRouteChildren {
   AppAdminInvitesRoute: typeof AppAdminInvitesRoute
   AppAdminJoinRequestsRoute: typeof AppAdminJoinRequestsRoute
-  AppAdminSettingsRoute: typeof AppAdminSettingsRoute
+  AppAdminSettingsRoute: typeof AppAdminSettingsRouteWithChildren
   AppAdminWorkspacesRoute: typeof AppAdminWorkspacesRoute
   AppAdminIndexRoute: typeof AppAdminIndexRoute
 }
@@ -914,7 +984,7 @@ interface AppAdminRouteChildren {
 const AppAdminRouteChildren: AppAdminRouteChildren = {
   AppAdminInvitesRoute: AppAdminInvitesRoute,
   AppAdminJoinRequestsRoute: AppAdminJoinRequestsRoute,
-  AppAdminSettingsRoute: AppAdminSettingsRoute,
+  AppAdminSettingsRoute: AppAdminSettingsRouteWithChildren,
   AppAdminWorkspacesRoute: AppAdminWorkspacesRoute,
   AppAdminIndexRoute: AppAdminIndexRoute,
 }
