@@ -26,11 +26,12 @@
 //!   an account disabled, a member removed, an agent's owner leaving, agents switched off,
 //!   makes the watcher look again at once: the session ends when its token no longer works,
 //!   its identity is no longer in its one workspace, or MCP clients may no longer act as it;
-//!   each subscription whose resource it no longer sees drops; and a subscription to the
-//!   tasks of a connection to several workspaces follows the workspaces it reaches now. A request on a session that
-//!   the gate refuses makes it look again at that session, so one whose token expired ends
-//!   at its next request. Every [`REVALIDATE`] it looks so at every session, for what no
-//!   change tells of.
+//!   each subscription whose resource it no longer sees drops; each that stays reads as the
+//!   principal found now, as it does after each request; and a subscription to the tasks of
+//!   a connection to several workspaces follows the workspaces it reaches now. A request on
+//!   a session that the gate refuses makes it look again at that session, so one whose
+//!   token expired ends at its next request. Every [`REVALIDATE`] it looks so at every
+//!   session, for what no change tells of.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -445,6 +446,9 @@ impl Sessions {
         let id = id.clone();
         let binding = state.bound.get_mut(&id)?;
         binding.principal = principal.clone();
+        for watch in binding.watches.values() {
+            watch.read_as(principal);
+        }
         binding.active += 1;
         binding.seen = Instant::now();
         Some(Activity {
@@ -556,8 +560,9 @@ impl Sessions {
     }
 
     /// Ends a session whose token stopped working or whose identity left its one workspace,
-    /// drops the subscriptions to what it no longer sees, and follows again the tasks of a
-    /// connection whose workspaces changed.
+    /// drops the subscriptions to what it no longer sees, has the others read as the
+    /// principal found now, and follows again the tasks of a connection whose workspaces
+    /// changed.
     async fn look_again(&self, id: SessionId, principal: Principal) {
         let s = &self.services;
         let fresh = match s.auth.refresh(&principal).await {
@@ -607,6 +612,7 @@ impl Sessions {
                 .watches
                 .iter()
                 .map(|(uri, watch)| {
+                    watch.read_as(&fresh);
                     (
                         uri.clone(),
                         watch.resource,
@@ -633,14 +639,19 @@ impl Sessions {
                 }
             }
             // The tasks of a connection whose workspaces changed, as one joined or left, are
-            // followed in those it reaches now.
+            // followed in the rooms of those it reaches now. One unsubscribed from meanwhile
+            // stays so.
             if resource == resources::Resource::Tasks
                 && watch::task_workspaces(s, &fresh, resource).await != followed
             {
                 let renewed = watch::spawn(s.clone(), fresh.clone(), resource, peer).await;
                 let mut state = self.state();
-                if let Some(binding) = state.bound.get_mut(&id) {
-                    binding.watches.insert(uri, renewed);
+                if let Some(held) = state
+                    .bound
+                    .get_mut(&id)
+                    .and_then(|binding| binding.watches.get_mut(&uri))
+                {
+                    *held = renewed;
                 }
             }
         }

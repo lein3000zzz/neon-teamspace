@@ -14,10 +14,14 @@
 //! together once it ends. A workspace's room tells of every database in it, those the
 //! caller cannot see too, and an inbox's room of every change to it, in every workspace, so
 //! a change there has the tasks or the inbox read again, as the connection sees them, at
-//! most once an interval, and is told only when what the connection sees of them changed. A
+//! most once an interval, and is told only when what the connection sees of them changed.
+//! What the connection sees is its principal's now: the session hands each subscription the
+//! principal of each request and of each look its watcher takes, so a connection narrowed
+//! hears no more of the workspaces it lost, and one given more hears of them too; the
+//! tasks or the inbox are read again then, and told of if what they show changed. A
 //! subscription ends when its session does, when it is dropped, and when the caller can no
 //! longer see its resource, which the session's watcher checks; the watcher also follows
-//! again the tasks of a connection whose workspaces changed.
+//! again the tasks of a connection whose workspaces changed, in their rooms.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -32,6 +36,7 @@ use neon_domain::pages::PageKind;
 use rmcp::model::ResourceUpdatedNotificationParam;
 use rmcp::{Peer, RoleServer};
 use serde_json::Value as Json;
+use tokio::sync::watch as held;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, warn};
@@ -52,7 +57,24 @@ pub(crate) struct Watch {
     pub(crate) workspaces: Vec<Uuid>,
     /// The session's peer, which it tells of changes.
     pub(crate) peer: Peer<RoleServer>,
+    /// The principal its task reads the resource as, the connection's now.
+    principal: held::Sender<Principal>,
     task: AbortHandle,
+}
+
+impl Watch {
+    /// Reads the resource as `principal` from now on, if it is not the principal it reads
+    /// as already: the connection's, as a request or a look at the session found it. The
+    /// caller's tasks or inbox are read again, and told of if what they show changed.
+    pub(crate) fn read_as(&self, principal: &Principal) {
+        self.principal.send_if_modified(|held| {
+            if held == principal {
+                return false;
+            }
+            held.clone_from(principal);
+            true
+        });
+    }
 }
 
 impl Drop for Watch {
@@ -77,9 +99,10 @@ pub(crate) async fn spawn(
         .await
         .unwrap_or_default();
     follow_rows(&mut joined, &shown);
+    let (sender, receiver) = held::channel(principal);
     let task = tokio::spawn(follow(
         services,
-        principal,
+        receiver,
         resource,
         peer.clone(),
         joined,
@@ -89,6 +112,7 @@ pub(crate) async fn spawn(
         resource,
         workspaces,
         peer,
+        principal: sender,
         task: task.abort_handle(),
     }
 }
@@ -337,13 +361,17 @@ fn follow_rows(joined: &mut [Joined], shown: &Shown) {
 enum Event {
     /// A message from the room at this index, or its closing.
     Heard(usize, Next),
+    /// The connection's principal changed, and with it, maybe, what it sees.
+    Principal,
+    /// The subscription was dropped.
+    Dropped,
     /// The time to tell of the changes heard.
     Due,
 }
 
 async fn follow(
     s: Services,
-    principal: Principal,
+    mut principal: held::Receiver<Principal>,
     resource: Resource,
     peer: Peer<RoleServer>,
     mut joined: Vec<Joined>,
@@ -364,6 +392,10 @@ async fn follow(
                 }));
             tokio::select! {
                 ((index, next), _, _) = heard => Event::Heard(index, next),
+                changed = principal.changed() => match changed {
+                    Ok(()) => Event::Principal,
+                    Err(_) => Event::Dropped,
+                },
                 () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => Event::Due,
             }
         };
@@ -381,14 +413,24 @@ async fn follow(
                 joined[index].rejoin();
                 schedule(&mut due, last, &s);
             }
+            // The tasks or the inbox the connection sees now may not be those it saw: they
+            // are read again, and told of only if they changed. What else it subscribes to,
+            // the session's watcher checks it still sees.
+            Event::Principal => {
+                if digested(resource) {
+                    schedule(&mut due, last, &s);
+                }
+            }
+            Event::Dropped => return,
             Event::Due => {
                 due = None;
                 last = Some(Instant::now());
                 if digested(resource) {
                     // What changed may be in a database the caller cannot see, or in a
                     // workspace the connection does not reach: they hear only of a change to
-                    // what they see.
-                    let Some(now) = read_shown(&s, &principal, resource).await else {
+                    // what they see, as it sees now.
+                    let reader = principal.borrow().clone();
+                    let Some(now) = read_shown(&s, &reader, resource).await else {
                         continue;
                     };
                     follow_rows(&mut joined, &now);

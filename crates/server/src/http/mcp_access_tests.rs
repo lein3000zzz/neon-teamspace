@@ -3,7 +3,7 @@
 //! access making one, tools naming their workspace or finding it from the object they are
 //! given, every object outside the grant answering as one that is not there, sessions bound
 //! to their grant, narrowing dropping what a session no longer sees, and an inbox
-//! subscription hearing only of what it shows.
+//! subscription hearing only of what it shows, as far as the connection reaches now.
 
 use std::sync::Arc;
 
@@ -78,6 +78,64 @@ async fn connect_as_person(
         .map(|(_, code)| code.into_owned())
         .expect("a code");
     tokens(&client, &exchange(app, &client, &code, &verifier).await).access
+}
+
+/// The id of the account `by` is signed in as.
+async fn account_of(by: &Browser<'_>) -> String {
+    by.get("/api/v1/account/me").await.body["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned()
+}
+
+/// `by` invites the address `email` into `workspace`.
+async fn invite(by: &Browser<'_>, workspace: &str, email: &str) {
+    let sent = by
+        .post(
+            &format!("/api/v1/workspaces/{workspace}/invitations"),
+            json!({"email": email, "role": "member"}),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+}
+
+/// `by` comments `markdown` on `page`.
+async fn comment(by: &Browser<'_>, page: &str, markdown: &str) {
+    let posted = by
+        .post(
+            &format!("/api/v1/pages/{page}/comments"),
+            json!({"markdown": markdown}),
+        )
+        .await;
+    assert_eq!(posted.status, StatusCode::CREATED, "{}", posted.body);
+}
+
+/// `by` adds a line to `page`.
+async fn edit(by: &Browser<'_>, page: &str) {
+    let edited = by
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/pages/{page}/markdown"),
+            Some(json!({"operations": [{"op": "append", "markdown": "More"}]})),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+}
+
+/// `by` narrows the one app they connected to `access`, as Connected apps sends it.
+async fn narrow(by: &Browser<'_>, access: Value) {
+    let grant = by.get("/api/v1/account/connected-apps").await.body["apps"][0]["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    let narrowed = by
+        .send(
+            Method::PUT,
+            &format!("/api/v1/account/connected-apps/{grant}/access"),
+            Some(access),
+        )
+        .await;
+    assert_eq!(narrowed.status, StatusCode::OK, "{}", narrowed.body);
 }
 
 /// A page titled `title` in the general teamspace of `workspace`, which `by` makes.
@@ -734,6 +792,97 @@ async fn the_inbox_subscription_hears_only_of_changes_it_shows(pool: PgPool) {
         heard = client.updated().await;
     }
     assert_eq!(heard, "neon://me/inbox");
+    client.close().await;
+    finish(&state, server).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_narrowed_inbox_subscription_hears_no_more_of_the_workspaces_it_lost(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let a = t.workspace.clone();
+    let b = workspace(&t.ada, "Ops").await;
+    bring_in(&t.ada, &b, &t.cy).await;
+    let mention = format!("@[Ada](user:{}) look", account_of(&t.ada).await);
+    let page_a = page_in(&t.ada, &a, "Plan").await;
+    let page_b = page_in(&t.ada, &b, "Elsewhere").await;
+    let token = connect_as_person(&app, &t.ada, json!({"workspace_ids": [a, b]}), &["read"]).await;
+    let mut client = Client::connect(&server, &token).await.expect("connects");
+    client.subscribe("neon://me/inbox").await;
+    client.subscribe(&format!("neon://page/{page_a}")).await;
+    client.subscribe(&format!("neon://page/{page_b}")).await;
+
+    narrow(
+        &t.ada,
+        json!({"access": "workspaces", "workspace_ids": [a], "scopes": ["read"]}),
+    )
+    .await;
+    // The session looked again: what it subscribes to in B dropped, and what stays reads
+    // as the connection reaches now.
+    eventually("the subscription in B to drop", || async {
+        state.mcp.subscription_count() == 2
+    })
+    .await;
+
+    // Cy mentions Ada in B, which the connection no longer reaches: its inbox does not
+    // change, and the next it hears of is the page in A.
+    comment(&t.cy, &page_b, &mention).await;
+    sleep(std::time::Duration::from_millis(200)).await;
+    edit(&t.ada, &page_a).await;
+    assert_eq!(client.updated().await, format!("neon://page/{page_a}"));
+
+    // In A, it hears.
+    comment(&t.cy, &page_a, &mention).await;
+    let mut heard = client.updated().await;
+    if heard != "neon://me/inbox" {
+        heard = client.updated().await;
+    }
+    assert_eq!(heard, "neon://me/inbox");
+    client.close().await;
+    finish(&state, server).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_inbox_subscription_narrowed_from_full_access_shows_no_more_invitations(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let a = t.workspace.clone();
+    let email = t.ada.get("/api/v1/account/me").await.body["email"]
+        .as_str()
+        .expect("an address")
+        .to_owned();
+    let first = workspace(&t.cy, "Cy's").await;
+    let second = workspace(&t.cy, "Cy's other").await;
+    invite(&t.cy, &first, &email).await;
+    let page_a = page_in(&t.ada, &a, "Plan").await;
+    let token = connect_as_person(&app, &t.ada, json!({"access": "full"}), &["read"]).await;
+    let mut client = Client::connect(&server, &token).await.expect("connects");
+    let inbox = client.ok("get_inbox", json!({})).await;
+    assert_eq!(
+        inbox["notifications"][0]["kind"], "invitation",
+        "full access shows invitations: {inbox}"
+    );
+    client.subscribe("neon://me/inbox").await;
+    client.subscribe(&format!("neon://page/{page_a}")).await;
+
+    // Narrowed to every workspace, the connection sees no invitation any more: what its
+    // inbox shows changed, and it is told.
+    narrow(
+        &t.ada,
+        json!({"access": "workspaces", "all_workspaces": true, "scopes": ["read"]}),
+    )
+    .await;
+    assert_eq!(client.updated().await, "neon://me/inbox");
+
+    // A new invitation changes nothing it sees: the next it hears of is the page in A.
+    invite(&t.cy, &second, &email).await;
+    sleep(std::time::Duration::from_millis(200)).await;
+    edit(&t.ada, &page_a).await;
+    assert_eq!(client.updated().await, format!("neon://page/{page_a}"));
     client.close().await;
     finish(&state, server).await;
 }
