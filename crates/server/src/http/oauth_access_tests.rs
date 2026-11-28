@@ -721,6 +721,11 @@ async fn full_access_gets_403_on_each_browser_only_route(pool: PgPool) {
         ),
         (
             Method::POST,
+            "/api/v1/admin/mail/test".into(),
+            Some(json!({"to": "someone@example.org"})),
+        ),
+        (
+            Method::POST,
             "/api/v1/admin/updates/apply".into(),
             Some(json!({"version": "9.9.9"})),
         ),

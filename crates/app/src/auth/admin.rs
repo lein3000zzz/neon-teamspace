@@ -161,6 +161,7 @@ impl AuthService {
                 .transpose()?
                 .filter(|email| !email.same_as(actor.user.address()));
             if other.is_some() && !actor.via_session() {
+                super::note_browser_only(actor, "send_test_mail");
                 return Err(AuthError::Forbidden(
                     "a test mail to another address than your own needs a browser session: \
                      an API token sends one only to its admin",
