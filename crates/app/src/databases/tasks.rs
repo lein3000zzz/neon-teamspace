@@ -262,13 +262,12 @@ impl DatabaseService {
     ) -> Result<Vec<Task>, DatabaseError> {
         self.observe("tasks_across", async {
             let mut conn = self.pages().pool().acquire().await?;
-            let mut hidden = HashMap::new();
-            for workspace_id in workspace_ids {
-                let standing = Standing::read(&mut conn, principal, *workspace_id).await?;
-                if standing.role().is_some() {
-                    hidden.insert(*workspace_id, standing.members_hidden());
-                }
-            }
+            let hidden = Standing::read_many(&mut conn, principal, workspace_ids)
+                .await?
+                .into_iter()
+                .filter(|(_, standing)| standing.role().is_some())
+                .map(|(workspace_id, standing)| (workspace_id, standing.members_hidden()))
+                .collect();
             self.tasks_in(&mut conn, principal, hidden).await
         })
         .await

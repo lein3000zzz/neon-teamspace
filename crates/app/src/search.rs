@@ -33,6 +33,7 @@
 
 mod error;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -299,12 +300,15 @@ impl SearchService {
                     standings.push((workspace_id, standing));
                 }
                 Within::Several(workspace_ids) => {
-                    for workspace_id in workspace_ids {
-                        let standing = Standing::read(&mut tx, principal, *workspace_id).await?;
-                        if standing.role().is_some() && !(standing.members_hidden() && by_member) {
-                            standings.push((*workspace_id, standing));
-                        }
-                    }
+                    standings.extend(
+                        Standing::read_many(&mut tx, principal, workspace_ids)
+                            .await?
+                            .into_iter()
+                            .filter(|(_, standing)| {
+                                standing.role().is_some()
+                                    && !(standing.members_hidden() && by_member)
+                            }),
+                    );
                 }
             }
             Span::current().record("search.workspaces", standings.len());
@@ -314,21 +318,24 @@ impl SearchService {
                     next: None,
                 });
             }
-            let mut mine = Side {
-                user: principal.user.id,
-                ..Side::default()
+            let roles: Vec<(Uuid, Option<WorkspaceRole>)> = standings
+                .iter()
+                .map(|(workspace_id, standing)| (*workspace_id, standing.role()))
+                .collect();
+            let mine = side_of(&mut tx, principal.user.id, &roles).await?;
+            let owner_roles: Vec<(Uuid, Option<WorkspaceRole>)> = standings
+                .iter()
+                .filter_map(|(workspace_id, standing)| {
+                    standing.owner().map(|(_, role)| (*workspace_id, role))
+                })
+                .collect();
+            let owner = match standings
+                .iter()
+                .find_map(|(_, standing)| standing.owner_id())
+            {
+                Some(owner_id) => Some(side_of(&mut tx, owner_id, &owner_roles).await?),
+                None => None,
             };
-            let mut owner: Option<Side> = None;
-            for (workspace_id, standing) in &standings {
-                add_side(&mut tx, &mut mine, *workspace_id, standing.role()).await?;
-                if let Some((owner_id, role)) = standing.owner() {
-                    let side = owner.get_or_insert_with(|| Side {
-                        user: owner_id,
-                        ..Side::default()
-                    });
-                    add_side(&mut tx, side, *workspace_id, role).await?;
-                }
-            }
             let workspace_ids: Vec<Uuid> = standings.iter().map(|(id, _)| *id).collect();
             let found = repo::search(
                 &mut tx,
@@ -528,21 +535,26 @@ enum Within<'a> {
     Several(&'a [Uuid]),
 }
 
-/// Adds to what one person sees what they see of a workspace's pages, as the rules say for
-/// their role there: the teamspaces whose pages they see, their own private pages, and
-/// shares.
-async fn add_side(
+/// What one person, `user`, sees of the pages of the workspaces of `roles`, as the rules say
+/// for their role in each: the teamspaces whose pages they see, their own private pages, and
+/// shares. Their teamspaces are read in one statement, however many workspaces there are.
+async fn side_of(
     conn: &mut PgConnection,
-    side: &mut Side,
-    workspace_id: Uuid,
-    role: Option<WorkspaceRole>,
-) -> Result<(), SearchError> {
-    let teamspaces = teamspaces::list_with_membership(&mut *conn, workspace_id, side.user)
+    user: Uuid,
+    roles: &[(Uuid, Option<WorkspaceRole>)],
+) -> Result<Side, SearchError> {
+    let mut side = Side {
+        user,
+        ..Side::default()
+    };
+    let workspace_ids: Vec<Uuid> = roles.iter().map(|(id, _)| *id).collect();
+    let role_in: HashMap<Uuid, Option<WorkspaceRole>> = roles.iter().copied().collect();
+    let teamspaces = teamspaces::list_with_membership_in(&mut *conn, &workspace_ids, user)
         .await?
         .into_iter()
-        .filter(|(teamspace, membership, _)| {
+        .filter(|(teamspace, membership)| {
             person_sees_page(
-                role,
+                role_in.get(&teamspace.workspace_id).copied().flatten(),
                 PageSpace::Teamspace {
                     access: teamspace.access,
                     membership: *membership,
@@ -550,20 +562,22 @@ async fn add_side(
                 None,
             )
         })
-        .map(|(teamspace, _, _)| teamspace.id);
+        .map(|(teamspace, _)| teamspace.id);
     side.teamspaces.extend(teamspaces);
-    if person_sees_page(role, PageSpace::Private { own: true }, None) {
-        side.private.push(workspace_id);
+    for (workspace_id, role) in roles {
+        if person_sees_page(*role, PageSpace::Private { own: true }, None) {
+            side.private.push(*workspace_id);
+        }
+        let shares = person_sees_page(
+            *role,
+            PageSpace::Private { own: false },
+            Some(PageAccess::View),
+        );
+        if shares {
+            side.shares.push(*workspace_id);
+        }
     }
-    let shares = person_sees_page(
-        role,
-        PageSpace::Private { own: false },
-        Some(PageAccess::View),
-    );
-    if shares {
-        side.shares.push(workspace_id);
-    }
-    Ok(())
+    Ok(side)
 }
 
 const INVALID_CURSOR: &str =
