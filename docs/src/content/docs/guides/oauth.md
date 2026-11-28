@@ -302,6 +302,10 @@ not_found`, and so does every page, database, row, comment, file or notification
 | `GET /api/v1/search`, `GET /api/v1/tasks` | its workspaces | all |
 | `GET /api/v1/whoami` | yes, with `access` | yes, with `access` |
 
+`GET /api/v1/search` and `GET /api/v1/tasks` cover at most 100 workspaces at once. A caller
+in more of them that names none with `workspace_id` gets `400 workspace_required`, whose
+`workspaces` names up to 20 of them to choose from, each with `id` and `name`.
+
 `GET /api/v1/whoami` answers an OAuth token with its `access`: its `level`, `workspaces` or
 `full`, whether it is `all_workspaces`, and the `workspace_ids` it names. Its `workspace` is
 set for a token of one workspace. The [permissions](/docs/reference/permissions/) page has

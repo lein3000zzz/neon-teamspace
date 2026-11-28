@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::AppState;
 use super::account::InvitingWorkspace;
 use super::dto::{InviteStatus, Person, TokenRequest, WorkspaceRole, nullable};
-use super::error::{ApiError, ErrorBody};
+use super::error::{ApiError, ErrorBody, WorkspaceChoice};
 use super::extract::{Json, Path};
 use super::principal::{Account, Authenticated};
 
@@ -213,19 +213,46 @@ pub(super) async fn list_workspaces(
     }))
 }
 
-/// The ids of the workspaces the principal is in and its token reaches, by name: what a
-/// read across workspaces covers.
-pub(crate) async fn reached(
-    state: &AppState,
-    principal: &neon_domain::auth::Principal,
-) -> Result<Vec<Uuid>, ApiError> {
-    Ok(state
-        .workspaces
-        .list_workspaces(principal)
-        .await?
-        .into_iter()
-        .map(|(workspace, _)| workspace.id)
-        .collect())
+/// The workspaces the principal is in and its token reaches, by name: what a read across
+/// workspaces covers.
+pub(crate) struct Reached(Vec<WorkspaceChoice>);
+
+/// How many of the workspaces to choose from `workspace_required` names.
+const NAMED: usize = 20;
+
+impl Reached {
+    pub(crate) async fn read(
+        state: &AppState,
+        principal: &neon_domain::auth::Principal,
+    ) -> Result<Self, ApiError> {
+        Ok(Self(
+            state
+                .workspaces
+                .list_workspaces(principal)
+                .await?
+                .into_iter()
+                .map(|(workspace, _)| WorkspaceChoice {
+                    id: workspace.id,
+                    name: workspace.name,
+                })
+                .collect(),
+        ))
+    }
+
+    pub(crate) fn ids(&self) -> Vec<Uuid> {
+        self.0.iter().map(|workspace| workspace.id).collect()
+    }
+
+    /// The refusal of a read across them, naming some of them to choose from when it needs
+    /// one named.
+    pub(crate) fn refused(&self, error: impl Into<ApiError>) -> ApiError {
+        let error = error.into();
+        if error.code() == "workspace_required" {
+            error.with_workspaces(self.0.iter().take(NAMED).cloned().collect())
+        } else {
+            error
+        }
+    }
 }
 
 #[derive(Deserialize, ToSchema)]

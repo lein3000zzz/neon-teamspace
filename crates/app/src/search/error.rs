@@ -21,6 +21,12 @@ pub enum SearchError {
     InvalidInput(String),
     #[error("{0}")]
     Forbidden(&'static str),
+    /// A search across more workspaces than [`MAX_SPAN`](crate::workspaces::MAX_SPAN).
+    #[error(
+        "a search across workspaces covers at most {} of them: name one with workspace_id",
+        crate::workspaces::MAX_SPAN
+    )]
+    WorkspaceRequired,
     #[error("too many searches: try again in {}", duration::format(*retry_after))]
     RateLimited { retry_after: Duration },
     #[error("too many searches are running: try again in a moment")]
@@ -44,6 +50,7 @@ impl SearchError {
             Self::Query(_) => "invalid_search",
             Self::InvalidInput(_) => "invalid_input",
             Self::Forbidden(_) => "forbidden",
+            Self::WorkspaceRequired => "workspace_required",
             Self::RateLimited { .. } => "rate_limited",
             Self::Busy => "busy",
             Self::TimedOut(_) => "timeout",

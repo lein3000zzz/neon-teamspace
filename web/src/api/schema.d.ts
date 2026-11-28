@@ -1912,7 +1912,7 @@ export interface paths {
         };
         /**
          * Search every workspace
-         * @description What `/workspaces/{id}/search` finds, across every workspace the caller is in and the request reaches, ranked together, or in the one `workspace_id` names. A token inside some workspaces searches those alone. With `created_by` or `edited_by`, the workspaces where the caller is a guest are left out.
+         * @description What `/workspaces/{id}/search` finds, across every workspace the caller is in and the request reaches, ranked together, or in the one `workspace_id` names. A token inside some workspaces searches those alone. With `created_by` or `edited_by`, the workspaces where the caller is a guest are left out. Across more than 100 workspaces, the request names one.
          */
         get: operations["search_everywhere"];
         put?: never;
@@ -1932,7 +1932,7 @@ export interface paths {
         };
         /**
          * The rows assigned to the caller, in every workspace
-         * @description The rows of the databases of every workspace the caller is in and the request reaches, or of the one `workspace_id` names, that a person property names the caller in, out of the trash, that the caller sees: the most recently changed first, at most 100, each with its workspace and status. A token inside some workspaces reads those alone.
+         * @description The rows of the databases of every workspace the caller is in and the request reaches, or of the one `workspace_id` names, that a person property names the caller in, out of the trash, that the caller sees: the most recently changed first, at most 100, each with its workspace and status. A token inside some workspaces reads those alone. Across more than 100 workspaces, the request names one.
          */
         get: operations["list_all_tasks"];
         put?: never;
@@ -4151,6 +4151,8 @@ export interface components {
             message: string;
             /** @description Each field that is wrong and why, when a request had several, such as settings. */
             problems?: components["schemas"]["ProblemDetail"][];
+            /** @description For `workspace_required`: some of the workspaces to name one of, at most 20. */
+            workspaces?: components["schemas"]["WorkspaceChoice"][];
         };
         FavoriteList: {
             /** @description In the caller's order. */
@@ -6254,6 +6256,13 @@ export interface components {
              *     refused.
              */
             enabled: boolean;
+        };
+        /** @description A workspace a request may name. */
+        WorkspaceChoice: {
+            /** Format: uuid */
+            id: string;
+            /** @example Design */
+            name: string;
         };
         WorkspaceLimits: {
             agents: components["schemas"]["Limit"];
@@ -13657,7 +13666,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResults"];
                 };
             };
-            /** @description invalid_search, invalid_input or invalid_query, as for a workspace's search. */
+            /** @description invalid_search, invalid_input or invalid_query, as for a workspace's search; workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13741,6 +13750,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            /** @description workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them; invalid_query: a parameter that does not read. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description unauthenticated. */

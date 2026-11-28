@@ -192,7 +192,9 @@ with full access, is offered `list_workspaces`, and, with full access, `create_w
 - A workspace named that the connection does not reach, or that you are not in, answers
   `not_found`, as one that does not exist, and so does everything in it.
 
-A connection that reaches more than 100 workspaces names one for the reads across them too.
+A connection that reaches more than 100 workspaces names one for the tools that read across
+them too, as `GET /api/v1/search` and `GET /api/v1/tasks` do; `neon://me/tasks`, and what
+`resources/list` gives, keep to the first 100 by name.
 The server's instructions, which a client reads as it initializes, say the same, and tell a
 model to ask the person rather than guess when more than one workspace could fit.
 

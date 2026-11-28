@@ -1,6 +1,6 @@
 //! The one error shape of the API: `{"error": {"code": string, "message": string}}`, with
-//! the problems of each field when there were several, and who holds a row a claim was
-//! refused for.
+//! the problems of each field when there were several, who holds a row a claim was refused
+//! for, and the workspaces to choose from when a read across them needs one named.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -51,6 +51,17 @@ pub struct ErrorDetail {
     /// For `already_claimed`: whom the row's person property names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holders: Vec<HolderDetail>,
+    /// For `workspace_required`: some of the workspaces to name one of, at most 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<WorkspaceChoice>,
+}
+
+/// A workspace a request may name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceChoice {
+    pub id: uuid::Uuid,
+    #[schema(example = "Design")]
+    pub name: String,
 }
 
 /// Someone who holds a row: a person or an agent the row's person property names.
@@ -79,9 +90,21 @@ pub struct ApiError {
     code: &'static str,
     message: Cow<'static, str>,
     problems: Vec<Problem>,
-    holders: Vec<HolderDetail>,
+    detail: Detail,
     /// Sent as `Retry-After`, in whole seconds rounded up.
     retry_after: Option<Duration>,
+}
+
+/// What an answer carries beside its code and message, for some codes: one of them at
+/// most, in boxed slices, which keeps an error small to return.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Detail {
+    #[default]
+    None,
+    /// For `already_claimed`: who holds the row.
+    Holders(Box<[HolderDetail]>),
+    /// For `workspace_required`: the workspaces to choose from.
+    Workspaces(Box<[WorkspaceChoice]>),
 }
 
 impl ApiError {
@@ -95,7 +118,7 @@ impl ApiError {
             code,
             message: message.into(),
             problems: Vec::new(),
-            holders: Vec::new(),
+            detail: Detail::None,
             retry_after: None,
         }
     }
@@ -126,6 +149,13 @@ impl ApiError {
         self
     }
 
+    /// The same answer, naming the workspaces to choose from, for `workspace_required`.
+    #[must_use]
+    pub fn with_workspaces(mut self, workspaces: Vec<WorkspaceChoice>) -> Self {
+        self.detail = Detail::Workspaces(workspaces.into_boxed_slice());
+        self
+    }
+
     /// A failure the client cannot fix. Its cause belongs in the logs, never in the
     /// answer, so the message is always the same.
     pub fn internal() -> Self {
@@ -150,7 +180,10 @@ impl ApiError {
 
     /// For `already_claimed`: who holds the row.
     pub fn holders(&self) -> &[HolderDetail] {
-        &self.holders
+        match &self.detail {
+            Detail::Holders(holders) => holders,
+            Detail::None | Detail::Workspaces(_) => &[],
+        }
     }
 
     /// How long the client should wait before it tries again, as `Retry-After` says.
@@ -172,6 +205,11 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let (holders, workspaces) = match self.detail {
+            Detail::None => (Vec::new(), Vec::new()),
+            Detail::Holders(holders) => (holders.into_vec(), Vec::new()),
+            Detail::Workspaces(workspaces) => (Vec::new(), workspaces.into_vec()),
+        };
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code.to_owned(),
@@ -184,7 +222,8 @@ impl IntoResponse for ApiError {
                         message: problem.message,
                     })
                     .collect(),
-                holders: self.holders,
+                holders,
+                workspaces,
             },
         };
         let mut response = (self.status, axum::Json(body)).into_response();
@@ -364,13 +403,15 @@ impl From<DatabaseError> for ApiError {
                 };
                 let mut api = Self::new(status, expected.code(), expected.to_string());
                 if let DatabaseError::AlreadyClaimed(holders) = expected {
-                    api.holders = holders
-                        .into_iter()
-                        .map(|holder| HolderDetail {
-                            id: holder.id,
-                            name: holder.name,
-                        })
-                        .collect();
+                    api.detail = Detail::Holders(
+                        holders
+                            .into_iter()
+                            .map(|holder| HolderDetail {
+                                id: holder.id,
+                                name: holder.name,
+                            })
+                            .collect(),
+                    );
                 }
                 api
             }
@@ -438,6 +479,7 @@ impl From<SearchError> for ApiError {
         let (status, retry_after) = match &error {
             SearchError::Page(_) | SearchError::Database(_) => (None, None),
             SearchError::Forbidden(_) => (Some(StatusCode::FORBIDDEN), None),
+            SearchError::WorkspaceRequired => (Some(StatusCode::BAD_REQUEST), None),
             SearchError::RateLimited { retry_after } => {
                 (Some(StatusCode::TOO_MANY_REQUESTS), Some(*retry_after))
             }

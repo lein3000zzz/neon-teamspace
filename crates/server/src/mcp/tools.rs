@@ -60,8 +60,9 @@ const MAX_TREE_DEPTH: u8 = 10;
 /// The most pages a tree holds, read a part at a time.
 const MAX_TREE_PAGES: usize = 2000;
 
-/// The most workspaces a read across them covers: more, and the connection names one.
-pub(crate) const MAX_SPAN: usize = 100;
+/// The most workspaces a read across them covers: more, and the connection names one, as a
+/// request to the API does.
+pub(crate) use neon_app::workspaces::MAX_SPAN;
 
 /// How many of the workspaces to choose from `workspace_required` names.
 const NAMED_SPAN: usize = 20;

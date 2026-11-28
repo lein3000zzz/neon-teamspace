@@ -57,6 +57,7 @@ use crate::pages::{Facts, PageView, hide_parents, in_workspace};
 use crate::ratelimit::{Bucket, MemoryLimiter, RateLimiter};
 use crate::standing::Standing;
 use crate::sync::assemble;
+use crate::workspaces::MAX_SPAN;
 
 pub use error::SearchError;
 
@@ -218,7 +219,8 @@ impl SearchService {
     /// finds, ranked together, as [`search`](Self::search) finds them in one: for a
     /// connection that works in several. Each workspace the caller's token does not reach,
     /// or that they are not in, is left out, and so, with `created_by` or `edited_by`, is
-    /// each where they know no other member, rather than refusing the search.
+    /// each where they know no other member, rather than refusing the search. More than
+    /// [`MAX_SPAN`] is [`SearchError::WorkspaceRequired`], before the search takes a turn.
     pub async fn search_across(
         &self,
         principal: &Principal,
@@ -250,6 +252,11 @@ impl SearchService {
             search.results = field::Empty,
         );
         self.observe(operation, span.clone(), async {
+            if let Within::Several(workspace_ids) = within
+                && workspace_ids.len() > MAX_SPAN
+            {
+                return Err(SearchError::WorkspaceRequired);
+            }
             let query = syntax::parse(&input.query).map_err(SearchError::Query)?;
             let limit = match input.limit {
                 None => DEFAULT_LIMIT,

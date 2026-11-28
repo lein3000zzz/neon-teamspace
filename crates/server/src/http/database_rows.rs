@@ -652,10 +652,12 @@ pub struct AcrossParams {
                    request reaches, or of the one `workspace_id` names, that a person property \
                    names the caller in, out of the trash, that the caller sees: the most \
                    recently changed first, at most 100, each with its workspace and status. A \
-                   token inside some workspaces reads those alone.",
+                   token inside some workspaces reads those alone. Across more than 100 \
+                   workspaces, the request names one.",
     params(AcrossParams),
     responses(
         (status = OK, description = "The tasks.", body = TaskList),
+        (status = BAD_REQUEST, description = "workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them; invalid_query: a parameter that does not read.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: no such workspace, or one the caller is not in or the token does not reach.", body = ErrorBody),
@@ -671,8 +673,12 @@ pub(super) async fn list_all_tasks(
     let tasks = match params.workspace_id {
         Some(id) => state.databases.tasks(&principal, id).await?,
         None => {
-            let ids = super::workspaces::reached(&state, &principal).await?;
-            state.databases.tasks_across(&principal, &ids).await?
+            let reached = super::workspaces::Reached::read(&state, &principal).await?;
+            state
+                .databases
+                .tasks_across(&principal, &reached.ids())
+                .await
+                .map_err(|error| reached.refused(error))?
         }
     };
     Ok(Body(TaskList {

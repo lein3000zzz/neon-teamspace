@@ -254,13 +254,17 @@ impl DatabaseService {
     /// The rows of the databases of the workspaces of `workspace_ids` that a person property
     /// names the caller in, as [`tasks`](Self::tasks) gives them in one: for a connection
     /// that works in several. Each workspace the caller's token does not reach, or that they
-    /// are not in, is left out.
+    /// are not in, is left out. More than [`MAX_SPAN`](crate::workspaces::MAX_SPAN) is
+    /// [`DatabaseError::WorkspaceRequired`].
     pub async fn tasks_across(
         &self,
         principal: &Principal,
         workspace_ids: &[Uuid],
     ) -> Result<Vec<Task>, DatabaseError> {
         self.observe("tasks_across", async {
+            if workspace_ids.len() > crate::workspaces::MAX_SPAN {
+                return Err(DatabaseError::WorkspaceRequired);
+            }
             let mut conn = self.pages().pool().acquire().await?;
             let hidden = Standing::read_many(&mut conn, principal, workspace_ids)
                 .await?

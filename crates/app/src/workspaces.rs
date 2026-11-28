@@ -67,6 +67,10 @@ pub use teamspaces::{NewTeamspace, TeamspaceEntry, TeamspaceList, TeamspaceUpdat
 /// RED subsystem of the workspace use cases.
 pub const SUBSYSTEM: &str = "workspaces";
 
+/// The most workspaces a read across them covers, a search or a list of tasks, over MCP and
+/// the API alike: past it, the caller names one.
+pub const MAX_SPAN: usize = 100;
+
 /// The workspace use cases. Cheap to clone; clones share everything.
 #[derive(Clone)]
 pub struct WorkspaceService {

@@ -258,11 +258,11 @@ pub(super) async fn search_workspace(
                    and the request reaches, ranked together, or in the one `workspace_id` \
                    names. A token inside some workspaces searches those alone. With \
                    `created_by` or `edited_by`, the workspaces where the caller is a guest are \
-                   left out.",
+                   left out. Across more than 100 workspaces, the request names one.",
     params(SearchAcross),
     responses(
         (status = OK, description = "The results, or a part of them.", body = SearchResults),
-        (status = BAD_REQUEST, description = "invalid_search, invalid_input or invalid_query, as for a workspace's search.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "invalid_search, invalid_input or invalid_query, as for a workspace's search; workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: a guest filtering by member in the workspace named; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: no such workspace, or one the caller is not in or the token does not reach.", body = ErrorBody),
@@ -282,8 +282,12 @@ pub(super) async fn search_everywhere(
     let results = match workspace_id {
         Some(id) => state.search.search(&principal, id, input).await?,
         None => {
-            let ids = super::workspaces::reached(&state, &principal).await?;
-            state.search.search_across(&principal, &ids, input).await?
+            let reached = super::workspaces::Reached::read(&state, &principal).await?;
+            state
+                .search
+                .search_across(&principal, &reached.ids(), input)
+                .await
+                .map_err(|error| reached.refused(error))?
         }
     };
     Ok(Json(results.into()))

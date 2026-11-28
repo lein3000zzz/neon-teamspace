@@ -528,6 +528,41 @@ async fn search_and_tasks_across_workspaces_find_in_each(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn search_and_tasks_across_more_workspaces_than_they_cover_name_one(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let team = team(&state, &app).await;
+    let a = team.workspace.clone();
+    // One more workspace than a read across them covers.
+    for n in 0..neon_app::workspaces::MAX_SPAN {
+        workspace(&team.ada, &format!("Space {n:03}")).await;
+    }
+    let full = connect(&app, &team.ada, json!({"access": "full"}), &["read"]).await;
+    for path in ["/api/v1/search?query=plan", "/api/v1/tasks"] {
+        for answer in [team.ada.get(path).await, full.get(path).await] {
+            assert_eq!(
+                answer.status,
+                StatusCode::BAD_REQUEST,
+                "{path}: {}",
+                answer.body
+            );
+            let error = &answer.body["error"];
+            assert_eq!(error["code"], "workspace_required", "{path}");
+            let named = error["workspaces"].as_array().expect("named");
+            assert_eq!(named.len(), 20, "{path}");
+            assert_eq!(named[0], json!({"id": a, "name": "Design"}), "{path}");
+        }
+        // Named, it reads.
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let one = team
+            .ada
+            .get(&format!("{path}{separator}workspace_id={a}"))
+            .await;
+        assert_eq!(one.status, StatusCode::OK, "{path}: {}", one.body);
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn full_access_gets_403_on_each_browser_only_route(pool: PgPool) {
     let state = state(pool).await;
     admin(&state).await;

@@ -33,6 +33,13 @@ pub enum DatabaseError {
     NotFound(&'static str),
     #[error("{0}")]
     Forbidden(&'static str),
+    /// A list of tasks across more workspaces than [`MAX_SPAN`](crate::workspaces::MAX_SPAN).
+    #[error(
+        "a list of tasks across workspaces covers at most {} of them: name one with \
+         workspace_id",
+        crate::workspaces::MAX_SPAN
+    )]
+    WorkspaceRequired,
     /// Another property, or option, has the name.
     #[error("{0}")]
     NameTaken(String),
@@ -66,6 +73,7 @@ impl DatabaseError {
             Self::InvalidInput(_) => "invalid_input",
             Self::NotFound(_) => "not_found",
             Self::Forbidden(_) => "forbidden",
+            Self::WorkspaceRequired => "workspace_required",
             Self::NameTaken(_) => "name_taken",
             Self::LossyChange { .. } => "lossy_change",
             Self::TooMany(_) => "limit_reached",
