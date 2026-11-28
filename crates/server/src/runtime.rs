@@ -64,6 +64,7 @@ use crate::gauges::{self, Gauges};
 use crate::http::{self, AppState, WebConfig};
 use crate::mail::SmtpMailer;
 use crate::mcp::{self, Mcp};
+use crate::proxy::{Proxies, Proxy};
 use crate::stall::{WRITE_STALL_LIMIT, WriteStall};
 use crate::storage::S3Connector;
 use crate::telemetry;
@@ -210,6 +211,21 @@ where
     Ok(stopped?)
 }
 
+/// Logs the proxies outgoing HTTP goes through, by their addresses, and the hosts that stay
+/// direct; nothing when there is none.
+fn report_proxies(proxies: &Proxies) {
+    if proxies.https().is_none() && proxies.http().is_none() {
+        return;
+    }
+    let shown = |proxy: Option<&Proxy>| proxy.map_or_else(|| "none".to_owned(), Proxy::to_string);
+    info!(
+        https = %shown(proxies.https()),
+        http = %shown(proxies.http()),
+        no_proxy = %proxies.bypass(),
+        "the release check and the S3 store connect through a proxy; the updater and mail never do"
+    );
+}
+
 /// Logs where the configuration came from, and the variables it ignored.
 fn report(loaded: &Loaded) {
     match &loaded.file {
@@ -255,6 +271,8 @@ async fn start(loaded: Loaded, shutdown: &Shutdown) -> anyhow::Result<PgPool> {
     let Loaded {
         config, settings, ..
     } = loaded;
+    let proxies = Arc::new(Proxies::from_env().context("reading the proxy variables")?);
+    report_proxies(&proxies);
 
     // The job worker opens its listening connection beside the pool, so the pool gets the
     // rest of the configured connections.
@@ -343,7 +361,7 @@ async fn start(loaded: Loaded, shutdown: &Shutdown) -> anyhow::Result<PgPool> {
         pages.clone(),
         live.clone(),
         config.server.data_dir.clone(),
-        Arc::new(S3Connector),
+        Arc::new(S3Connector::through(Arc::clone(&proxies))),
     )
     .limiter(Arc::clone(&limiter))
     .build();
@@ -399,7 +417,8 @@ async fn start(loaded: Loaded, shutdown: &Shutdown) -> anyhow::Result<PgPool> {
     );
     let updates = UpdateService::builder(
         Arc::clone(&settings),
-        Arc::new(GitHubReleases::new(&config.updates.github_api_url)),
+        Arc::new(GitHubReleases::new(&config.updates.github_api_url).through(proxies)),
+        // Inside the stack: never through a proxy.
         Arc::new(UpdaterClient::default()),
         crate::updates::running(),
     )

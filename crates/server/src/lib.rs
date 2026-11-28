@@ -8,6 +8,7 @@ mod health;
 pub mod http;
 mod mail;
 mod mcp;
+pub mod proxy;
 mod runtime;
 mod stall;
 pub mod storage;

@@ -207,7 +207,7 @@ async fn an_s3_compatible_store_keeps_blobs_in_its_bucket() {
         );
         return;
     };
-    let store = ObjectBlobs::s3(&location, Arc::new(S3Connector)).expect("a store");
+    let store = ObjectBlobs::s3(&location, Arc::new(S3Connector::default())).expect("a store");
     let prefix = format!("test/{}", uuid::Uuid::now_v7().simple());
     keeps_its_promises(&store, &prefix).await;
     assert_eq!(
@@ -232,7 +232,7 @@ async fn an_s3_compatible_store_keeps_blobs_in_its_bucket() {
         secret_access_key: "not-the-secret".to_owned(),
         ..location
     };
-    let refused = ObjectBlobs::s3(&wrong, Arc::new(S3Connector)).expect("a store");
+    let refused = ObjectBlobs::s3(&wrong, Arc::new(S3Connector::default())).expect("a store");
     assert!(matches!(
         refused.read(&format!("{prefix}/none"), None).await,
         Err(BlobError::Store(_))
@@ -245,7 +245,7 @@ async fn open_uploads(location: &S3Location, prefix: &str) -> String {
     use object_store::aws::{AwsAuthorizer, AwsCredential};
     use object_store::client::{ClientOptions, HttpConnector as _, HttpRequestBody};
 
-    let client = S3Connector
+    let client = S3Connector::default()
         .connect(&ClientOptions::default())
         .expect("a client");
     let encoded: String = prefix

@@ -10,8 +10,12 @@ use serde_json::json;
 use time::macros::datetime;
 use url::Url;
 
+use std::sync::Arc;
+
 use super::client::{Client, FetchError, Outgoing};
 use super::*;
+use crate::proxy::Proxies;
+use crate::proxy::testing::{TestProxy, TlsFront};
 use crate::webhooks::receiver::{Receiver, Reply};
 
 /// A token the updater takes, obviously fake.
@@ -186,6 +190,149 @@ async fn github_that_cannot_be_reached_says_so() {
         error,
         ReleasesError("GitHub could not be asked: connecting to 127.0.0.1 failed".to_owned())
     );
+}
+
+/// The proxies the variables `vars` give, as the server reads them.
+fn proxies(vars: &[(&str, &str)]) -> Arc<Proxies> {
+    Arc::new(
+        Proxies::from_vars(|name| {
+            vars.iter()
+                .find(|(set, _)| *set == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+        .expect("proxies"),
+    )
+}
+
+fn versions(releases: &[neon_domain::updates::Release]) -> Vec<String> {
+    releases
+        .iter()
+        .map(|release| release.version.to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_release_check_asks_github_over_https_through_the_proxy() {
+    let receiver = Receiver::start().await;
+    receiver.always(json_reply(200, &json!([listed("v0.2.1", false, false)])));
+    // GitHub's API, under a name that resolves nowhere but at the proxy, which sends every
+    // tunnel to the TLS front of the receiver.
+    let (github, trusted) = TlsFront::start("api.github.test", receiver.addr()).await;
+    let proxy = TestProxy::with_credentials(github.addr(), "neon", "p@ss:word").await;
+    let url = format!("http://neon:p%40ss%3Aword@{}", proxy.addr());
+
+    let releases = GitHubReleases::new(&Url::parse("https://api.github.test").expect("a URL"))
+        .through(proxies(&[("HTTPS_PROXY", &url), ("NO_PROXY", "localhost")]))
+        .trusting(trusted)
+        .list()
+        .await
+        .expect("listed");
+
+    assert_eq!(versions(&releases), ["0.2.1"]);
+    let asked = proxy.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "CONNECT");
+    assert_eq!(asked[0].target, "api.github.test:443");
+    assert_eq!(asked[0].header("host"), Some("api.github.test:443"));
+    assert_eq!(
+        asked[0].header("proxy-authorization"),
+        // neon:p@ss:word
+        Some("Basic bmVvbjpwQHNzOndvcmQ=")
+    );
+    // Inside the tunnel, the request GitHub gets without a proxy.
+    let got = receiver.received();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].path, "/repos/lein3000zzz/neon-teamspace/releases");
+    assert_eq!(got[0].header("host"), Some("api.github.test"));
+    assert_eq!(got[0].header("proxy-authorization"), None);
+    assert_eq!(got[0].header("authorization"), None);
+}
+
+#[tokio::test]
+async fn the_release_check_asks_an_http_mirror_through_the_proxy() {
+    let receiver = Receiver::start().await;
+    receiver.always(json_reply(200, &json!([listed("v0.2.1", false, false)])));
+    let proxy = TestProxy::start(receiver.addr()).await;
+    let api = Url::parse("http://mirror.test:8080/github").expect("a URL");
+
+    let through = GitHubReleases::new(&api)
+        .through(proxies(&[("HTTP_PROXY", &proxy.url())]))
+        .list()
+        .await
+        .expect("listed");
+
+    assert_eq!(versions(&through), ["0.2.1"]);
+    let asked = proxy.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].target, "mirror.test:8080");
+    let got = receiver.received();
+    assert_eq!(
+        got[0].path,
+        "/github/repos/lein3000zzz/neon-teamspace/releases"
+    );
+    assert_eq!(got[0].header("host"), Some("mirror.test:8080"));
+
+    // HTTPS_PROXY is for https destinations alone, and NO_PROXY keeps a host direct.
+    for vars in [
+        vec![("HTTPS_PROXY", proxy.url())],
+        vec![
+            ("HTTP_PROXY", proxy.url()),
+            ("NO_PROXY", "127.0.0.1".to_owned()),
+        ],
+    ] {
+        let vars: Vec<(&str, &str)> = vars
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let direct = github(&receiver, "/direct")
+            .through(proxies(&vars))
+            .list()
+            .await
+            .expect("listed");
+        assert_eq!(versions(&direct), ["0.2.1"], "{vars:?}");
+    }
+    assert_eq!(proxy.asked().len(), 1, "the proxy saw neither");
+    assert_eq!(receiver.received().len(), 3);
+}
+
+#[tokio::test]
+async fn a_proxy_that_refuses_says_so_in_the_check_s_error() {
+    let receiver = Receiver::start().await;
+    let proxy = TestProxy::with_credentials(receiver.addr(), "neon", "right").await;
+    let api = Url::parse("http://mirror.test/").expect("a URL");
+    let wrong = format!("http://neon:hunter2@{}", proxy.addr());
+
+    let refused = GitHubReleases::new(&api)
+        .through(proxies(&[("HTTP_PROXY", &wrong)]))
+        .list()
+        .await
+        .expect_err("refused");
+
+    assert_eq!(
+        refused,
+        ReleasesError(format!(
+            "GitHub could not be asked: the proxy at {} answered 407: it asks for \
+             credentials, or refused those its URL gives",
+            proxy.addr()
+        ))
+    );
+    assert!(!refused.0.contains("hunter2"));
+
+    proxy.answer(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+    let forbidden = GitHubReleases::new(&api)
+        .through(proxies(&[("HTTP_PROXY", &proxy.url())]))
+        .list()
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        forbidden,
+        ReleasesError(format!(
+            "GitHub could not be asked: the proxy at {} would not connect to mirror.test:80: \
+             it answered 403",
+            proxy.addr()
+        ))
+    );
+    assert!(receiver.received().is_empty());
 }
 
 fn endpoint(receiver: &Receiver, path: &str) -> UpdaterEndpoint {
