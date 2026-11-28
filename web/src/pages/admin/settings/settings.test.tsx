@@ -675,6 +675,54 @@ describe("saving", () => {
   });
 });
 
+const adminTabs = () => within(screen.getByRole("navigation", { name: "Admin" }));
+
+describe("leaving with changes not saved", () => {
+  it("asks first: Cancel stays with the changes, Leave goes", async () => {
+    settings();
+    const { user, router } = await renderSettings();
+
+    await user.selectOptions(screen.getByLabelText("Registration"), "open");
+    await user.click(adminTabs().getByRole("link", { name: "Users" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    expect(dialog).toHaveTextContent("You lose 1 unsaved change to the settings.");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(router.state.location.pathname).toBe("/admin/settings/accounts");
+    expect(screen.getByLabelText("Registration")).toHaveValue("open");
+
+    await user.click(adminTabs().getByRole("link", { name: "Users" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Leave" }),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/admin\/?$/));
+  });
+
+  it("moves between the settings' pages without asking, and leaves freely once saved", async () => {
+    settings();
+    server.use(
+      http.get("/api/v1/admin/settings/history", () =>
+        HttpResponse.json({ changes: [], next: null }),
+      ),
+    );
+    const { user, router } = await renderSettings();
+
+    await user.selectOptions(screen.getByLabelText("Registration"), "open");
+    await user.click(menu().getByRole("link", { name: /^Mail/ }));
+    expect(await screen.findByRole("region", { name: "Mail" })).toBeInTheDocument();
+    await user.click(menu().getByRole("link", { name: "History" }));
+    expect(await screen.findByRole("region", { name: "History" })).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Saved.");
+    await user.click(adminTabs().getByRole("link", { name: "Users" }));
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/admin\/?$/));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
 describe("the overview", () => {
   it("sums up mail, the secret key, sign-ups and each group", async () => {
     settings();

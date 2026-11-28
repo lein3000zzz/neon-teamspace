@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, Outlet, useLocation } from "@tanstack/react-router";
+import { Link, Outlet, useBlocker, useLocation } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { settingsQuery, useUpdateSettings, type Setting } from "@/api/admin";
 import { ApiError, hasCode } from "@/api/errors";
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { ErrorNotice, Loading } from "@/components/feedback/error-notice";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,9 @@ import { sameValue } from "./values";
 const copy = strings.admin.settings;
 
 const link = "text-foreground underline underline-offset-4";
+
+/** The settings' own pages, between which changes stay. */
+const SETTINGS_PAGES = /^\/admin\/settings(\/|$)/;
 
 /** The page open under /admin/settings: a group's slug, the history's, or empty for the overview. */
 function useOpenPage(): string {
@@ -33,7 +37,8 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Record<st
  * history, with a search across every setting, beside the page open. Changes collect across
  * the pages, the menu marking those that hold some, until saved together; the server takes
  * all of them or none, and names each one it refused, at its setting and, for those on
- * other pages, at the foot of this one.
+ * other pages, at the foot of this one. Leaving the settings, or the app, with changes not
+ * saved asks first.
  */
 export function SettingsLayout() {
   const settings = useQuery(settingsQuery);
@@ -47,6 +52,11 @@ export function SettingsLayout() {
   const list = settings.data?.settings;
   const groups = useMemo(() => groupSettings(list ?? []), [list]);
   const pending = Object.keys(drafts).length;
+  const leaving = useBlocker({
+    shouldBlockFn: ({ next }) => pending > 0 && !SETTINGS_PAGES.test(next.pathname),
+    enableBeforeUnload: () => pending > 0,
+    withResolver: true,
+  });
 
   const setDraft = (setting: Setting, value: unknown) => {
     save.reset();
@@ -109,16 +119,31 @@ export function SettingsLayout() {
     problems: group.settings.filter((setting) => problemFor(setting.key) !== undefined).length,
   });
 
+  const askToLeave = (
+    <ConfirmDialog
+      open={leaving.status === "blocked"}
+      title={copy.leave.title}
+      description={copy.leave.lede(pending)}
+      confirm={copy.leave.confirm}
+      onConfirm={() => leaving.proceed?.()}
+      onCancel={() => leaving.reset?.()}
+    />
+  );
+
   if (settings.isPending) {
     return <Loading />;
   }
   if (settings.isError) {
+    // The changes outlive a failed reading of the settings, so leaving still asks about them.
     return (
-      <ErrorNotice
-        error={settings.error}
-        retrying={settings.isFetching}
-        onRetry={() => void settings.refetch()}
-      />
+      <>
+        <ErrorNotice
+          error={settings.error}
+          retrying={settings.isFetching}
+          onRetry={() => void settings.refetch()}
+        />
+        {askToLeave}
+      </>
     );
   }
 
@@ -127,6 +152,7 @@ export function SettingsLayout() {
   return (
     <div className="grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)] md:items-start md:gap-8">
       <SettingsMenu groups={groups} open={open} marks={marks} />
+      {askToLeave}
 
       <div className="grid min-w-0 gap-6">
         <SettingsContext value={state}>

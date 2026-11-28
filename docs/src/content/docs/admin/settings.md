@@ -74,7 +74,8 @@ which goes back to it.
 
 Changes collect across the pages, each marked **Unsaved** and counted in the menu beside its
 group, until **Save changes**, at the foot of the page, sends them together, or **Discard**
-drops them. The server saves all of them or none. When it refuses any, the page says nothing
+drops them. Leaving the settings, or reloading the page, while changes are not saved asks
+first. The server saves all of them or none. When it refuses any, the page says nothing
 was saved and shows each refusal beside its setting, such as a number out of its bounds, or
 verifying addresses turned on while mail is not set up; a refusal on another page is listed at
 the foot, linked to its setting, and its group is marked in the menu. The changes stay, to fix

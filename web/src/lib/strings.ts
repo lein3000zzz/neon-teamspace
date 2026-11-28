@@ -616,6 +616,12 @@ export const strings = {
       save: "Save changes",
       saving: "Saving…",
       discard: "Discard",
+      leave: {
+        title: "Leave without saving?",
+        lede: (n: number) =>
+          `You lose ${n} unsaved ${plural(n, "change", "changes")} to the settings.`,
+        confirm: "Leave",
+      },
       saved: "Saved.",
       invalid: "Nothing was saved: fix the settings marked below.",
       invalidElsewhere: "Nothing was saved: fix the settings marked here and on these pages:",
