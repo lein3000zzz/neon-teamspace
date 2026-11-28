@@ -1,7 +1,7 @@
 //! `/api/v1/admin`: accounts, invites, requests to join, runtime settings, their history and
 //! mail. Every route needs an admin: a session of one, or their API token with the admin scope.
-//! Making accounts, changing their role or disable, and the settings that say where secrets go
-//! need the session.
+//! Making accounts, changing their role or disable, the settings that say where secrets go, and
+//! a test mail to another address than the admin's own need the session.
 
 use std::collections::BTreeMap;
 
@@ -882,13 +882,24 @@ pub(super) async fn list_setting_changes(
     }))
 }
 
+/// Where to send a test mail.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendTestMail {
+    /// The address to send it to, checked as every recipient's is. The admin's own when
+    /// absent; another address needs a browser session.
+    #[serde(default)]
+    #[schema(example = "someone@example.com")]
+    pub to: Option<String>,
+}
+
 /// Where a test mail went.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct TestMail {
     /// Always true in a 202: the mail is in the queue.
     pub queued: bool,
-    /// The admin's own address.
-    #[schema(example = "admin@example.com")]
+    /// The address it went to: the one asked for, or the admin's own.
+    #[schema(example = "someone@example.com")]
     pub to: String,
 }
 
@@ -897,14 +908,20 @@ pub struct TestMail {
     path = "/admin/mail/test",
     tag = "admin",
     summary = "Send a test mail",
-    description = "Queues a test mail to the admin calling. Whether the mail server took it shows \
-                   in the mail status of `GET /admin/settings`, with what it answered when it \
-                   did not, and in the admin's inbox.",
+    description = "Queues a test mail to the address in `to`, or without a body or `to` to the \
+                   admin calling. The mail says which instance it is from and which admin sent \
+                   it. Another address than the admin's own needs a browser session, and each \
+                   admin sends 3 test mails at once, then one every 20 seconds. Whether the \
+                   mail server took it shows in the mail status of `GET /admin/settings`, with \
+                   what it answered when it did not, and in the recipient's inbox.",
+    request_body = Option<SendTestMail>,
     responses(
         (status = ACCEPTED, description = "Queued.", body = TestMail),
+        (status = BAD_REQUEST, description = "invalid_email, invalid_input or invalid_json.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
-        (status = FORBIDDEN, description = "forbidden or insufficient_scope.", body = ErrorBody),
+        (status = FORBIDDEN, description = "forbidden, as for an API token sending to another address, or insufficient_scope.", body = ErrorBody),
         (status = CONFLICT, description = "mail_not_set_up, saying what is missing.", body = ErrorBody),
+        (status = TOO_MANY_REQUESTS, description = "rate_limited, with Retry-After.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
     security(("session_cookie" = []), ("api_token" = []))
@@ -912,8 +929,10 @@ pub struct TestMail {
 pub(super) async fn send_test_mail(
     State(state): State<AppState>,
     Admin(admin): Admin,
+    body: Option<JsonBody<SendTestMail>>,
 ) -> Result<(StatusCode, JsonBody<TestMail>), ApiError> {
-    let to = state.auth.send_test_mail(&admin).await?;
+    let asked = body.and_then(|JsonBody(body)| body.to);
+    let to = state.auth.send_test_mail(&admin, asked.as_deref()).await?;
     Ok((
         StatusCode::ACCEPTED,
         JsonBody(TestMail { queued: true, to }),

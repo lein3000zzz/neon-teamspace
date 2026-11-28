@@ -187,10 +187,12 @@ tokens lose the `admin` scope at once. Tokens cannot change passwords, end sessi
 and revoke tokens. Those need a browser session.
 
 An admin's token can do less than the admin at a browser. It cannot create an account with a
-password, change a role, or disable or enable an account, and it cannot change the settings
-marked *browser session only*. It invites people, approves requests to join and verifies
-addresses instead. A token that leaked therefore cannot give its holder an account to sign
-in with at a browser, nor lock an admin out.
+password, change a role, or disable or enable an account, it cannot change the settings
+marked *browser session only*, and it sends the
+[test mail](/docs/self-hosting/mail/#sending-a-test) to its admin alone, never to another
+address. It invites people, approves requests to join and verifies addresses instead. A token
+that leaked therefore cannot give its holder an account to sign in with at a browser, nor
+lock an admin out, nor mail strangers.
 
 Revoking a token with `DELETE /api/v1/account/tokens/{id}` stops it at once.
 

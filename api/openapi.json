@@ -2094,8 +2094,24 @@
           "admin"
         ],
         "summary": "Send a test mail",
-        "description": "Queues a test mail to the admin calling. Whether the mail server took it shows in the mail status of `GET /admin/settings`, with what it answered when it did not, and in the admin's inbox.",
+        "description": "Queues a test mail to the address in `to`, or without a body or `to` to the admin calling. The mail says which instance it is from and which admin sent it. Another address than the admin's own needs a browser session, and each admin sends 3 test mails at once, then one every 20 seconds. Whether the mail server took it shows in the mail status of `GET /admin/settings`, with what it answered when it did not, and in the recipient's inbox.",
         "operationId": "send_test_mail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SendTestMail"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "Queued.",
@@ -2103,6 +2119,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestMail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_email, invalid_input or invalid_json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -2118,7 +2144,7 @@
             }
           },
           "403": {
-            "description": "forbidden or insufficient_scope.",
+            "description": "forbidden, as for an API token sending to another address, or insufficient_scope.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2129,6 +2155,16 @@
           },
           "409": {
             "description": "mail_not_set_up, saying what is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited, with Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22900,6 +22936,21 @@
           }
         }
       },
+      "SendTestMail": {
+        "type": "object",
+        "description": "Where to send a test mail.",
+        "properties": {
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address to send it to, checked as every recipient's is. The admin's own when\nabsent; another address needs a browser session.",
+            "example": "someone@example.com"
+          }
+        },
+        "additionalProperties": false
+      },
       "SentInvitation": {
         "type": "object",
         "description": "An invitation a workspace sent, waiting for its answer.",
@@ -23686,8 +23737,8 @@
           },
           "to": {
             "type": "string",
-            "description": "The admin's own address.",
-            "example": "admin@example.com"
+            "description": "The address it went to: the one asked for, or the admin's own.",
+            "example": "someone@example.com"
           }
         }
       },

@@ -897,6 +897,136 @@ async fn admins_set_mail_up_and_send_themselves_a_test(pool: PgPool) {
     assert_eq!(queued, 1);
 }
 
+/// A test mail goes to the admin's own address, or from a browser to any address, a few a
+/// minute: what it refuses costs nothing, and an API token mails only its admin.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn admins_send_a_test_mail_to_any_address_a_few_a_minute(pool: PgPool) {
+    let state = state_with(pool.clone(), keyed(), WebConfig::new(None, Vec::new())).await;
+    admin(&state).await;
+    user(&state, "bob@example.com").await;
+    state
+        .settings
+        .update(
+            [
+                ("mail.enabled", json!(true)),
+                ("mail.host", json!("smtp.example.com")),
+                ("mail.from", json!("neon@example.com")),
+            ]
+            .map(|(key, value)| (key.to_owned(), Change::Set(value))),
+            None,
+        )
+        .await
+        .expect("mail is set up");
+    let app = router(state, false);
+    let session = sign_in(&app, "admin@example.com").await;
+    let cookie = [(COOKIE.as_str(), session.as_str())];
+    let created = call(
+        &app,
+        Method::POST,
+        "/api/v1/account/tokens",
+        &cookie,
+        Some(json!({"name": "ops", "scopes": ["read", "write", "admin"]})),
+    )
+    .await;
+    let bearer = format!(
+        "Bearer {}",
+        created.body["token"].as_str().expect("a token")
+    );
+    let token = [(AUTHORIZATION.as_str(), bearer.as_str())];
+    let bob = sign_in(&app, "bob@example.com").await;
+    let send = async |headers: &[(&str, &str)], body: Option<Value>| {
+        call(&app, Method::POST, "/api/v1/admin/mail/test", headers, body).await
+    };
+    let queued = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'mail.send'")
+            .fetch_one(&pool)
+            .await
+            .expect("counted")
+    };
+
+    let refused = send(
+        &[(COOKIE.as_str(), bob.as_str())],
+        Some(json!({"to": "someone@example.org"})),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    let by_token = send(&token, Some(json!({"to": "someone@example.org"}))).await;
+    assert_eq!(
+        (by_token.status, by_token.code()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        by_token.body
+    );
+    assert!(
+        by_token.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("needs a browser session")),
+        "{}",
+        by_token.body
+    );
+    for to in ["not an address", "", "Someone <someone@example.org>"] {
+        let bad = send(&cookie, Some(json!({ "to": to }))).await;
+        assert_eq!(
+            (bad.status, bad.code()),
+            (StatusCode::BAD_REQUEST, "invalid_email"),
+            "{to:?}: {}",
+            bad.body
+        );
+    }
+    let unknown = send(
+        &cookie,
+        Some(json!({"to": "someone@example.org", "cc": "x"})),
+    )
+    .await;
+    assert_eq!(
+        (unknown.status, unknown.code()),
+        (StatusCode::BAD_REQUEST, "invalid_input")
+    );
+    assert_eq!(queued().await, 0, "nothing refused was queued");
+
+    // An empty body is none, whatever its Content-Type says.
+    let own = send(
+        &[cookie[0], (CONTENT_TYPE.as_str(), "application/json")],
+        None,
+    )
+    .await;
+    assert_eq!(own.status, StatusCode::ACCEPTED, "{}", own.body);
+    assert_eq!(own.body, json!({"queued": true, "to": "admin@example.com"}));
+    let other = send(&cookie, Some(json!({"to": " Someone@Example.org "}))).await;
+    assert_eq!(other.status, StatusCode::ACCEPTED, "{}", other.body);
+    assert_eq!(
+        other.body,
+        json!({"queued": true, "to": "Someone@Example.org"})
+    );
+    let own_by_token = send(&token, Some(Value::Null)).await;
+    assert_eq!(
+        own_by_token.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        own_by_token.body
+    );
+    assert_eq!(own_by_token.body["to"], "admin@example.com");
+    assert_eq!(queued().await, 3);
+
+    let limited = send(&cookie, Some(json!({"to": "someone@example.org"}))).await;
+    assert_eq!(
+        (limited.status, limited.code()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        limited.body
+    );
+    let wait: u64 = limited.headers[RETRY_AFTER]
+        .to_str()
+        .expect("text")
+        .parse()
+        .expect("seconds");
+    assert!((1..=20).contains(&wait), "{wait}");
+    assert_eq!(queued().await, 3);
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn admins_read_who_changed_which_setting_and_when(pool: PgPool) {
     let state = state_with(pool, keyed(), WebConfig::new(None, Vec::new())).await;

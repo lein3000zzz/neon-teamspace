@@ -161,11 +161,34 @@ as large providers expect of mail sent in bulk.
 
 ## Sending a test
 
-`POST /api/v1/admin/mail/test` queues a test mail to the admin who calls it, and answers
-`202` once it is queued, or `409` with what is missing while mail cannot go. Whether the
-relay took it shows in the inbox, and in the mail status of `GET /api/v1/admin/settings`:
-`last_sent_at`, and `last_failure` with what the relay answered when it did not, its
-addresses redacted. The status covers deliveries since the server started.
+**Admin > Settings > Mail** sends a test to the address you type, your own until you change
+it, as [the admin settings page](/docs/admin/settings/#mail) shows. Through the API,
+`POST /api/v1/admin/mail/test` queues one to the address in its body,
+`{"to": "someone@example.com"}`. Without a body, it goes to the admin who calls. The answer is
+`202` with the address it went to:
+
+```json
+{"queued": true, "to": "someone@example.com"}
+```
+
+The mail says it is a test from the instance, gives its public URL, and names the admin who
+sent it. Someone who never asked for it knows where it came from, and that they can ignore it.
+The route refuses a test with:
+
+- `400` and `invalid_email` for anything but a bare address, as for every recipient.
+- `403` for an API token that names another address than its admin's. Only a browser session
+  sends a test elsewhere. A token with the admin scope still sends one to its admin.
+- `429` and `rate_limited`, with `Retry-After`, past 3 tests at once and then one every 20
+  seconds, for each admin.
+- `409` and what is missing, while mail cannot go.
+
+The log line `test mail queued` names the admin and says whether the mail went to their own
+address. It never holds the address.
+
+Whether the relay took a test shows in the recipient's inbox, and in the mail status of
+`GET /api/v1/admin/settings`: `last_sent_at`, and `last_failure` with what the relay
+answered when it did not, its addresses redacted. The status covers deliveries since the
+server started.
 
 ## A relay
 
@@ -212,8 +235,9 @@ part and tells you the records for the domain's. A relay you run needs all of th
   _dmarc.example.com.  TXT  "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
   ```
 
-To check, send a test mail to a mailbox at a large provider and read the message's headers:
-`Authentication-Results` should show `spf=pass`, `dkim=pass` and `dmarc=pass`.
+To check, [send a test mail](#sending-a-test) to a mailbox at a large provider, typing its
+address in **Send a test mail to**, and read the message's headers: `Authentication-Results`
+should show `spf=pass`, `dkim=pass` and `dmarc=pass`.
 
 ## Development
 

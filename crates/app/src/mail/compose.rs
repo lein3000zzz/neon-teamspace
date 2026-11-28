@@ -219,17 +219,31 @@ pub fn write(message: &Message, sender: &Sender<'_>) -> Letter {
                 link("Review the request", sender.page(JOIN_REQUESTS_PAGE, None)),
             )
         }
-        Message::Test { sent_by } => (
-            format!("{name} test email"),
-            vec![
-                format!(
-                    "This is a test email from {name}, sent from the admin settings by \
-                     {sent_by}."
-                ),
-                format!("It came through, so {name} can send mail through this server."),
-            ],
-            None,
-        ),
+        Message::Test {
+            sent_by,
+            sent_by_name,
+        } => {
+            let who = match sent_by_name {
+                Some(admin) => format!("{admin} ({sent_by})"),
+                None => sent_by.clone(),
+            };
+            (
+                format!("Test mail from {name}"),
+                vec![
+                    format!(
+                        "This is a test mail from {name}, at {}. {who}, an admin there, sent \
+                         it from the admin settings, to check that mail from {name} gets \
+                         through.",
+                        sender.origin
+                    ),
+                    format!("It came through, so {name} can send mail through its mail server."),
+                    "Not expecting it? Ignore this mail: it signs you up for nothing, and \
+                     needs no answer."
+                        .to_owned(),
+                ],
+                None,
+            )
+        }
         Message::Notification { notice, .. } => (
             notice.summary.clone(),
             vec![
@@ -525,6 +539,40 @@ mod tests {
     }
 
     #[test]
+    fn a_test_says_where_it_is_from_and_who_sent_it() {
+        let test = write(
+            &Message::Test {
+                sent_by: "grace@example.com".into(),
+                sent_by_name: Some("Grace".into()),
+            },
+            &SENDER,
+        );
+
+        assert_eq!(test.subject, "Test mail from Neon Teamspace");
+        assert_eq!(
+            test.paragraphs[0],
+            "This is a test mail from Neon Teamspace, at https://neon.example.com. Grace \
+             (grace@example.com), an admin there, sent it from the admin settings, to check \
+             that mail from Neon Teamspace gets through."
+        );
+        assert!(test.paragraphs[2].starts_with("Not expecting it? Ignore this mail"));
+        assert!(test.link.is_none());
+
+        let unnamed = write(
+            &Message::Test {
+                sent_by: "grace@example.com".into(),
+                sent_by_name: None,
+            },
+            &SENDER,
+        );
+        assert!(
+            unnamed.paragraphs[0].contains(" grace@example.com, an admin there,"),
+            "{}",
+            unnamed.paragraphs[0]
+        );
+    }
+
+    #[test]
     fn invites_name_the_admin_and_where() {
         let invite = write(
             &Message::Invite {
@@ -595,7 +643,8 @@ mod tests {
         assert_eq!(
             unsubscribe_api(
                 &Message::Test {
-                    sent_by: "grace@example.com".into()
+                    sent_by: "grace@example.com".into(),
+                    sent_by_name: Some("Grace".into()),
                 },
                 &SENDER
             ),

@@ -205,13 +205,15 @@ export const settingsHistoryQuery = infiniteQueryOptions({
 });
 
 /**
- * Queues a test mail to the admin signed in; answers the address it goes to.
- * How it went shows later, in the mail status of the settings.
+ * Queues a test mail to `to`, the admin's own address or any other; answers
+ * the address it goes to. How it went shows later, in the mail status of the
+ * settings.
  */
 export function useSendTestMail() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => (await call(api.POST("/api/v1/admin/mail/test"))).to,
+    mutationFn: async (to: string) =>
+      (await call(api.POST("/api/v1/admin/mail/test", { body: { to } }))).to,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.settings }),
   });
 }

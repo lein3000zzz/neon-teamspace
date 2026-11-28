@@ -1,5 +1,6 @@
-import { clientAddress } from "./accounts";
+import { asAdmin, clientAddress, runOf } from "./accounts";
 import { ADMIN, type Meta, SERVER_VERSION, expect, loadMoreUntil, signIn, test } from "./fixtures";
+import { instanceName, MAIL, mailTo } from "./mail";
 
 test.skip(ADMIN === undefined, "needs the first admin that make e2e creates");
 
@@ -163,4 +164,41 @@ test("an admin reads the runtime settings, with what the stack pins", async ({ p
   // A reload keeps the group open.
   await page.reload();
   await expect(page.getByRole("region", { name: "Mail" })).toBeVisible();
+});
+
+test("an admin sends a test mail to another address, which says where it is from and who sent it", async ({
+  page,
+  baseURL,
+}) => {
+  test.skip(MAIL === "", "needs the Mailpit that make e2e sets up");
+  const { email } = admin();
+  const origin = new URL(baseURL ?? "").origin;
+  const instance = await instanceName(page.request);
+  const to = `postmaster-${runOf()}@e2e.example`;
+  await asAdmin(page);
+  await page.goto("/admin/settings/mail");
+
+  // The address starts as the admin's own.
+  const mail = page.getByRole("region", { name: "Mail" });
+  const address = mail.getByRole("textbox", { name: "Send a test mail to" });
+  await expect(address).toHaveValue(email);
+  const send = mail.getByRole("button", { name: "Send a test mail" });
+
+  // What is no address is refused at the field, and nothing goes.
+  await address.fill("postmaster at e2e");
+  await send.click();
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await expect(mail.getByRole("alert")).toHaveText("Enter an address like name@example.com.");
+
+  await address.fill(to);
+  await expect(address).not.toHaveAttribute("aria-invalid");
+  await send.click();
+  await expect(mail.getByText(`A test mail to ${to} is in the queue.`)).toBeVisible();
+
+  // Mailpit gets it there, saying which instance sent it, who asked for it, and that whoever
+  // did not expect it may ignore it.
+  const sent = await mailTo(to, `Test mail from ${instance}`);
+  expect(sent.text).toContain(`This is a test mail from ${instance}, at ${origin}.`);
+  expect(sent.text).toContain(`(${email}), an admin there, sent it from the admin settings`);
+  expect(sent.text).toContain("Not expecting it? Ignore this mail");
 });
