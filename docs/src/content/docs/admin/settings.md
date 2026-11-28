@@ -77,7 +77,7 @@ drops them. The server saves all of them or none. When it refuses any, the page 
 was saved and shows each refusal beside its setting, such as a number out of its bounds, or
 verifying addresses turned on while mail is not set up; a refusal on another page is listed at
 the foot, linked to its setting, and its group is marked in the menu. The changes stay, to fix
-and save again.
+and save again, and each refusal shows until its setting changes.
 
 ## Secrets
 

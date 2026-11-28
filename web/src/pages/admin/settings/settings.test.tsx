@@ -568,48 +568,75 @@ describe("saving", () => {
     await waitFor(() => expect(patches).toEqual([{ "auth.min_password_length": 16 }]));
   });
 
-  it("shows the server's problem at each setting it refused, and links those on other pages", async () => {
+  const needsMail = "needs mail set up first: mail.enabled on, with mail.host and mail.from";
+  const hostAlone = "want a host alone, such as smtp.example.com";
+
+  /**
+   * Turns requests to join on, on Accounts, types a host with a port on Mail, and saves:
+   * the server refuses both, and the Mail page stays open.
+   */
+  async function saveTwoRefused() {
     settings();
     server.use(
       http.patch("/api/v1/admin/settings", () =>
         apiError(400, "invalid_settings", "nothing was saved: some settings are invalid", {
           problems: [
-            {
-              key: "auth.requests",
-              message: "needs mail set up first: mail.enabled on, with mail.host and mail.from",
-            },
-            { key: "mail.host", message: "want a host alone, such as smtp.example.com" },
+            { key: "auth.requests", message: needsMail },
+            { key: "mail.host", message: hostAlone },
           ],
         }),
       ),
     );
-    const { user, router } = await renderSettings();
+    const app = await renderSettings();
 
-    await user.click(
+    await app.user.click(
       within(screen.getByRole("radiogroup", { name: "Requests to join" })).getByRole("radio", {
         name: "On",
       }),
     );
-    await user.click(menu().getByRole("link", { name: "Mail" }));
+    await app.user.click(menu().getByRole("link", { name: "Mail" }));
     const host = await screen.findByLabelText("Mail server");
-    await user.type(host, "smtp.example.com:25");
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await app.user.type(host, "smtp.example.com:25");
+    await app.user.click(screen.getByRole("button", { name: "Save changes" }));
+    return { ...app, host, alert: await screen.findByRole("alert") };
+  }
 
-    const alert = await screen.findByRole("alert");
+  it("shows the server's problem at each setting it refused, and links those on other pages", async () => {
+    const { user, router, host, alert } = await saveTwoRefused();
+
     expect(alert).toHaveTextContent(
       "Nothing was saved: fix the settings marked here and on these pages:",
     );
     expect(host).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByText("want a host alone, such as smtp.example.com")).toBeInTheDocument();
+    expect(screen.getByText(hostAlone)).toBeInTheDocument();
     expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
     expect(menu().getByRole("link", { name: "Accounts, 1 unsaved, needs a fix" })).toBeVisible();
 
     await user.click(within(alert).getByRole("link", { name: "Requests to join, in Accounts" }));
     expect(await screen.findByRole("region", { name: "Accounts" })).toBeInTheDocument();
     expect(router.state.location.hash).toBe("auth.requests");
+    expect(screen.getByText(needsMail)).toBeInTheDocument();
+  });
+
+  it("keeps the other refusals while one refused setting is changed", async () => {
+    const { user, host } = await saveTwoRefused();
+
+    await user.type(host, "{Backspace}{Backspace}{Backspace}");
+    expect(host).not.toHaveAttribute("aria-invalid");
+    expect(screen.queryByText(hostAlone)).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Nothing was saved: fix the settings marked here and on these pages:",
+    );
     expect(
-      screen.getByText("needs mail set up first: mail.enabled on, with mail.host and mail.from"),
+      within(alert).getByRole("link", { name: "Requests to join, in Accounts" }),
     ).toBeInTheDocument();
+    expect(menu().getByRole("link", { name: "Accounts, 1 unsaved, needs a fix" })).toBeVisible();
+    expect(menu().getByRole("link", { name: "Mail, 1 unsaved" })).toBeVisible();
+
+    await user.click(menu().getByRole("link", { name: /^Accounts/ }));
+    const requests = within(await screen.findByRole("region", { name: "Accounts" }));
+    expect(requests.getByText(needsMail)).toBeInTheDocument();
   });
 
   it("discards the changes", async () => {

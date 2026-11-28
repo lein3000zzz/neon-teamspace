@@ -39,7 +39,10 @@ export function SettingsLayout() {
   const settings = useQuery(settingsQuery);
   const save = useUpdateSettings();
   const [drafts, setDrafts] = useState<Drafts>({});
+  // Refusals by key: the page's own, before sending, and the server's. Each stays until its
+  // setting changes, so fixing one leaves the rest, on other pages too, marked.
   const [localProblems, setLocalProblems] = useState<Record<string, string>>({});
+  const [serverProblems, setServerProblems] = useState<Record<string, string>>({});
   const open = useOpenPage();
   const list = settings.data?.settings;
   const groups = useMemo(() => groupSettings(list ?? []), [list]);
@@ -48,6 +51,7 @@ export function SettingsLayout() {
   const setDraft = (setting: Setting, value: unknown) => {
     save.reset();
     setLocalProblems((problems) => without(problems, setting.key));
+    setServerProblems((problems) => without(problems, setting.key));
     setDrafts((current) =>
       value === undefined || (value !== null && sameValue(setting, value))
         ? without(current, setting.key)
@@ -78,17 +82,26 @@ export function SettingsLayout() {
     if (Object.keys(problems).length > 0) {
       return;
     }
-    save.mutate(changes, { onSuccess: () => setDrafts({}) });
+    save.mutate(changes, {
+      onSuccess: () => {
+        setDrafts({});
+        setServerProblems({});
+      },
+      onError: (error) =>
+        setServerProblems(
+          error instanceof ApiError
+            ? Object.fromEntries(error.problems.map((problem) => [problem.key, problem.message]))
+            : {},
+        ),
+    });
   };
 
-  const serverProblems = save.error instanceof ApiError ? save.error.problems : [];
+  const problemFor = (key: string): string | undefined => localProblems[key] ?? serverProblems[key];
   const problems = [
-    ...Object.entries(localProblems).map(([key, message]) => ({ key, message })),
-    ...serverProblems.filter((problem) => !(problem.key in localProblems)),
-  ];
-  const problemFor = (key: string) =>
-    localProblems[key] ?? (save.error instanceof ApiError ? save.error.problemFor(key) : undefined);
-  const refused = hasCode(save.error, "invalid_settings") || Object.keys(localProblems).length > 0;
+    ...Object.entries(localProblems),
+    ...Object.entries(serverProblems).filter(([key]) => !(key in localProblems)),
+  ].map(([key, message]) => ({ key, message }));
+  const refused = hasCode(save.error, "invalid_settings") || problems.length > 0;
   const elsewhere = problems.filter((problem) => groupOf(groups, problem.key)?.slug !== open);
 
   const marks = (group: SettingsGroup) => ({
@@ -153,6 +166,7 @@ export function SettingsLayout() {
                     onClick={() => {
                       save.reset();
                       setLocalProblems({});
+                      setServerProblems({});
                       setDrafts({});
                     }}
                   >
