@@ -548,10 +548,40 @@ async fn through_a_proxy_private_targets_are_refused_before_the_proxy_hears_of_t
 async fn hosts_no_proxy_names_are_delivered_directly_and_checked_the_same() {
     let receiver = Receiver::start().await;
     let proxy = TestProxy::start(receiver.addr()).await;
-    let resolver = ScriptedResolver::new(vec![vec![receiver.addr()]]);
-    let dialer = Arc::new(RecordingDialer::default());
+    let resolver = ScriptedResolver::new(vec![vec![public(443)], vec![receiver.addr()]]);
+    let dialer = RecordingDialer::refusing();
     let transport = HttpTransport::new(resolver, dialer.clone()).through(through(&proxy, ".test"));
-    let url = format!("http://receiver.test:{}/hook", receiver.addr().port());
+    let url = "https://receiver.test/hook";
+
+    assert_eq!(
+        transport.send(request(url), false).await,
+        Err(SendError::Connect)
+    );
+    assert_eq!(
+        dialer.dialed(),
+        [public(443)],
+        "directly, the address checked"
+    );
+    assert_eq!(
+        transport.send(request(url), false).await,
+        Err(SendError::Refused(Blocked::Loopback))
+    );
+    assert_eq!(dialer.dialed(), [public(443)]);
+    assert!(proxy.asked().is_empty(), "the proxy heard of neither");
+}
+
+#[tokio::test]
+async fn addresses_only_allow_private_admits_are_reached_directly_never_through_the_proxy() {
+    let receiver = Receiver::start().await;
+    let (front, trusted) = TlsFront::start("hooks.example.com", receiver.addr()).await;
+    // A proxy that tunnels to the same receiver: only who connects tells them apart.
+    let proxy = TestProxy::start(front.addr()).await;
+    let resolver = ScriptedResolver::new(vec![vec![front.addr()]]);
+    let dialer = Arc::new(RecordingDialer::default());
+    let transport = HttpTransport::new(resolver, dialer.clone())
+        .through(through(&proxy, ""))
+        .trusting(trusted);
+    let url = format!("https://hooks.example.com:{}/in", front.addr().port());
 
     assert_eq!(
         transport.send(request(&url), false).await,
@@ -563,8 +593,47 @@ async fn hosts_no_proxy_names_are_delivered_directly_and_checked_the_same() {
         .expect("delivered");
 
     assert_eq!(answer.status, 200);
-    assert_eq!(dialer.dialed(), [receiver.addr()]);
-    assert!(proxy.asked().is_empty(), "the proxy heard of neither");
+    assert_eq!(dialer.dialed(), [front.addr()], "directly, from the server");
+    let got = receiver.wait_for(1).await;
+    assert_eq!(
+        got[0].header("host"),
+        Some(format!("hooks.example.com:{}", front.addr().port()).as_str())
+    );
+
+    // A private address beside a public one sends them all directly.
+    let lan = SocketAddr::from(([192, 168, 1, 13], 443));
+    let refusing = RecordingDialer::refusing();
+    let mixed = HttpTransport::new(
+        ScriptedResolver::new(vec![vec![public(443), lan]]),
+        refusing.clone(),
+    )
+    .through(through(&proxy, ""));
+    assert_eq!(
+        mixed
+            .send(request("https://mixed.example.com/in"), true)
+            .await,
+        Err(SendError::Connect)
+    );
+    assert_eq!(refusing.dialed(), [public(443), lan]);
+
+    // And so does a private address written in the URL.
+    let literal = HttpTransport::new(ScriptedResolver::new(Vec::new()), refusing.clone())
+        .through(through(&proxy, ""));
+    for url in ["https://10.0.0.7/in", "http://192.168.1.13:8080/in"] {
+        assert_eq!(
+            literal.send(request(url), true).await,
+            Err(SendError::Connect),
+            "{url}"
+        );
+    }
+    assert_eq!(
+        refusing.dialed()[2..],
+        [
+            SocketAddr::from(([10, 0, 0, 7], 443)),
+            SocketAddr::from(([192, 168, 1, 13], 8080)),
+        ]
+    );
+    assert!(proxy.asked().is_empty(), "the proxy never heard of them");
 }
 
 #[tokio::test]

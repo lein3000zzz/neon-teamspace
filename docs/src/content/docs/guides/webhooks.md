@@ -330,6 +330,8 @@ answer's body is read; the rest is dropped with the connection.
 Through an HTTP proxy, which `HTTPS_PROXY` and `HTTP_PROXY` name, the checks are the same and
 come first. The server asks the proxy to connect to the address it checked, never to the
 host's name, so the proxy resolves nothing and a second answer for the name changes nothing.
+An address that only `webhooks.allow_private` admits is always reached directly, never
+through the proxy.
 [Webhooks through a proxy](/docs/self-hosting/configuration/#webhooks-through-a-proxy) has
 the details.
 

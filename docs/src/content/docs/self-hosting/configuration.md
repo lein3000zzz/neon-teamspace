@@ -247,7 +247,7 @@ connection the stack makes, and whether each one follows them.
 | Connection | From | To | Through the proxy |
 |---|---|---|---|
 | [Release checks](/docs/self-hosting/upgrading/#release-checks) | server | `api.github.com:443`, or the host of `updates.github_api_url` | Yes. |
-| [Outgoing webhooks](/docs/guides/webhooks/#where-webhooks-may-go) | server | each webhook's URL | Yes, to the address the server checked, as [below](#webhooks-through-a-proxy). |
+| [Outgoing webhooks](/docs/guides/webhooks/#where-webhooks-may-go) | server | each webhook's URL | Yes, to the public address the server checked, as [below](#webhooks-through-a-proxy). Private addresses directly. |
 | An [S3-compatible store](/docs/self-hosting/storage/#an-s3-compatible-store) | server | `attachments.s3.endpoint` | Yes, unless `NO_PROXY` names its host. |
 | Traces and pushed profiles | server | `observability.tracing.endpoint`, `observability.profiling.push.server_address` | Yes, through a client of their own, as [below](#traces-and-profiles). |
 | The [updater](/docs/self-hosting/upgrading/#one-click-updates) | server | `updates.updater_url`, `http://updater:8080` | Never: it is inside the stack. |
@@ -370,9 +370,13 @@ server needs DNS of its own for webhooks, even behind a proxy: a host it cannot 
 as `unresolvable`, whatever the proxy could resolve.
 
 A delivery the proxy refuses fails as `connect`. The proxy's own rules apply on top of the
-server's, so one that allows `CONNECT` to port 443 alone refuses webhooks to other ports. A
-receiver on the LAN, reached with `webhooks.allow_private`, belongs in `NO_PROXY` by its host
-as the URL writes it. The server then reaches it directly, with the same checks.
+server's, so one that allows `CONNECT` to port 443 alone refuses webhooks to other ports.
+
+An address that only `webhooks.allow_private` admits, such as a receiver on the LAN or on the
+server's own host, is always reached directly from the server, never through the proxy. The
+proxy's loopback and network are not the server's, so naming such an address to it would
+reach something else. When a name resolves to several addresses and any one of them is
+private, the server reaches them all directly. These receivers need no `NO_PROXY` entry.
 
 ### Traces and profiles
 

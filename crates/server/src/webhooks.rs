@@ -16,7 +16,9 @@
 //! `CONNECT` to the first address it checked that it reaches, as an address and a port, so
 //! the proxy never resolves the name and cannot be sent elsewhere by a second answer. The
 //! URL's host stays the name TLS checks the certificate for and the `Host` header. A URL
-//! whose host `NO_PROXY` names connects directly, as without a proxy.
+//! whose host `NO_PROXY` names connects directly, as without a proxy, and so does one with
+//! an address that only `allow_private` admits: such an address is on the server's own
+//! network, and the proxy's loopback and network are others.
 
 use std::io;
 use std::net::SocketAddr;
@@ -204,10 +206,21 @@ impl HttpTransport {
             .map_err(|_| SendError::Timeout)?
     }
 
+    /// The proxy a delivery to `url`, at the checked `addresses`, goes through; `None` to
+    /// connect directly. An address that only `allow_private` admits is on the server's own
+    /// network, which the proxy's loopback and network are not, so it is never named to the
+    /// proxy.
+    fn proxy_for(&self, url: &Url, addresses: &[SocketAddr]) -> Option<&Proxy> {
+        let public = addresses
+            .iter()
+            .all(|address| check_ip(address.ip(), false).is_ok());
+        self.proxies.for_url(url).filter(|_| public)
+    }
+
     async fn exchange(&self, request: Outgoing, allow_private: bool) -> Result<Answer, SendError> {
         let url = request.url.clone();
         let addresses = self.addresses(&url, allow_private).await?;
-        let stream = match self.proxies.for_url(&url) {
+        let stream = match self.proxy_for(&url, &addresses) {
             Some(proxy) => self.tunnel(proxy, &addresses).await?,
             None => self.connect(&addresses).await?,
         };
