@@ -601,7 +601,10 @@ export const strings = {
       none: "none",
       secretSet: "Saved. Type a new value to replace it.",
       secretUnset: "Not set",
+      /** A secret the environment or the config file sets, which this server never stores. */
+      secretPinned: "Set",
       secretHint: "Kept encrypted, and never shown again.",
+      secretPinnedHint: "Never shown.",
       durationHint: "Like 30m, 12h or 7d.",
       reset: "Reset to default",
       resetLabel: (label: string) => `Reset ${label} to its default`,

@@ -84,7 +84,8 @@ and save again.
 A secret setting never shows its value: its field stays empty, and says whether one is saved.
 Typing in it replaces the value when saved, and **Clear** empties it. The server keeps secrets
 sealed with the [secret keys](/docs/self-hosting/configuration/#secret-keys), and refuses to
-save one while none is set.
+save one while none is set. A secret pinned by the environment or the config file says only
+that it is set: the server reads it from there and keeps no copy.
 
 ## Mail
 

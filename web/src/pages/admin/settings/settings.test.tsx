@@ -481,6 +481,33 @@ describe("a secret", () => {
     expect(updates.getByText("Not set")).toBeInTheDocument();
     expect(updates.queryByRole("button", { name: /Clear/ })).toBeNull();
   });
+
+  it("set in the environment, says it is set there and shows read-only, saved nowhere here", async () => {
+    const pinnedToken = setting({
+      key: "updates.updater_token",
+      label: "Updater token",
+      kind: "secret",
+      value: "[redacted]",
+      default: "",
+      source: "env",
+      pinned: true,
+      browser_only: true,
+    });
+    settings(ALL.map((entry) => (entry.key === pinnedToken.key ? pinnedToken : entry)));
+    await renderSettings("/admin/settings/updates", "Updates");
+
+    const updates = within(screen.getByRole("region", { name: "Updates" }));
+    const field = updates.getByLabelText("Updater token");
+    expect(field).toBeDisabled();
+    expect(field).toHaveValue("");
+    expect(field).toHaveAttribute("placeholder", "Set");
+    expect(field).toHaveAccessibleDescription("Updater token, in short. Never shown.");
+    expect(updates.getByText("Set in the environment")).toBeInTheDocument();
+    expect(
+      updates.getByText("Change it with NEON_SETTINGS__UPDATES__UPDATER_TOKEN."),
+    ).toBeInTheDocument();
+    expect(updates.queryByRole("button", { name: /Clear/ })).toBeNull();
+  });
 });
 
 describe("saving", () => {

@@ -59,7 +59,7 @@ export function SettingRow({ setting, hasDraft, draft, problem, onChange }: Sett
   const hint = [
     setting.summary,
     setting.kind === "duration" ? copy.durationHint : undefined,
-    secret ? copy.secretHint : undefined,
+    secret ? (pinned ? copy.secretPinnedHint : copy.secretHint) : undefined,
     resetting ? (secret ? copy.willClear : copy.willReset) : undefined,
   ]
     .filter((part) => part !== undefined)
@@ -221,7 +221,13 @@ function SettingControl({
           type="password"
           autoComplete="off"
           disabled={disabled}
-          placeholder={isSetSecret(setting) ? copy.secretSet : copy.secretUnset}
+          placeholder={
+            !isSetSecret(setting)
+              ? copy.secretUnset
+              : setting.pinned
+                ? copy.secretPinned
+                : copy.secretSet
+          }
           value={typeof draft === "string" ? draft : ""}
           onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.value)}
         />
