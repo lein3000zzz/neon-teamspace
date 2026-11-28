@@ -121,8 +121,8 @@ workspaces, or to all of yours, works in each of them:
 Full access adds making workspaces and reading your invitations, and still never changes
 your password, sessions, tokens or connected apps. Choose workspace access unless Claude has
 to make workspaces or act on your account. To change what a connection reaches, narrow it
-under **Account**, **Connected apps**, or, to give it more, clear its authentication in
-`/mcp` and authenticate again.
+with **Change access** under **Account**, **Connected apps**, or, to give it more, clear its
+authentication in `/mcp` and authenticate again.
 
 ### Make an agent for it
 

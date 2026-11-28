@@ -145,10 +145,12 @@ The person chooses:
 - **How far it reaches**, acting as the person:
   - **Workspace access**, the default: the workspaces they tick, at least one, the one they
     came from ticked to start with, or **All my workspaces, now and later**. A person in no
-    workspace yet may choose all of them, to connect for later.
+    workspace yet may choose all of them, to connect for later. **Allow** waits until a
+    workspace is ticked.
   - **Full access**, never the default and marked as the powerful choice: it acts as them
-    anywhere in Neon Teamspace, as the next section says. It is offered while
-    `oauth.full_access` is on.
+    anywhere in Neon Teamspace, as the next section says. Choosing it shows a warning that
+    says what full access cannot do, and the button reads **Allow full access**. It is
+    offered while `oauth.full_access` is on.
 
   An agent works in its own workspace alone, with workspace access, as an agent is a member
   of one workspace.
@@ -312,21 +314,25 @@ grant of the token ends, with every token of it. A token that is unknown, or ano
 client's, changes nothing, and the answer is the same.
 
 People see the apps they connected under **Account**, **Connected apps**: each one's
-client, how far it reaches, Full access, All workspaces or the workspaces it names, whom it
-acts as, scopes, and when it was connected and last used, and **Disconnect** for each, at a
-browser. An app none of whose workspaces they are in any more shows as **Stopped**,
+client, how far it reaches under **Access**, whom it acts as, scopes, and when it was
+connected and last used, with **Change access** and **Disconnect** for each, at a browser.
+Access reads **Full access**, marked as the powerful one with a warning glyph, **All
+workspaces**, or the workspaces it names, each one they left marked *(you left it)*. An app
+none of whose workspaces they are in any more shows as **Stopped**,
 `connected_by_in_workspace` false in the API: its tokens are refused, and work again should
 they come back, unless they disconnect it. Each workspace an app names says whether they
 are in it, `connected_by_in`.
 
 They may narrow an app at once, from a browser session: from full access to every workspace
 or some, from every workspace to some of those they are in now, from some to fewer, and to
-fewer scopes; an agent's app narrows its scopes alone. Every token of it keeps to that at
-once, and a refresh keeps it too. Giving an app more, wider access or a scope it does not
-have, is `400 invalid_access` or `invalid_scope`: connect it again from the app, and choose
-on the consent page. Narrowing leaves when it was last consented to as it was. The workspace's owners and admins see the apps that act
-as any of its agents under the workspace's [Agents](/docs/workspace-settings/agents/)
-settings, and the other members those of their own agents, with **Disconnect** too.
+fewer scopes; an agent's app narrows its scopes alone. **Change access** offers only those
+choices, with read always kept, and says how to give the app more. Every token of it keeps
+to that at once, and a refresh keeps it too. Giving an app more, wider access or a scope it
+does not have, is `400 invalid_access` or `invalid_scope`: connect it again from the app,
+and choose on the consent page. Narrowing leaves when it was last consented to as it was.
+The workspace's owners and admins see the apps that act as any of its agents under the
+workspace's [Agents](/docs/workspace-settings/agents/) settings, and the other members those
+of their own agents, with **Disconnect** too.
 
 | Route | What it does |
 |---|---|
