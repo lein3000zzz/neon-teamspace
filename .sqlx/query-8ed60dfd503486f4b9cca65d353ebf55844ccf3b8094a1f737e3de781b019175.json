@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO oauth_grants (id, client_id, person_id, user_id, workspace_id, scopes,\n                                   audience, created_at, updated_at)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)\n         ON CONFLICT ON CONSTRAINT oauth_grants_consent DO UPDATE\n         SET scopes = EXCLUDED.scopes, audience = EXCLUDED.audience,\n             updated_at = EXCLUDED.updated_at\n         RETURNING id, client_id, person_id, user_id, workspace_id, scopes, audience,\n                   created_at, updated_at, last_used_at",
+  "query": "SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,\n                  g.all_workspaces,\n                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw\n                        WHERE gw.grant_id = g.id ORDER BY 1) AS \"set_ids!\",\n                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at\n           FROM oauth_grants g WHERE g.id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,34 @@
       },
       {
         "ordinal": 5,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "all_workspaces",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "set_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
         "name": "scopes",
         "type_info": "TextArray",
         "origin": {
@@ -70,7 +98,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "audience",
         "type_info": "Text",
         "origin": {
@@ -81,7 +109,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 10,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +120,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 11,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +131,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -116,14 +144,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "TextArray",
-        "Text",
-        "Timestamptz"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -131,7 +152,10 @@
       false,
       false,
       false,
+      true,
       false,
+      false,
+      null,
       false,
       false,
       false,
@@ -139,5 +163,5 @@
       true
     ]
   },
-  "hash": "4434f316e71e4286f392666ff872f993073a05496aa1e14c9db97cf88778235a"
+  "hash": "8ed60dfd503486f4b9cca65d353ebf55844ccf3b8094a1f737e3de781b019175"
 }

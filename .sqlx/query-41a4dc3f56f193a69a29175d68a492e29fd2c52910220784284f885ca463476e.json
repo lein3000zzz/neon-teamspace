@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oauth_grant_workspaces (grant_id, workspace_id)\n         SELECT $1, id FROM unnest($2::uuid[]) AS id\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "41a4dc3f56f193a69a29175d68a492e29fd2c52910220784284f885ca463476e"
+}

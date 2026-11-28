@@ -580,19 +580,19 @@ pub async fn purge_trash(
     .collect())
 }
 
-/// A workspace's pages and databases out of the trash, rows left out, most recently changed
-/// first, at most `limit`.
+/// The pages and databases of the workspaces of `workspace_ids` out of the trash, rows left
+/// out, most recently changed first, at most `limit`.
 pub async fn recent(
     executor: impl PgExecutor<'_>,
-    workspace_id: Uuid,
+    workspace_ids: &[Uuid],
     limit: i64,
 ) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar!(
         "SELECT id FROM pages
-         WHERE workspace_id = $1 AND trashed_at IS NULL AND kind <> 'row'
+         WHERE workspace_id = ANY($1) AND trashed_at IS NULL AND kind <> 'row'
          ORDER BY GREATEST(updated_at, content_updated_at) DESC, id
          LIMIT $2",
-        workspace_id,
+        workspace_ids,
         limit,
     )
     .fetch_all(executor)

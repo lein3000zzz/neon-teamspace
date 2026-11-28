@@ -608,11 +608,11 @@ pub async fn members_among(
     .collect()
 }
 
-/// The rows of a workspace's databases, out of the trash, that a person property names
-/// `user_id` in, most recently changed first, at most `limit`.
+/// The rows of the databases of the workspaces of `workspace_ids`, out of the trash, that a
+/// person property names `user_id` in, most recently changed first, at most `limit`.
 pub async fn assigned_rows(
     executor: impl PgExecutor<'_>,
-    workspace_id: Uuid,
+    workspace_ids: &[Uuid],
     user_id: Uuid,
     limit: i64,
 ) -> sqlx::Result<Vec<Uuid>> {
@@ -625,14 +625,14 @@ pub async fn assigned_rows(
                JOIN database_rows r
                  ON r.database_id = d.page_id
                 AND r.cells @> jsonb_build_object(prop.id::text, jsonb_build_array($2::text))
-               WHERE d.workspace_id = $1
+               WHERE d.workspace_id = ANY($1)
            )
            SELECT p.id
            FROM assigned a JOIN pages p ON p.id = a.page_id
            WHERE p.trashed_at IS NULL
            ORDER BY GREATEST(p.updated_at, p.content_updated_at) DESC, p.id
            LIMIT $3"#,
-        workspace_id,
+        workspace_ids,
         user_id.to_string(),
         limit,
     )

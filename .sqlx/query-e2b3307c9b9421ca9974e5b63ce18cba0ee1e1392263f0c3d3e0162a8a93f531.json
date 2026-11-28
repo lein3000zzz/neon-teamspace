@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM favorites\n         WHERE user_id = $1 AND page_id = $2 AND ($3::uuid[] IS NULL OR workspace_id = ANY($3))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2b3307c9b9421ca9974e5b63ce18cba0ee1e1392263f0c3d3e0162a8a93f531"
+}

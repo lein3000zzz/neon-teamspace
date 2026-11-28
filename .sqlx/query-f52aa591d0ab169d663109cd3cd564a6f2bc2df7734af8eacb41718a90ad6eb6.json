@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id AS grant_id, w.id, w.name, w.slug,\n                  EXISTS (SELECT 1 FROM workspace_members m\n                          WHERE m.workspace_id = w.id AND m.user_id = g.person_id)\n                      AS \"person_in!\"\n           FROM oauth_grants g\n           JOIN workspaces w\n             ON w.id = g.workspace_id\n             OR (g.workspace_id IS NULL AND w.id IN (SELECT gw.workspace_id\n                                                     FROM oauth_grant_workspaces gw\n                                                     WHERE gw.grant_id = g.id))\n           WHERE g.id = ANY($1)\n           ORDER BY g.id, lower(w.name), w.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "grant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "person_in!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "f52aa591d0ab169d663109cd3cd564a6f2bc2df7734af8eacb41718a90ad6eb6"
+}

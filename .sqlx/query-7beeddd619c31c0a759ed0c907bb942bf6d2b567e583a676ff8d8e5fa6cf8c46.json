@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,\n                  g.audience, g.created_at, g.updated_at, g.last_used_at,\n                  c.name AS client_name,\n                  u.kind, u.email, u.display_name, u.role, u.hue, u.email_verified_at,\n                  u.disabled_at, u.created_at AS user_created_at,\n                  u.updated_at AS user_updated_at, u.workspace_id AS user_workspace_id,\n                  u.owner_id, u.deleted_at IS NOT NULL AS \"deleted!\",\n                  EXISTS (\n                      SELECT 1 FROM workspace_members m JOIN users o ON o.id = m.user_id\n                      WHERE m.workspace_id = u.workspace_id AND m.user_id = u.owner_id\n                        AND m.role <> 'guest' AND o.disabled_at IS NULL\n                  ) AS \"owner_active!\",\n                  COALESCE(w.agents_enabled, false) AS \"workspace_agents_on!\",\n                  p.disabled_at IS NOT NULL AS \"person_disabled!\",\n                  pm.role AS \"person_role?\"\n           FROM oauth_grants g\n           JOIN oauth_clients c ON c.id = g.client_id\n           JOIN users u ON u.id = g.user_id\n           JOIN users p ON p.id = g.person_id\n           LEFT JOIN workspaces w ON w.id = u.workspace_id\n           LEFT JOIN workspace_members pm\n                  ON pm.workspace_id = g.workspace_id AND pm.user_id = g.person_id\n           WHERE g.id = $1",
+  "query": "SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,\n                  g.all_workspaces,\n                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw\n                        WHERE gw.grant_id = g.id ORDER BY 1) AS \"set_ids!\",\n                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,\n                  c.name AS client_name,\n                  u.kind, u.email, u.display_name, u.role, u.hue, u.email_verified_at,\n                  u.disabled_at, u.created_at AS user_created_at,\n                  u.updated_at AS user_updated_at, u.workspace_id AS user_workspace_id,\n                  u.owner_id, u.deleted_at IS NOT NULL AS \"deleted!\",\n                  EXISTS (\n                      SELECT 1 FROM workspace_members m JOIN users o ON o.id = m.user_id\n                      WHERE m.workspace_id = u.workspace_id AND m.user_id = u.owner_id\n                        AND m.role <> 'guest' AND o.disabled_at IS NULL\n                  ) AS \"owner_active!\",\n                  COALESCE(w.agents_enabled, false) AS \"workspace_agents_on!\",\n                  p.disabled_at IS NOT NULL AS \"person_disabled!\",\n                  CASE\n                      WHEN g.access = 'full' OR g.all_workspaces THEN true\n                      WHEN g.workspace_id IS NOT NULL THEN EXISTS (\n                          SELECT 1 FROM workspace_members m\n                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)\n                      ELSE EXISTS (\n                          SELECT 1 FROM oauth_grant_workspaces gw\n                          JOIN workspace_members m\n                            ON m.workspace_id = gw.workspace_id AND m.user_id = g.person_id\n                          WHERE gw.grant_id = g.id)\n                  END AS \"person_in_reach!\"\n           FROM oauth_grants g\n           JOIN oauth_clients c ON c.id = g.client_id\n           JOIN users u ON u.id = g.user_id\n           JOIN users p ON p.id = g.person_id\n           LEFT JOIN workspaces w ON w.id = u.workspace_id\n           WHERE g.id = $1",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,34 @@
       },
       {
         "ordinal": 5,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "all_workspaces",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "set_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
         "name": "scopes",
         "type_info": "TextArray",
         "origin": {
@@ -70,7 +98,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "audience",
         "type_info": "Text",
         "origin": {
@@ -81,7 +109,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 10,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +120,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 11,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +131,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -114,7 +142,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "client_name",
         "type_info": "Text",
         "origin": {
@@ -125,7 +153,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 14,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -136,7 +164,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 15,
         "name": "email",
         "type_info": "Text",
         "origin": {
@@ -147,7 +175,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 16,
         "name": "display_name",
         "type_info": "Text",
         "origin": {
@@ -158,7 +186,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 17,
         "name": "role",
         "type_info": "Text",
         "origin": {
@@ -169,7 +197,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 18,
         "name": "hue",
         "type_info": "Int2",
         "origin": {
@@ -180,7 +208,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 19,
         "name": "email_verified_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -191,7 +219,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 20,
         "name": "disabled_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -202,7 +230,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 21,
         "name": "user_created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -213,7 +241,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 22,
         "name": "user_updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -224,7 +252,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 23,
         "name": "user_workspace_id",
         "type_info": "Uuid",
         "origin": {
@@ -235,7 +263,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 24,
         "name": "owner_id",
         "type_info": "Uuid",
         "origin": {
@@ -246,39 +274,34 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 25,
         "name": "deleted!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 26,
         "name": "owner_active!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 27,
         "name": "workspace_agents_on!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 25,
+        "ordinal": 28,
         "name": "person_disabled!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 26,
-        "name": "person_role?",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "workspace_members",
-            "name": "role"
-          }
-        }
+        "ordinal": 29,
+        "name": "person_in_reach!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -291,7 +314,10 @@
       false,
       false,
       false,
+      true,
       false,
+      false,
+      null,
       false,
       false,
       false,
@@ -313,8 +339,8 @@
       null,
       null,
       null,
-      true
+      null
     ]
   },
-  "hash": "c5c34b02d1f2fb3c0a1064c917fefd18b3066572f4ea7edc46c9d14fa7ceb941"
+  "hash": "7beeddd619c31c0a759ed0c907bb942bf6d2b567e583a676ff8d8e5fa6cf8c46"
 }

@@ -1,9 +1,9 @@
-//! Search: the pages of a workspace whose title, text, rows' property values or comments
-//! match a query, among those someone may see, ranked, with their matches marked.
+//! Search: the pages of some workspaces whose title, text, rows' property values or comments
+//! match a query, among those someone may see, ranked together, with their matches marked.
 //!
 //! Who may see what is the rules' to say, and the search service asks them before it runs
-//! this: which teamspaces show their pages to the searcher, whether their own private pages
-//! do, whether shares do, and the same for an agent's owner ([`Scope`]). The query keeps to
+//! this: which teamspaces show their pages to the searcher, in which workspaces their own
+//! private pages do, in which shares do, and the same for an agent's owner ([`Scope`]). The query keeps to
 //! that in the database, so whoever sees little of a large workspace gets the few pages they
 //! see, found through them rather than through every match: each way of seeing a page is a
 //! branch of its own, which its index finds, and the pages under someone's shares are walked
@@ -63,21 +63,24 @@ pub struct Scope {
     pub owner: Option<Side>,
 }
 
-/// What one person sees of a workspace's pages.
+/// What one person sees of the pages of the workspaces searched.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Side {
+    /// Who they are: whose private pages and shares these are.
+    pub user: Uuid,
     /// The teamspaces whose every page they see.
     pub teamspaces: Vec<Uuid>,
-    /// Whose private pages they see: their own, when they have any.
-    pub private: Option<Uuid>,
-    /// Whose shares show them pages: theirs, when shares do.
-    pub shares: Option<Uuid>,
+    /// The workspaces whose private pages of theirs they see.
+    pub private: Vec<Uuid>,
+    /// The workspaces whose shares to them show them pages.
+    pub shares: Vec<Uuid>,
 }
 
 /// What to look for, and where.
 #[derive(Debug, Clone, Default)]
 pub struct Search<'a> {
-    pub workspace_id: Uuid,
+    /// The workspaces searched, ranked together.
+    pub workspace_ids: &'a [Uuid],
     /// For `to_tsquery('simple', …)`; `None` lists what the filters let through, the most
     /// recently changed first.
     pub text_search: Option<&'a str>,
@@ -129,13 +132,13 @@ macro_rules! search_sql {
             r#"WITH RECURSIVE
                mine_shared (id) AS (
                    SELECT s.page_id FROM page_shares s
-                   WHERE s.workspace_id = $1 AND s.user_id = $6
+                   WHERE s.workspace_id = ANY($6) AND s.user_id = $23
                  UNION
                    SELECT c.id FROM mine_shared d JOIN pages c ON c.parent_id = d.id
                ),
                owner_shared (id) AS (
                    SELECT s.page_id FROM page_shares s
-                   WHERE $7 AND s.workspace_id = $1 AND s.user_id = $10
+                   WHERE $7 AND s.workspace_id = ANY($10) AND s.user_id = $24
                  UNION
                    SELECT c.id FROM owner_shared d JOIN pages c ON c.parent_id = d.id
                ),
@@ -146,14 +149,16 @@ macro_rules! search_sql {
                    WHERE p.kind = 'row' AND NOT EXISTS (
                        SELECT 1 FROM pages d
                        WHERE d.id = p.parent_id
-                         AND (d.teamspace_id = ANY($4) OR d.owner_id = $5
+                         AND (d.teamspace_id = ANY($4)
+                              OR (d.owner_id = $23 AND d.workspace_id = ANY($5))
                               OR d.id IN (SELECT id FROM mine_shared))
-                         AND (NOT $7 OR d.teamspace_id = ANY($8) OR d.owner_id = $9
+                         AND (NOT $7 OR d.teamspace_id = ANY($8)
+                              OR (d.owner_id = $24 AND d.workspace_id = ANY($9))
                               OR d.id IN (SELECT id FROM owner_shared)))
                ),
                found (id) AS (
                    SELECT p.id FROM pages p
-                   WHERE p.workspace_id = $1 AND p.teamspace_id = ANY($4)
+                   WHERE p.workspace_id = ANY($1) AND p.teamspace_id = ANY($4)
                      AND p.trashed_at IS NULL
                      AND ($11::uuid IS NULL OR p.teamspace_id = $11)
                      AND ($12::text IS NULL OR p.kind = $12)
@@ -171,11 +176,13 @@ macro_rules! search_sql {
                                            WHERE NOT w.word <% p.title)))
                               AND ($18::text IS NULL
                                    OR p.search_vector @@ to_tsquery('simple', $18))))
-                     AND (NOT $7 OR p.teamspace_id = ANY($8) OR p.owner_id = $9
+                     AND (NOT $7 OR p.teamspace_id = ANY($8)
+                          OR (p.owner_id = $24 AND p.workspace_id = ANY($9))
                           OR p.id IN (SELECT id FROM owner_shared))
                  UNION
                    SELECT p.id FROM pages p
-                   WHERE p.workspace_id = $1 AND p.owner_id = $5
+                   WHERE p.workspace_id = ANY($5) AND p.owner_id = $23
+                     AND p.workspace_id = ANY($1)
                      AND p.trashed_at IS NULL
                      AND ($11::uuid IS NULL OR p.teamspace_id = $11)
                      AND ($12::text IS NULL OR p.kind = $12)
@@ -193,7 +200,8 @@ macro_rules! search_sql {
                                            WHERE NOT w.word <% p.title)))
                               AND ($18::text IS NULL
                                    OR p.search_vector @@ to_tsquery('simple', $18))))
-                     AND (NOT $7 OR p.teamspace_id = ANY($8) OR p.owner_id = $9
+                     AND (NOT $7 OR p.teamspace_id = ANY($8)
+                          OR (p.owner_id = $24 AND p.workspace_id = ANY($9))
                           OR p.id IN (SELECT id FROM owner_shared))
                  UNION
                    SELECT p.id FROM mine_shared m JOIN pages p ON p.id = m.id
@@ -202,7 +210,7 @@ macro_rules! search_sql {
                                    THEN ts_filter(p.search_vector, '{a,c,d}')
                                    ELSE p.search_vector END AS vector
                    ) v
-                   WHERE p.workspace_id = $1 AND p.trashed_at IS NULL
+                   WHERE p.workspace_id = ANY($1) AND p.trashed_at IS NULL
                      AND ($11::uuid IS NULL OR p.teamspace_id = $11)
                      AND ($12::text IS NULL OR p.kind = $12)
                      AND ($13::uuid IS NULL OR p.created_by = $13)
@@ -219,7 +227,8 @@ macro_rules! search_sql {
                                            WHERE NOT w.word <% p.title)))
                               AND ($18::text IS NULL
                                    OR v.vector @@ to_tsquery('simple', $18))))
-                     AND (NOT $7 OR p.teamspace_id = ANY($8) OR p.owner_id = $9
+                     AND (NOT $7 OR p.teamspace_id = ANY($8)
+                          OR (p.owner_id = $24 AND p.workspace_id = ANY($9))
                           OR p.id IN (SELECT id FROM owner_shared))
                ),
                ranked AS (
@@ -326,20 +335,21 @@ pub async fn search(
     search: &Search<'_>,
 ) -> sqlx::Result<Found> {
     let owner = scope.owner.clone().unwrap_or_default();
+    let owner_user = scope.owner.as_ref().map(|owner| owner.user);
     macro_rules! run {
         ($sql:literal) => {
             sqlx::query!(
                 $sql,
-                search.workspace_id,
+                search.workspace_ids,
                 search.text_search,
                 search.fuzzy,
                 &scope.mine.teamspaces,
-                scope.mine.private,
-                scope.mine.shares,
+                &scope.mine.private,
+                &scope.mine.shares,
                 scope.owner.is_some(),
                 &owner.teamspaces,
-                owner.private,
-                owner.shares,
+                &owner.private,
+                &owner.shares,
                 search.teamspace_id,
                 search.kind,
                 search.created_by,
@@ -352,6 +362,8 @@ pub async fn search(
                 SNIPPET_CHARS,
                 SNIPPET_LEAD,
                 FUZZY_THRESHOLD,
+                scope.mine.user,
+                owner_user,
             )
         };
     }
