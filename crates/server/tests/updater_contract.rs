@@ -10,6 +10,7 @@ use neon_app::updates::{Updater as _, UpdaterEndpoint, UpdaterError};
 use neon_domain::settings::Secret;
 use neon_domain::updates::{UpdaterState, UpdaterStatus};
 use neon_server::updates::UpdaterClient;
+use neon_updater::config::ProxyEnv;
 use neon_updater::docker::{BINARY, Docker, ERROR_PREFIX, Job};
 use neon_updater::output::Output;
 use neon_updater::runner::{Program, Runner};
@@ -132,6 +133,7 @@ impl Running {
             image: None,
             binary: BINARY.to_owned(),
             verify: true,
+            proxy: ProxyEnv::default(),
         };
         let updater = Server::new(
             Token::new(TOKEN).expect("a token long enough"),

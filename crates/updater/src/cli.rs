@@ -33,8 +33,10 @@ enum Command {
     /// Reads NEON_UPDATER_TOKEN, the token the server sends, at least 32 characters;
     /// NEON_UPDATER_ADDR, 0.0.0.0:8080 unless set; NEON_UPDATER_SERVICES, the Compose services
     /// to update, server,web unless set; NEON_UPDATER_PROJECT and NEON_UPDATER_IMAGE, the
-    /// stack's Compose project and the image an update runs in, its own unless set; and
-    /// NEON_UPDATER_VERIFY, whether an update checks the images' signatures, true unless set.
+    /// stack's Compose project and the image an update runs in, its own unless set;
+    /// NEON_UPDATER_VERIFY, whether an update checks the images' signatures, true unless set;
+    /// and HTTPS_PROXY, HTTP_PROXY and NO_PROXY, or their lowercase forms, which each update
+    /// that checks signatures gets for cosign.
     Serve,
     /// Update the stack to a release. The updater runs this in a container of its own, which
     /// sees the stack's files at the paths it was started with.
@@ -123,6 +125,7 @@ async fn serve(config: ServeConfig) -> anyhow::Result<()> {
         image: config.image.clone(),
         binary: BINARY.to_owned(),
         verify: config.verify,
+        proxy: config.proxy.clone(),
     };
     let server = Server::new(config.token, Arc::new(docker));
     let listener = TcpListener::bind(config.addr)
@@ -136,6 +139,14 @@ async fn serve(config: ServeConfig) -> anyhow::Result<()> {
         verify = config.verify,
         "listening"
     );
+    if !config.proxy.is_empty() {
+        // Their names alone: a proxy's URL may hold a password.
+        let names: Vec<&str> = config.proxy.names().collect();
+        tracing::info!(
+            variables = %names.join(","),
+            "each update that checks signatures gets the proxy variables, for cosign"
+        );
+    }
     if !config.verify {
         tracing::warn!(
             "NEON_UPDATER_VERIFY is false: updates recreate the services without checking the images' signatures"

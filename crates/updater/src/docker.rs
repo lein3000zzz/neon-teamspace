@@ -2,7 +2,9 @@
 //! container of its own, of the updater's image, as [`crate::apply::Apply`], so it outlives
 //! the updater: the stack is found from the labels Compose gave its containers, and its files
 //! are mounted into the update's container at the paths it was started with, so that what
-//! they name relative to themselves is found as it was.
+//! they name relative to themselves is found as it was. The proxy variables the updater was
+//! given go into the update's container too, when it checks signatures, for cosign. Docker's
+//! daemon pulls the images themselves, through whatever proxy it is set up with.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -12,6 +14,7 @@ use std::pin::Pin;
 use anyhow::{Context as _, anyhow, bail};
 use serde::Deserialize;
 
+use crate::config::ProxyEnv;
 use crate::output::{Output, Tail};
 use crate::runner::{Program, Runner};
 use crate::version::Version;
@@ -71,6 +74,8 @@ pub struct Docker<R> {
     pub binary: String,
     /// Whether the update checks the images' signatures.
     pub verify: bool,
+    /// The proxy variables the update's container gets when it checks signatures.
+    pub proxy: ProxyEnv,
 }
 
 /// What `docker inspect` says of a container.
@@ -116,6 +121,9 @@ pub(crate) struct Plan {
     pub(crate) args: Vec<String>,
     /// The services it updates, the updater's own last when it is one of the stack's.
     pub(crate) services: Vec<String>,
+    /// The environment `docker` runs with, for the variables its arguments name without a
+    /// value: the values stay off its command line.
+    pub(crate) env: Vec<(String, String)>,
 }
 
 impl<R: Runner> Docker<R> {
@@ -145,7 +153,7 @@ impl<R: Runner> Docker<R> {
         let end = Tail::new(ERROR_SEARCH_BYTES);
         let both = Tee(out, &end);
         self.runner
-            .run(Program::Docker, &plan.args, &[], &both)
+            .run(Program::Docker, &plan.args, &plan.env, &both)
             .await
             .map_err(|error| match failure(&end.text()) {
                 Some(said) => anyhow!("{said}"),
@@ -242,8 +250,16 @@ impl<R: Runner> Docker<R> {
         ]
         .map(str::to_owned)
         .to_vec();
-        if !self.verify {
+        // The proxy variables by name alone, which docker copies from its own environment:
+        // their values, a proxy's password among them, stay off its command line.
+        let env = if self.verify {
+            self.proxy.vars().to_vec()
+        } else {
             args.extend(["--network".to_owned(), "none".to_owned()]);
+            Vec::new()
+        };
+        for (name, _) in &env {
+            args.extend(["--env".to_owned(), name.clone()]);
         }
         args.extend([
             "--mount".to_owned(),
@@ -295,7 +311,11 @@ impl<R: Runner> Docker<R> {
         if !self.verify {
             args.push("--no-verify".to_owned());
         }
-        Ok(Plan { args, services })
+        Ok(Plan {
+            args,
+            services,
+            env,
+        })
     }
 }
 
@@ -440,6 +460,7 @@ mod tests {
             image: None,
             binary: BINARY.to_owned(),
             verify: true,
+            proxy: ProxyEnv::default(),
         }
     }
 
@@ -504,6 +525,65 @@ mod tests {
             tail.text(),
             "Updating server, web, updater to 0.2.1\nran updater\n"
         );
+    }
+
+    #[tokio::test]
+    async fn the_update_gets_the_proxy_variables_by_name_for_cosign() {
+        let mut docker = docker(stack());
+        docker.proxy = ProxyEnv::new(vec![
+            (
+                "HTTPS_PROXY".to_owned(),
+                "http://neon:secret@192.168.1.10:3128".to_owned(),
+            ),
+            ("NO_PROXY".to_owned(), "localhost,127.0.0.1".to_owned()),
+        ]);
+
+        docker.update(&version(), &Tail::new(4096)).await.unwrap();
+
+        let ran = docker.runner.ran();
+        let run = ran.last().unwrap();
+        let args = run.args.join(" ");
+        assert!(
+            args.contains(
+                " --sig-proxy=false --env HTTPS_PROXY --env NO_PROXY --mount type=bind,source=/run/docker.sock,"
+            ),
+            "{args}"
+        );
+        assert!(
+            !args.contains("secret"),
+            "no value on the command line: {args}"
+        );
+        assert_eq!(
+            run.env,
+            docker.proxy.vars(),
+            "docker copies them from its environment"
+        );
+        // Only docker run gets them.
+        assert!(
+            ran[..ran.len() - 1]
+                .iter()
+                .all(|other| other.env.is_empty())
+        );
+
+        // Without the signature check, the update has no network, and no proxy.
+        docker.verify = false;
+        let plan = docker.plan(&version()).await.unwrap();
+        assert!(
+            !plan.args.iter().any(|arg| arg == "--env"),
+            "{:?}",
+            plan.args
+        );
+        assert!(plan.env.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_proxy_variables_the_update_gets_none() {
+        let docker = docker(stack());
+
+        let plan = docker.plan(&version()).await.unwrap();
+
+        assert!(!plan.args.iter().any(|arg| arg == "--env"));
+        assert!(plan.env.is_empty());
     }
 
     #[tokio::test]
