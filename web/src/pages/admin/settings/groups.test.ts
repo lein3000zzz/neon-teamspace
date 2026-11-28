@@ -88,4 +88,27 @@ describe("findSettings", () => {
     expect(bestFound(findSettings(groups, "mail.host"))?.setting.key).toBe("mail.host");
     expect(bestFound(findSettings(groups, "nowhere"))).toBeUndefined();
   });
+
+  it("lists the group with the best answer first, which Enter opens", () => {
+    // Workspaces comes before Mail in the menu, but only its description says "port".
+    const withStorage = groupSettings([
+      setting("mail.port", "Port"),
+      setting(
+        "workspaces.limits.storage_bytes",
+        "Storage per workspace (bytes)",
+        "Counts what uploads and imports take.",
+      ),
+    ]);
+
+    expect(
+      findSettings(withStorage, "port").map(({ group, settings }) => [
+        group.title,
+        settings.map(({ setting: entry }) => entry.label),
+      ]),
+    ).toEqual([
+      ["Mail", ["Port"]],
+      ["Workspaces", ["Storage per workspace (bytes)"]],
+    ]);
+    expect(bestFound(findSettings(withStorage, "port"))?.setting.key).toBe("mail.port");
+  });
 });

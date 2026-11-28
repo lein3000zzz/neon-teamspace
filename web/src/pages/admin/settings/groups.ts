@@ -185,7 +185,10 @@ export function relevance(setting: Setting, group: SettingsGroup, query: string)
 /** What a search found: a group, and its settings that answer the query, best first. */
 export type Found = { group: SettingsGroup; settings: { setting: Setting; relevance: number }[] };
 
-/** What a search finds: the groups with settings that answer it, in the menu's order. */
+/**
+ * What a search finds: the groups with settings that answer it, that with the best answer
+ * first, in the menu's order where alike, so the setting listed first answers it best.
+ */
 export function findSettings(groups: readonly SettingsGroup[], query: string): Found[] {
   const found: Found[] = [];
   for (const group of groups) {
@@ -197,21 +200,20 @@ export function findSettings(groups: readonly SettingsGroup[], query: string): F
       found.push({ group, settings });
     }
   }
-  return found;
+  return found.toSorted(
+    (a, b) => (b.settings[0]?.relevance ?? 0) - (a.settings[0]?.relevance ?? 0),
+  );
 }
 
-/** The setting that answers a search best, the first group's where several answer alike. */
+/** The setting that answers a search best: the one it lists first. */
 export function bestFound(
   found: readonly Found[],
 ): { group: SettingsGroup; setting: Setting } | undefined {
-  let best: { group: SettingsGroup; setting: Setting; relevance: number } | undefined;
-  for (const { group, settings } of found) {
-    const first = settings[0];
-    if (first !== undefined && (best === undefined || first.relevance > best.relevance)) {
-      best = { group, ...first };
-    }
-  }
-  return best && { group: best.group, setting: best.setting };
+  const first = found[0];
+  const top = first?.settings[0];
+  return first === undefined || top === undefined
+    ? undefined
+    : { group: first.group, setting: top.setting };
 }
 
 /** The group a setting is in. */

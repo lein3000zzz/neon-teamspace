@@ -17,10 +17,11 @@ describes each setting in full. A saved change applies without a restart.
 ## Search
 
 **Search settings**, at the top of the menu, finds settings in every group by their name, key
-and description, and lists each under its group, those whose name the search matches first.
-**/** reaches it from anywhere on the page but a field. Each match links to the setting on its
-page, and **Enter** opens the best one with its control focused. **Escape** clears the search,
-which brings the menu back.
+and description, and lists each under its group, those whose name the search matches first,
+then those whose key it matches, and the group with the best match before the rest. **/**
+reaches it from anywhere on the page but a field. Each match links to the setting on its page,
+and **Enter** opens the first one listed with its control focused. **Escape** clears the
+search, which brings the menu back.
 
 ## Overview
 
