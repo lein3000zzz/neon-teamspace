@@ -401,14 +401,17 @@ fn through(proxy: &TestProxy, no_proxy: &str) -> Arc<Proxies> {
 #[tokio::test]
 async fn through_a_proxy_a_delivery_goes_to_the_address_checked_named_as_an_address() {
     let receiver = Receiver::start().await;
-    let port = receiver.addr().port();
-    // The proxy sends every tunnel to the receiver, whatever address it is asked for.
-    let proxy = TestProxy::start(receiver.addr()).await;
+    let (front, trusted) = TlsFront::start("hooks.example.com", receiver.addr()).await;
+    let port = 8443;
+    // The proxy sends every tunnel to the receiver's TLS front, whatever address it is asked
+    // for.
+    let proxy = TestProxy::start(front.addr()).await;
     let resolver = ScriptedResolver::new(vec![vec![public(port)]]);
     let dialer = RecordingDialer::refusing();
-    let transport =
-        HttpTransport::new(resolver.clone(), dialer.clone()).through(through(&proxy, ""));
-    let url = format!("http://hooks.example.com:{port}/in?x=1");
+    let transport = HttpTransport::new(resolver.clone(), dialer.clone())
+        .through(through(&proxy, ""))
+        .trusting(trusted);
+    let url = format!("https://hooks.example.com:{port}/in?x=1");
 
     let answer = transport
         .send(request(&url), false)
@@ -438,6 +441,31 @@ async fn through_a_proxy_a_delivery_goes_to_the_address_checked_named_as_an_addr
         Some(format!("hooks.example.com:{port}").as_str())
     );
     assert_eq!(got[0].header("proxy-authorization"), None);
+}
+
+#[tokio::test]
+async fn through_a_proxy_http_webhooks_are_sent_directly() {
+    let receiver = Receiver::start().await;
+    let port = receiver.addr().port();
+    // A proxy for http destinations too, which would carry the delivery to the receiver.
+    let proxy = TestProxy::start(receiver.addr()).await;
+    let resolver = ScriptedResolver::new(vec![vec![public(port)]]);
+    let dialer = RecordingDialer::refusing();
+    let transport =
+        HttpTransport::new(resolver.clone(), dialer.clone()).through(through(&proxy, ""));
+    let url = format!("http://hooks.example.com:{port}/in");
+
+    assert_eq!(
+        transport.send(request(&url), false).await,
+        Err(SendError::Connect)
+    );
+    assert_eq!(
+        dialer.dialed(),
+        [public(port)],
+        "directly, the address checked"
+    );
+    assert!(proxy.asked().is_empty(), "the proxy never heard of it");
+    assert!(receiver.received().is_empty());
 }
 
 #[tokio::test]
@@ -480,7 +508,8 @@ async fn through_a_proxy_tls_checks_the_url_s_host() {
 async fn through_a_proxy_private_targets_are_refused_before_the_proxy_hears_of_them() {
     let receiver = Receiver::start().await;
     let port = receiver.addr().port();
-    let proxy = TestProxy::start(receiver.addr()).await;
+    let (front, trusted) = TlsFront::start("rebind.example.com", receiver.addr()).await;
+    let proxy = TestProxy::start(front.addr()).await;
     let proxies = through(&proxy, "");
 
     let literal = HttpTransport::default().through(Arc::clone(&proxies));
@@ -522,10 +551,11 @@ async fn through_a_proxy_private_targets_are_refused_before_the_proxy_hears_of_t
 
     // A name that answers a public address first and the receiver's after, as DNS
     // rebinding does: the proxy hears of the public one alone.
-    let resolver = ScriptedResolver::new(vec![vec![public(port)], vec![receiver.addr()]]);
-    let rebinding =
-        HttpTransport::new(resolver, RecordingDialer::refusing()).through(Arc::clone(&proxies));
-    let url = format!("http://rebind.example.com:{port}/in");
+    let resolver = ScriptedResolver::new(vec![vec![public(port)], vec![front.addr()]]);
+    let rebinding = HttpTransport::new(resolver, RecordingDialer::refusing())
+        .through(Arc::clone(&proxies))
+        .trusting(trusted);
+    let url = format!("https://rebind.example.com:{port}/in");
     rebinding
         .send(request(&url), false)
         .await

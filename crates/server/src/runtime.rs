@@ -222,7 +222,7 @@ fn report_proxies(proxies: &Proxies) {
         https = %shown(proxies.https()),
         http = %shown(proxies.http()),
         no_proxy = %proxies.bypass(),
-        "the release check, webhooks and the S3 store connect through a proxy; the updater and mail never do"
+        "the release check, the S3 store and https webhooks to public addresses connect through a proxy; the updater and mail never do"
     );
 }
 

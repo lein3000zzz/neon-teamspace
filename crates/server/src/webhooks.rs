@@ -12,13 +12,15 @@
 //! bytes of the answer's body are read.
 //!
 //! Through a proxy, as [`HttpTransport::through`] sets one, the checks are the same and come
-//! first: the transport resolves and checks the addresses itself, then asks the proxy to
-//! `CONNECT` to the first address it checked that it reaches, as an address and a port, so
-//! the proxy never resolves the name and cannot be sent elsewhere by a second answer. The
-//! URL's host stays the name TLS checks the certificate for and the `Host` header. A URL
-//! whose host `NO_PROXY` names connects directly, as without a proxy, and so does one with
-//! an address that only `allow_private` admits: such an address is on the server's own
-//! network, and the proxy's loopback and network are others.
+//! first. Only `https` URLs go through it: the transport resolves and checks the addresses
+//! itself, then asks the proxy to `CONNECT` to the first address it checked that it reaches,
+//! as an address and a port, never the name. The URL's host stays the name TLS checks the
+//! certificate for and the `Host` header, so a proxy that sends the tunnel anywhere else,
+//! as one that reads the name from the handshake and resolves it again may, fails the
+//! handshake before the request is sent. `http` URLs connect directly, as their request
+//! names the host in the clear for a proxy to act on. So do URLs whose host `NO_PROXY`
+//! names, and URLs with an address that only `allow_private` admits: such an address is on
+//! the server's own network, and the proxy's loopback and network are others.
 
 use std::io;
 use std::net::SocketAddr;
@@ -207,14 +209,19 @@ impl HttpTransport {
     }
 
     /// The proxy a delivery to `url`, at the checked `addresses`, goes through; `None` to
-    /// connect directly. An address that only `allow_private` admits is on the server's own
-    /// network, which the proxy's loopback and network are not, so it is never named to the
-    /// proxy.
+    /// connect directly. Only an `https` delivery goes through one: TLS checks the URL's host
+    /// at the end of the tunnel, so a proxy that sends it elsewhere fails the handshake. An
+    /// `http` request carries its host in the clear, which a proxy could read and resolve
+    /// again instead of the address it was given. An address that only `allow_private` admits
+    /// is on the server's own network, which the proxy's loopback and network are not, so it
+    /// is never named to the proxy either.
     fn proxy_for(&self, url: &Url, addresses: &[SocketAddr]) -> Option<&Proxy> {
         let public = addresses
             .iter()
             .all(|address| check_ip(address.ip(), false).is_ok());
-        self.proxies.for_url(url).filter(|_| public)
+        self.proxies
+            .for_url(url)
+            .filter(|_| url.scheme() == "https" && public)
     }
 
     async fn exchange(&self, request: Outgoing, allow_private: bool) -> Result<Answer, SendError> {

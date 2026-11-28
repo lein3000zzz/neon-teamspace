@@ -247,7 +247,7 @@ connection the stack makes, and whether each one follows them.
 | Connection | From | To | Through the proxy |
 |---|---|---|---|
 | [Release checks](/docs/self-hosting/upgrading/#release-checks) | server | `api.github.com:443`, or the host of `updates.github_api_url` | Yes. |
-| [Outgoing webhooks](/docs/guides/webhooks/#where-webhooks-may-go) | server | each webhook's URL | Yes, to the public address the server checked, as [below](#webhooks-through-a-proxy). Private addresses directly. |
+| [Outgoing webhooks](/docs/guides/webhooks/#where-webhooks-may-go) | server | each webhook's URL | `https` ones, to the public address the server checked, as [below](#webhooks-through-a-proxy). `http` ones and private addresses directly. |
 | An [S3-compatible store](/docs/self-hosting/storage/#an-s3-compatible-store) | server | `attachments.s3.endpoint` | Yes, unless `NO_PROXY` names its host. |
 | Traces and pushed profiles | server | `observability.tracing.endpoint`, `observability.profiling.push.server_address` | Yes, through a client of their own, as [below](#traces-and-profiles). |
 | The [updater](/docs/self-hosting/upgrading/#one-click-updates) | server | `updates.updater_url`, `http://updater:8080` | Never: it is inside the stack. |
@@ -359,15 +359,31 @@ keeps reaching the server directly.
 
 ### Webhooks through a proxy
 
-Webhooks keep their address checks through a proxy. The server resolves the URL's host
-itself and checks every address, as [Where webhooks may go](/docs/guides/webhooks/#where-webhooks-may-go)
-describes, then asks the proxy to `CONNECT` to the address it checked, written as an address
-and a port, such as `CONNECT 93.184.215.14:443`. The proxy never resolves the webhook's host,
-so a name that answers another address the second time, as DNS rebinding does, cannot send
-the delivery anywhere the server did not check. TLS inside the tunnel checks the certificate
-against the URL's host, and the request's `Host` is the URL's host, as without a proxy. So the
-server needs DNS of its own for webhooks, even behind a proxy: a host it cannot resolve fails
-as `unresolvable`, whatever the proxy could resolve.
+Webhooks keep their address checks behind a proxy, and only `https` ones go through it. For
+those, the server resolves the URL's host itself and checks every address, as
+[Where webhooks may go](/docs/guides/webhooks/#where-webhooks-may-go) describes. It then asks
+the proxy to `CONNECT` to the address it checked, written as an address and a port, such as
+`CONNECT 93.184.215.14:443`, never to the host's name. TLS inside the tunnel checks the
+certificate against the URL's host, and the request's `Host` is the URL's host, as without a
+proxy. A proxy that takes the tunnel elsewhere, such as to a private address that a second
+answer for the name gives, as DNS rebinding does, reaches a server without that host's
+certificate. The handshake fails, the delivery fails as `tls`, and the request is never sent.
+
+`http` webhooks are always sent directly, with the same checks, and `HTTP_PROXY` does not
+apply to them. Their request names the host in the clear, and a proxy can act on that name
+instead of the address the server asked for, with nothing like TLS to stop it.
+
+Some proxies replace the address a `CONNECT` names with the host name they read from the TLS
+handshake, and resolve that name themselves. Xray and V2Ray do with sniffing on and
+`routeOnly` off, and sing-box and mihomo do when set to override the destination. Through
+one of them, a webhook goes wherever the proxy's DNS sends its host, and TLS still requires
+that host's certificate there. Where the proxy's answer is a server without it, such as a
+private address on the proxy's side, the delivery fails as `tls` before the request is sent.
+Turn the override off for the server's traffic to keep deliveries at the address the server
+checked.
+
+The server needs DNS of its own for webhooks, even behind a proxy: a host it cannot resolve
+fails as `unresolvable`, whatever the proxy could resolve.
 
 A delivery the proxy refuses fails as `connect`. The proxy's own rules apply on top of the
 server's, so one that allows `CONNECT` to port 443 alone refuses webhooks to other ports.
@@ -403,9 +419,10 @@ the update's container has no network and gets none of them.
 
 ### Checking it
 
-- With a proxy, the server logs as it starts that the release check, webhooks and the S3
-  store connect through it, with the proxies by their addresses and `NO_PROXY` as it reads
-  it. Without one, it logs nothing about proxies. To find the line:
+- With a proxy, the server logs as it starts that the release check, the S3 store and
+  `https` webhooks to public addresses connect through it, with the proxies by their
+  addresses and `NO_PROXY` as it reads it. Without one, it logs nothing about proxies. To
+  find the line:
 
   ```sh
   docker compose -f deployments/docker-compose.yml logs server | grep proxy
@@ -413,8 +430,9 @@ the update's container has no network and gets none of them.
 - **Check now** in **Admin > Settings** asks GitHub at once, and the proxy's log shows
   `CONNECT api.github.com:443`. When the proxy refuses, the panel's error names the proxy and
   its answer, such as `the proxy at 192.168.1.10:3128 answered 407`.
-- A webhook's **Send test event** shows in the proxy's log as a `CONNECT` to an address and a
-  port, never to the webhook's host.
+- An `https` webhook's **Send test event** shows in the proxy's log as a `CONNECT` to an
+  address and a port, never to the webhook's host. An `http` webhook, or one to a private
+  address, does not show there at all.
 - With an S3 store, an upload shows in the proxy's log as a `CONNECT` to the store's host, or
   not at all when `NO_PROXY` names it.
 - The updater logs, as it starts, the names of the proxy variables each update gets. During an
