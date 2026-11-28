@@ -5,9 +5,9 @@ images, the Compose file, the desktop and mobile apps and the Claude Code plugin
 version, the cargo workspace's.
 Versions follow [semantic versioning](https://semver.org); until 1.0.0, a minor version may
 change the API or the settings in a way that needs something of you, and says so under
-**Breaking changes**. [Upgrading](docs/src/content/docs/self-hosting/upgrading.md) covers
-moving an instance from one release to the next. The numbers are the pull requests that made
-each change.
+**Breaking changes**. [Upgrading](https://neon.lein3000.dev/docs/self-hosting/upgrading/)
+covers moving an instance from one release to the next. The numbers are the pull requests that
+made each change.
 
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
@@ -39,21 +39,21 @@ behave differently:
 
 0.1.0 has no updater, so this one upgrade is by hand. Take a backup, unpack the 0.2.0 Compose
 archive over the install's directory, then pull and start the images, as
-[From 0.1.0 to 0.2.0](docs/src/content/docs/self-hosting/upgrading.md#from-010-to-020) shows.
-Use the new archive rather than setting `NEON_VERSION` alone, since the 0.1.0 Compose file
-has no updater service. Neither `deployments/.env` nor `deployments/server.env` needs a new
-variable. If `NEON_VERSION` names `0.1.0` or `0.1`, set it to `0.2.0` or `0.2`, or leave it
+[From 0.1.0 to 0.2.0](https://neon.lein3000.dev/docs/self-hosting/upgrading/#from-010-to-020)
+shows. Use the new archive rather than setting `NEON_VERSION` alone, since the 0.1.0 Compose
+file has no updater service. Neither `deployments/.env` nor `deployments/server.env` needs a
+new variable. If `NEON_VERSION` names `0.1.0` or `0.1`, set it to `0.2.0` or `0.2`, or leave it
 blank; `latest` needs no change. Left at `0.1.0` or `0.1`, it keeps the stack on the 0.1.0
 images, and on the crash this release fixes. Then check that `GET /api/v1/meta` says 0.2.0.
 
 To update from **Admin > Settings** after that, turn on the `updater` profile. Put a token of
 32 characters or more, such as the output of `openssl rand -hex 32`, in `deployments/.env` as
 `NEON_UPDATER_TOKEN`, add `COMPOSE_PROFILES=updater`, then pull and run `up -d --wait` again.
-[One-click updates](docs/src/content/docs/self-hosting/upgrading.md#one-click-updates) has the
-steps, and says what the updater can do with the Docker socket it holds. Without the updater,
-the panel shows the commands that update by hand. Once the token is set, going back to 0.1.0
-takes the 0.1.0 Compose archive: the 0.2.0 Compose file passes the token to the server, and a
-0.1.0 server does not start with a setting it does not know.
+[One-click updates](https://neon.lein3000.dev/docs/self-hosting/upgrading/#one-click-updates)
+has the steps, and says what the updater can do with the Docker socket it holds. Without the
+updater, the panel shows the commands that update by hand. Once the token is set, going back to
+0.1.0 takes the 0.1.0 Compose archive: the 0.2.0 Compose file passes the token to the server,
+and a 0.1.0 server does not start with a setting it does not know.
 
 ### Added
 
@@ -65,8 +65,8 @@ takes the 0.1.0 Compose archive: the 0.2.0 Compose file passes the token to the 
   server's origin, and no page of a server can call the picker's commands. The server needs
   no setting for them. The macOS and Windows apps are not signed with a developer
   certificate, so the system warns the first time one opens. The
-  [Apps guide](docs/src/content/docs/guides/apps.md) says how to check a download and open
-  it, and covers installing and connecting. (#63)
+  [Apps guide](https://neon.lein3000.dev/docs/guides/apps/) says how to check a download and
+  open it, and covers installing and connecting. (#63)
 - The desktop and Android apps look for a newer release a few seconds after they start and
   once a day. Installed from the `.dmg`, the Windows setup or the AppImage, a desktop app
   downloads the new release, checks its signature against the key it carries, installs it
@@ -81,7 +81,7 @@ takes the 0.1.0 Compose archive: the 0.2.0 Compose file passes the token to the 
   and deletes blocks, and has comments, undo and redo. The back gesture closes the drawer,
   the comments or a side panel before it leaves the page, and every control is a touch
   target of 44 pixels or more.
-  [On a phone or a tablet](docs/src/content/docs/guides/editing-pages.md#on-a-phone-or-a-tablet)
+  [On a phone or a tablet](https://neon.lein3000.dev/docs/guides/editing-pages/#on-a-phone-or-a-tablet)
   has the rest. (#62)
 - A new panel, **Version and updates**, comes first in **Admin > Settings**. It shows the
   release the server runs, the newest one its last check saw on GitHub with a link to its
@@ -105,10 +105,11 @@ takes the 0.1.0 Compose archive: the 0.2.0 Compose file passes the token to the 
   `updates.updater_url`, `http://updater:8080`; and `updates.updater_token`, a secret, empty.
   The config file's `updates.github_api_url` points the release check at a mirror of
   GitHub's API. In the Compose stack, `updates.updater_token` comes from `NEON_UPDATER_TOKEN`
-  in `deployments/.env`. The [settings reference](docs/src/content/docs/reference/settings.md)
-  describes the four, and
-  [Configuration](docs/src/content/docs/self-hosting/configuration.md#the-config-file) the
-  config key. (#68)
+  in `deployments/.env`. The
+  [settings reference](https://neon.lein3000.dev/docs/reference/settings/) describes the four,
+  and
+  [Configuration](https://neon.lein3000.dev/docs/self-hosting/configuration/#the-config-file)
+  the config key. (#68)
 - `GET /api/v1/meta` also answers `product`, always `neon-teamspace`, which the apps check
   before they open a server. (#63)
 

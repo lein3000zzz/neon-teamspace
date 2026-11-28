@@ -7,7 +7,7 @@
     "name": "lein3000zzz",
     "url": "https://github.com/lein3000zzz"
   },
-  "homepage": "https://github.com/lein3000zzz/neon-teamspace/blob/main/docs/src/content/docs/guides/claude-code-plugin.md",
+  "homepage": "https://neon.lein3000.dev/docs/guides/claude-code-plugin/",
   "repository": "https://github.com/lein3000zzz/neon-teamspace",
   "license": "PolyForm-Noncommercial-1.0.0",
   "keywords": ["neon-teamspace", "tasks", "kanban", "mcp"],

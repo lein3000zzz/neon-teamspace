@@ -16,6 +16,9 @@
 # server reads; server.env.example describes it. `make up` runs the stack built from the
 # checkout in the foreground on http://127.0.0.1:3000.
 #
+# The docs are at https://neon.lein3000.dev/docs/, and at /docs on the instance once it runs.
+# Their Install page covers this file, and the pages named below are there too.
+#
 # Profiles add services:
 #   mail            Mailpit, which catches mail, with its inbox on http://127.0.0.1:8025.
 #   seaweedfs       SeaweedFS, an S3-compatible store for attachments, on seaweedfs:8333 inside

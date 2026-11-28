@@ -1,7 +1,12 @@
 # Neon Teamspace docs
 
-The documentation site, served at `/docs`. It is [Astro](https://astro.build) with
+The documentation site, published at https://neon.lein3000.dev/docs/ and served by every
+instance at `/docs`. It is [Astro](https://astro.build) with
 [Starlight](https://starlight.astro.build), built into static files.
+
+`site` in `astro.config.mjs` is the published address. Each page names its address there as
+its canonical link, on every instance, and the build writes `sitemap-index.xml` listing those
+addresses.
 
 ## Running it
 
@@ -32,7 +37,7 @@ third. `make docs-build` and `make docs-check` run the build and the check below
 | `src/content/docs/` | The pages, in Markdown. A page's path is its URL under `/docs`. |
 | `src/styles/custom.css` | The Nothing palette over Starlight's theme, in light and dark. |
 | `src/assets/` | The logo and the dot-grid background. |
-| `astro.config.mjs` | The site: its sidebar, the diagrams, the API reference, the link check. |
+| `astro.config.mjs` | The site: its published address, its sidebar, the diagrams, the API reference, the link check. |
 | `scripts/csp.ts` | The Content-Security-Policy step after the build. |
 | `scripts/lib/notices.ts` | The third-party notices the build writes; see [Licenses](#licenses). |
 
