@@ -1,11 +1,11 @@
 ---
 title: Upgrading
-description: How releases are numbered and tagged, their notes, moving a Compose install to a new release from its Compose archive, a clone or the admin settings, the move from 0.1.0 to 0.2.0, the server's release checks and what they send GitHub, how the server migrates the database as it starts and what a failed migration leaves, rolling back with a backup, one-click updates with the updater, and checking the images.
+description: How releases are numbered and tagged, their notes, moving a Compose install to a new release from its Compose archive, a clone or the admin settings, the moves from 0.2.0 to 0.2.1 and from 0.1.0 to 0.2.0, the server's release checks and what they send GitHub, how the server migrates the database as it starts and what a failed migration leaves, rolling back with a backup, one-click updates with the updater, and checking the images.
 ---
 
 ## Releases
 
-A release is a Git tag, `v` and a version such as `v0.2.0`, and the images built from it. It
+A release is a Git tag, `v` and a version such as `v0.2.1`, and the images built from it. It
 has one version for the server image, the web image, the updater image, the Compose file and
 the [Claude Code plugin](/docs/guides/claude-code-plugin/). The server says its version in
 `GET /api/v1/meta` and in `neon --version`.
@@ -23,7 +23,7 @@ three tags:
 
 | Tag | Moves |
 |---|---|
-| `0.2.0`, the version | Never: it names one release. |
+| `0.2.1`, the version | Never: it names one release. |
 | `0.2`, the minor version | To each patch release of 0.2 as it is published. |
 | `latest` | To each release as it is published. |
 
@@ -79,13 +79,13 @@ In the directory the [install](/docs/self-hosting/install/#starting-it) unpacked
 in, unpack the new release's over it, then pull and start its images:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.0/neon-teamspace-compose-0.2.0.tar.gz | tar -xz --strip-components=1
+curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.1/neon-teamspace-compose-0.2.1.tar.gz | tar -xz --strip-components=1
 docker compose -f deployments/docker-compose.yml pull
 docker compose -f deployments/docker-compose.yml up -d --wait
 ```
 
-With the GitHub CLI, signed in, `gh release download v0.2.0 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
-fetches the archive instead, for `tar -xzf neon-teamspace-compose-0.2.0.tar.gz --strip-components=1`
+With the GitHub CLI, signed in, `gh release download v0.2.1 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
+fetches the archive instead, for `tar -xzf neon-teamspace-compose-0.2.1.tar.gz --strip-components=1`
 to unpack.
 
 Unpacking replaces the Compose file and the two example files, and keeps `deployments/.env`
@@ -106,27 +106,86 @@ Check out the release's tag, then build and start both images from it:
 
 ```sh
 git fetch --tags
-git checkout v0.2.0
+git checkout v0.2.1
 docker compose -f deployments/docker-compose.yml -f deployments/docker-compose.build.yml up -d --build --wait
 ```
+
+### From 0.2.0 to 0.2.1
+
+0.2.1 is the first release that a 0.2.0 server offers under **Version and updates**, while
+its release check is on, and the first that its updater can install. The Compose file of
+0.2.1 differs from 0.2.0's only in its comments and in the release its images default to, and
+the example files only in their comments. `deployments/server.env.example` now lists the
+proxy variables, commented out. So the Compose file that a one-click update keeps runs 0.2.1 as it
+is, neither `deployments/.env` nor `deployments/server.env` needs a new variable, and 0.2.1
+adds no migration. Take a [backup](/docs/self-hosting/backups/) first, as for any upgrade.
+With the updater, **Update to** 0.2.1 is then all it takes. Without it, the panel's commands
+do the same by hand, as [Updating from the admin settings](#updating-from-the-admin-settings)
+shows. Then check that `GET /api/v1/meta` says 0.2.1.
+
+Either way, `deployments/.env` then names the release, `NEON_VERSION='0.2.1'` as the update
+writes it. Keep that line: while it is blank, the 0.2.0 Compose file runs the 0.2.0 images.
+Unpacking the 0.2.1 [Compose archive](#with-the-compose-archive) brings its comments and its
+own default, and is optional.
+
+One change may need something of you before the upgrade. The server follows `HTTPS_PROXY`,
+`HTTP_PROXY` and `NO_PROXY`, and their lowercase forms, which 0.2.0 ignored. The Compose file
+passes none of them, so only a server that gets them another way behaves differently. They
+come from `proxies` in `~/.docker/config.json` of the user who runs `docker compose`, which
+puts them in every container Compose creates, from `deployments/server.env`, or from a
+Compose file of your own.
+To see whether the running server has any:
+
+```sh
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose -f deployments/docker-compose.yml ps -q server)" | grep -i _proxy
+```
+
+When it prints nothing, nothing changes. Otherwise, before upgrading:
+
+- Make each proxy an `http://` URL. An `https://` or SOCKS proxy keeps 0.2.1 from starting,
+  and Docker's documentation shows `httpsProxy` as an `https://` URL.
+- List in `NO_PROXY`, or in `noProxy` in that file, the stack's services that the server
+  reaches over HTTP, such as `seaweedfs`. 0.2.1 sends an S3 store's traffic, and `https`
+  webhooks to public addresses, through the proxy unless `NO_PROXY` names their host.
+
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies)
+covers each connection. A one-click update recreates the server without the values from
+`~/.docker/config.json`, but they come back whenever `docker compose`, run by that user,
+recreates it, so fix them there either way.
+
+Where only an HTTP proxy reaches GitHub, 0.2.0 cannot find 0.2.1, as its release check
+ignores the proxy, and its updater cannot check the images' signatures, as it gives cosign no
+proxy. Upgrade such an instance by hand, as [above](#upgrading-a-compose-install), then give
+the server and the updater the proxy, as
+[In the Compose stack](/docs/self-hosting/configuration/#in-the-compose-stack) shows.
+
+0.2.1 also greets the mail server with its own address on the connection, as
+`EHLO [172.18.0.3]`, where 0.2.0 sent the public URL's host. A relay whose rules refuse
+address literals then refuses the greeting. After the upgrade, send a test mail from
+**Admin > Settings > Mail**: when `last_failure` starts with `the mail server refused the
+greeting`, or holds `Helo command rejected`,
+[Troubleshooting](/docs/self-hosting/troubleshooting/#mail-is-not-sent) gives the fix.
 
 ### From 0.1.0 to 0.2.0
 
 0.1.0 has neither the release check nor the updater, so the move to 0.2.0 is by hand, once,
-from the 0.2.0 [Compose archive](#with-the-compose-archive). Setting `NEON_VERSION` alone
-would run the 0.2.0 images with the 0.1.0 Compose file, which lacks what 0.2.0 adds to it:
+from a [Compose archive](#with-the-compose-archive). The commands below take the newest one,
+0.2.1's, which makes the same move and goes on to 0.2.1 at once. Setting `NEON_VERSION` alone
+would run the newer images with the 0.1.0 Compose file, which lacks what 0.2.0 adds to it:
 the `updater` service and its profile, and a network of their own that the server joins.
-0.2.0 has no breaking changes, so nothing else needs doing.
+0.2.0 has no breaking changes, and 0.2.1's one concerns only a server that proxy variables
+reach, as [From 0.2.0 to 0.2.1](#from-020-to-021) describes.
 
-0.2.0 asks GitHub for new releases as soon as it starts, as [Release checks](#release-checks)
-describes. To keep the server from ever asking, put `NEON_SETTINGS__UPDATES__CHECK=false` in
-`deployments/server.env` before starting 0.2.0.
+From 0.2.0 on, the server asks GitHub for new releases as soon as it starts, as
+[Release checks](#release-checks) describes. To keep the server from ever asking, put
+`NEON_SETTINGS__UPDATES__CHECK=false` in `deployments/server.env` before starting the new
+release.
 
 Take a [backup](/docs/self-hosting/backups/) first, then, in the directory the install
 unpacked the 0.1.0 archive in, unpack the new one and compare the examples:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.0/neon-teamspace-compose-0.2.0.tar.gz | tar -xz --strip-components=1
+curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.1/neon-teamspace-compose-0.2.1.tar.gz | tar -xz --strip-components=1
 diff deployments/.env.example deployments/.env
 ```
 
@@ -134,11 +193,11 @@ The new `deployments/.env.example` has three variables more, `COMPOSE_PROFILES`,
 `NEON_UPDATER_TOKEN` and `NEON_UPDATER_VERIFY`. Missing or blank, they leave the updater off,
 so `deployments/.env` needs none of them for the upgrade. `deployments/server.env.example`
 changes only in its comments. If `NEON_VERSION` in `deployments/.env` names `0.1.0` or `0.1`,
-set it to `0.2.0` or `0.2`, or leave it blank to run the archive's own release; `latest`
+set it to `0.2.1` or `0.2`, or leave it blank to run the archive's own release; `latest`
 needs no change. Left at `0.1.0` or `0.1`, it keeps the stack on the 0.1.0 images, and on the
 crash 0.2.0 fixes.
 
-Then pull and start the images, and check that the server says 0.2.0, as
+Then pull and start the images, and check that the server says 0.2.1, as
 [What happens](#what-happens) shows:
 
 ```sh
@@ -147,18 +206,18 @@ docker compose -f deployments/docker-compose.yml up -d --wait
 curl -s http://127.0.0.1:3000/api/v1/meta
 ```
 
-Once 0.2.0 runs, **Admin > Settings** shows the newer releases its checks find under
+Once the new release runs, **Admin > Settings** shows the newer releases its checks find under
 **Version and updates**, with the commands that update by hand. To update from there in one
 click instead, turn the `updater` profile on, as [Turning it on](#turning-it-on) shows: a
 token in `deployments/.env`, `COMPOSE_PROFILES=updater`, then `pull` and `up -d --wait`
 again. The updater holds the Docker socket, so read [What it may do](#what-it-may-do) first.
 
 Going back to 0.1.0 takes the 0.1.0 Compose archive, as [Rolling back](#rolling-back)
-describes. Setting `NEON_VERSION` alone fails once `NEON_UPDATER_TOKEN` is set: the 0.2.0
-Compose file passes the token to the server, and a 0.1.0 server, which has no such setting,
-does not start. The 0.1.0 Compose file has no updater service either, so it would leave a
-running updater in place. Before unpacking the 0.1.0 archive, remove the updater, and take
-`updater` out of `COMPOSE_PROFILES`:
+describes. Setting `NEON_VERSION` alone fails once `NEON_UPDATER_TOKEN` is set: the Compose
+file of 0.2.0 and later passes the token to the server, and a 0.1.0 server, which has no such
+setting, does not start. The 0.1.0 Compose file has no updater service either, so it would
+leave a running updater in place. Before unpacking the 0.1.0 archive, remove the updater, and
+take `updater` out of `COMPOSE_PROFILES`:
 
 ```sh
 docker compose -f deployments/docker-compose.yml rm -sf updater
@@ -233,7 +292,7 @@ pre-release only while `updates.prereleases` is on.
 A check is one request, without credentials, to GitHub's API:
 `GET https://api.github.com/repos/lein3000zzz/neon-teamspace/releases?per_page=30`, the 30
 latest releases, with the `User-Agent` `NeonTeamspace/` and the server's version, such as
-`NeonTeamspace/0.2.0`, and the `Accept` and `X-GitHub-Api-Version` headers GitHub asks for.
+`NeonTeamspace/0.2.1`, and the `Accept` and `X-GitHub-Api-Version` headers GitHub asks for.
 It sends nothing else: no account, no instance name, no address of the instance, no token.
 GitHub sees the request come from the server's address, with that version. The server reads
 at most 4 MiB of the answer, and gives up after 20 seconds. GitHub allows an address 60 such
@@ -271,7 +330,7 @@ curl -s http://127.0.0.1:3000/api/v1/meta
 ```
 
 ```json
-{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.0"}
+{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.1"}
 ```
 
 The foot of the app's sidebar shows the same version.
@@ -369,7 +428,8 @@ checking out the new tag, as in [Built from a clone](#built-from-a-clone).
 
 0.1.0 has no updater. The update to 0.2.0, the first release with one, is by hand, as
 [From 0.1.0 to 0.2.0](#from-010-to-020) describes, and the profile can be turned on from
-there.
+there. 0.2.1 is the first release that a 0.2.0 updater installs, as
+[From 0.2.0 to 0.2.1](#from-020-to-021) describes.
 
 ### Turning it on
 
@@ -543,8 +603,8 @@ the `neon` binary links among them in the server image, and the provenance of it
 which records the commit and the workflow that built it:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 --format '{{ json .Provenance }}'
 ```
 
 Each release's images are signed with [cosign](https://docs.sigstore.dev/cosign/)'s keyless
@@ -553,7 +613,7 @@ own GitHub identity, which the signature's certificate and Sigstore's public tra
 record with the repository and the commit. To check one:
 
 ```sh
-cosign verify ghcr.io/lein3000zzz/neon-teamspace-server:0.2.0 \
+cosign verify ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/lein3000zzz/neon-teamspace/\.github/workflows/release\.yml@refs/tags/v'
 ```

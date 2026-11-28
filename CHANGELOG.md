@@ -12,6 +12,150 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.1 - 2026-11-28
+
+A reworked **Admin > Settings**, test mail to any address, outgoing HTTP through a proxy, and
+mail that says why it failed. A mail server that stalls no longer hides the failure, and the
+server greets mail servers by its own address, which relays that check the name accept. This
+is the first release that 0.2.0's one-click update can install, and for most instances that
+is all the upgrade takes.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning, and there is no
+new migration. Two things behave differently. The first needs a look before upgrading, on a
+server that proxy variables reach:
+
+- The server follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, and their lowercase forms,
+  which 0.2.0 ignored. The Compose file passes none of them, so nothing changes unless they
+  reach the server another way: from `proxies` in `~/.docker/config.json` of the user who runs
+  `docker compose`, which puts them in every container Compose creates, from
+  `deployments/server.env`, or from a Compose file of your own. There, an `https://` or SOCKS
+  proxy keeps the server from starting, with an error that names the variable, and Docker's
+  documentation shows `httpsProxy` as an `https://` URL. An S3 store, the stack's `seaweedfs`
+  included, and `https` webhooks to public addresses go through the proxy unless `NO_PROXY`
+  names their host.
+  [From 0.2.0 to 0.2.1](https://neon.lein3000.dev/docs/self-hosting/upgrading/#from-020-to-021)
+  shows how to check and what to change. (#82)
+- The server greets the mail server with its own address on the connection, such as
+  `EHLO [172.18.0.3]`, instead of the public URL's host. Relays that refused the old name take
+  this one, as listed under **Fixed**, but a relay whose own rules refuse address literals now
+  refuses the greeting. `last_failure` then starts with `the mail server refused the greeting`
+  or holds `Helo command rejected`, and
+  [Troubleshooting](https://neon.lein3000.dev/docs/self-hosting/troubleshooting/#mail-is-not-sent)
+  gives the fix. (#80)
+
+### Upgrading from 0.2.0
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.1 in
+**Admin > Settings**; nothing else is needed. 0.2.0's release check, while on, finds 0.2.1,
+and this is the first release its updater can install. The updater keeps the stack's
+Compose file, and 0.2.1's differs from 0.2.0's only in its comments and in the release its
+images default to. The example files changed only in their comments, with the proxy
+variables commented out in `deployments/server.env.example`, so neither `deployments/.env`
+nor `deployments/server.env` needs a new variable. Without the updater, the panel's commands
+do the same by hand: set `NEON_VERSION` to `0.2.1` in `deployments/.env`, then pull and run
+`up -d --wait`. Either way, keep `NEON_VERSION` set afterwards, as the 0.2.0 Compose file
+runs the 0.2.0 images while it is blank. Unpacking the 0.2.1 Compose archive, which gives the
+file 0.2.1's default, is optional. Then check that `GET /api/v1/meta` says 0.2.1.
+
+Where only a proxy reaches GitHub, 0.2.0 finds no release, as its check ignores the proxy
+variables, and its updater cannot check the images' signatures. Upgrade such an instance by
+hand, as
+[Upgrading a Compose install](https://neon.lein3000.dev/docs/self-hosting/upgrading/#upgrading-a-compose-install)
+shows, then give the server and the updater the proxy.
+
+### Added
+
+- **Admin > Settings** is rebuilt. A menu lists an overview, a page for each of the 11 groups
+  of settings, such as **Mail** and **Updates**, and a history, each at an address of its own,
+  such as `/admin/settings/mail`, which a link opens and a reload keeps; on a phone, the menu
+  is a list to pick from. **Search settings** finds settings by name, key and description,
+  **/** reaches it, and **Enter** opens the first match. Each setting reads by a plain name,
+  such as **Mail server**, with its key beside it, a line on what it does, its default, and
+  where its value comes from: **Saved**, **Default**, **Not set**, **Set in the environment**
+  or **Set in the config file**, naming the variable that pins it. One saved here has
+  **Reset to default**. Changes on several pages still save together, and leaving with
+  unsaved changes asks first. The overview holds **Version and updates** and an
+  **At a glance** list: whether mail can go, whether a secret key is set, who may sign up,
+  where files are kept, and how many settings are saved or pinned.
+  [Settings](https://neon.lein3000.dev/docs/admin/settings/) has the rest. (#79)
+- **History**, in the same menu, lists each change saved to the settings, newest first: the
+  setting, when, its value before and after, and who saved it. A secret's change says only
+  that it changed. The changes come from the audit every release has kept, so those made
+  before the upgrade are there too. Instance admins have the same in
+  `GET /api/v1/admin/settings/history`, 50 changes a page unless `limit` asks for 1 to 200,
+  with `next` to pass as `after`. (#79)
+- `GET /api/v1/admin/settings` answers three more fields: each setting's `label` and
+  `summary`, which the page shows, and `secret_key_configured`, whether `secrets.keys` holds a
+  key. The other fields keep their meaning. The
+  [settings reference](https://neon.lein3000.dev/docs/reference/settings/) gains a column with
+  each setting's name. (#79)
+- The test mail goes to any address. **Send a test mail to**, under **Mail**, starts as your
+  own address and takes another, such as a mailbox at a large provider, to check delivery
+  there. `POST /api/v1/admin/mail/test` takes it as `{"to": "someone@example.com"}`; without a
+  body, or with an empty one or `null`, the mail goes to the admin who calls, as before, and
+  the answer's `to` says where it went. Anything but a bare address gets `400 invalid_email`.
+  Another address than the admin's own takes a browser session: an API token with the admin
+  scope gets `403` for one, and still sends to its admin. Each admin sends 3 test mails at
+  once, then one every 20 seconds, and gets `429 rate_limited` with `Retry-After` past that.
+  The mail names the instance, its public URL and the admin who sent it, and the log line
+  names the admin, never the address. (#81)
+- Outgoing HTTP can go through a proxy. The server reads `HTTPS_PROXY`, `HTTP_PROXY` and
+  `NO_PROXY`, and their lowercase forms, as it starts: the name in capitals wins, and a blank
+  value counts as unset. A proxy is an `http://` URL, whose `user:password@` goes as
+  `Proxy-Authorization: Basic` and is never logged. Every connection through it is a
+  `CONNECT` tunnel, so TLS still ends at the destination. The release check, an S3 store and
+  `https` webhooks to public addresses go through it, unless `NO_PROXY` names their host. A
+  webhook's tunnel goes to the address the server checked, never to its name, so the checks
+  on where webhooks may go hold behind a proxy. `http` webhooks, addresses that
+  `webhooks.allow_private` admits, mail, the database and the updater are always reached
+  directly. The server logs the proxies it uses as it starts. The updater gives the
+  variables, by name, to each update that checks signatures, so cosign reaches the registry
+  and Sigstore through the proxy; Docker's daemon still pulls the images through its own
+  settings. [Outgoing traffic and proxies](https://neon.lein3000.dev/docs/self-hosting/configuration/#outgoing-traffic-and-proxies)
+  covers each connection, `NO_PROXY`'s rules, and a Compose file that sets the variables.
+  (#82)
+
+### Changed
+
+- Mail goes out step by step, each step with a time limit. Looking the mail server up,
+  connecting to each of its addresses, the TLS handshake, the greeting, STARTTLS and signing
+  in have 30 seconds each, handing the mail over 5 minutes, and a whole send 9 minutes, less
+  than the job worker gives a run. A failure, in `last_failure` and the log, says which step
+  failed and why, in plain words: each address tried, what was wrong with the certificate,
+  the greeting the mail server refused, or the mechanisms it offers when it has neither PLAIN
+  nor LOGIN, the two the server signs in by. A `55x` answer to the greeting or the sign-in is
+  now tried again, as fixing the settings or the relay lets the mail go; only one while the
+  mail is handed over ends its job.
+  [Troubleshooting](https://neon.lein3000.dev/docs/self-hosting/troubleshooting/#mail-is-not-sent)
+  lists each failure with its fix. (#80)
+- The docs are published at https://neon.lein3000.dev/docs/, and what sends a reader to them
+  from outside an instance links there: the README, the security policy, the release notes,
+  the comments in the Compose file and the example files, the apps' and the Claude Code
+  plugin's homepage, and the images' `org.opencontainers.image.documentation` label. Every
+  docs page, those an instance serves at `/docs` included, names its address there as its
+  canonical link; links between pages and the web app's links stay on the instance's own
+  `/docs`. The Apps guide now shows how to check an app's build provenance without a GitHub
+  account, with cosign, and the install page how to copy the server's license notices out of
+  its image, which has no shell. (#77, #78)
+- Dependency updates: cosign's installer in the release workflow, the Android app's Kotlin,
+  AndroidX and Material libraries and its Gradle, and packages of the web app, the apps'
+  server picker and the end-to-end tests. (#71, #73, #76)
+
+### Fixed
+
+- A mail server that stalled once it took the connection, in the TLS handshake, before its
+  greeting or after it, held the mail's job until the job worker's 10-minute limit, which
+  ended the send before its failure was recorded, so the mail status showed none. Each step
+  now gives up in time, and the failure is recorded with the step it stopped at. (#80)
+- The server greeted the mail server with the public URL's host, which names the web front
+  rather than the server and may be a private name, a tailnet's, or one in the relay's own
+  domain. Relays that check the greeting, such as Postfix with
+  `reject_unknown_helo_hostname`, refused it, and no mail went. The server now greets with
+  its own address, as RFC 5321 asks of a client without a name of its own; **Breaking
+  changes** covers the relays that refuse that. (#80)
+
 ## 0.2.0 - 2026-11-28
 
 Desktop and Android apps that open your own server, editing on phones and tablets, and

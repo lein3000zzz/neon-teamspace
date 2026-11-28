@@ -7,7 +7,7 @@
       "name": "PolyForm-Noncommercial-1.0.0",
       "identifier": "PolyForm-Noncommercial-1.0.0"
     },
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   "paths": {
     "/api/v1/account/connected-apps": {
@@ -21225,7 +21225,7 @@
           "version": {
             "type": "string",
             "description": "The server's version.",
-            "example": "0.2.0"
+            "example": "0.2.1"
           }
         }
       },
@@ -24522,7 +24522,7 @@
           "updater_version": {
             "type": "string",
             "description": "The updater's own version.",
-            "example": "0.2.0"
+            "example": "0.2.1"
           },
           "version": {
             "type": [
@@ -24561,7 +24561,7 @@
           "current": {
             "type": "string",
             "description": "The server's version, as `GET /meta` says it.",
-            "example": "0.2.0"
+            "example": "0.2.1"
           },
           "development": {
             "type": "boolean",
