@@ -54,7 +54,12 @@ export function InvitesPage() {
             {config.data && (
               <>
                 {copy.modes[config.data.registration]}{" "}
-                <Link to="/admin/settings" className="text-foreground underline underline-offset-4">
+                <Link
+                  to="/admin/settings/$group"
+                  params={{ group: "accounts" }}
+                  hash="auth.registration"
+                  className="text-foreground underline underline-offset-4"
+                >
                   {copy.changeMode}
                 </Link>
                 .

@@ -2,6 +2,7 @@
 
 use serde_json::Value as Json;
 use sqlx::PgExecutor;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// A saved setting value, as JSON.
@@ -78,4 +79,41 @@ pub async fn record_change(
     .execute(executor)
     .await?;
     Ok(id)
+}
+
+/// A recorded change, with the account that made it as it is now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRecord {
+    pub id: Uuid,
+    pub key: String,
+    pub old_value: Json,
+    pub new_value: Json,
+    pub changed_at: OffsetDateTime,
+    /// Null for a change the server made itself.
+    pub changed_by: Option<Uuid>,
+    /// The account's address and name; null once it is deleted, or with no account.
+    pub changed_by_email: Option<String>,
+    pub changed_by_name: Option<String>,
+}
+
+/// Recorded changes, newest first, starting before `before`.
+pub async fn changes(
+    executor: impl PgExecutor<'_>,
+    before: Option<Uuid>,
+    limit: i64,
+) -> sqlx::Result<Vec<AuditRecord>> {
+    sqlx::query_as!(
+        AuditRecord,
+        r#"SELECT a.id, a.key, a.old_value, a.new_value, a.changed_at, a.changed_by,
+                  u.email AS "changed_by_email?", u.display_name AS "changed_by_name?"
+           FROM settings_audit a
+           LEFT JOIN users u ON u.id = a.changed_by
+           WHERE ($1::uuid IS NULL OR a.id < $1)
+           ORDER BY a.id DESC
+           LIMIT $2"#,
+        before,
+        limit,
+    )
+    .fetch_all(executor)
+    .await
 }

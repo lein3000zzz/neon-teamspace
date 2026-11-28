@@ -28,6 +28,8 @@ export const keys = {
   inviteCheck: (code: string) => ["admin", "invites", "check", code],
   joinRequests: ["admin", "join-requests"],
   settings: ["admin", "settings"],
+  /** The changes saved to the settings, newest first. */
+  settingsHistory: ["admin", "settings-history"],
   adminWorkspaces: ["admin", "workspaces"],
   /** The server's version, the newest release and the updater. */
   updates: ["admin", "updates"],

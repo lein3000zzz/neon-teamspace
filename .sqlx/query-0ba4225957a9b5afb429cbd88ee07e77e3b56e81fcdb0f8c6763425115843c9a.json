@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.key, a.old_value, a.new_value, a.changed_at, a.changed_by,\n                  u.email AS \"changed_by_email?\", u.display_name AS \"changed_by_name?\"\n           FROM settings_audit a\n           LEFT JOIN users u ON u.id = a.changed_by\n           WHERE ($1::uuid IS NULL OR a.id < $1)\n           ORDER BY a.id DESC\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "old_value",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "old_value"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "new_value",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "new_value"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "changed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "changed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "changed_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "changed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "changed_by_email?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "changed_by_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "0ba4225957a9b5afb429cbd88ee07e77e3b56e81fcdb0f8c6763425115843c9a"
+}

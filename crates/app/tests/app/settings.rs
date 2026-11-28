@@ -21,16 +21,19 @@ const IDLE: Key<Duration> = Key::new("auth.session_idle");
 /// Settings shaped like the server's, with a rule across two of them.
 fn registry() -> Registry {
     Registry::builder()
-        .define(Definition::string(NAME, "Neon Teamspace", "The name.").check(checks::non_blank))
-        .define(Definition::bool(VERIFY, false, "Verify sign-ups by mail."))
-        .define(Definition::string(HOST, "", "The mail server."))
-        .define(Definition::secret(PASSWORD, "The mail server's password."))
-        .define(Definition::integer(LIMIT, 10, "Workspaces per user."))
-        .define(Definition::duration(
-            IDLE,
-            Duration::from_secs(3600),
-            "Idle sign-out.",
-        ))
+        .define(
+            Definition::string(NAME, "Neon Teamspace", "The name.")
+                .with_label("Instance name")
+                .check(checks::non_blank),
+        )
+        .define(Definition::bool(VERIFY, false, "Verify sign-ups by mail.").with_label("Verify"))
+        .define(Definition::string(HOST, "", "The mail server.").with_label("Mail server"))
+        .define(Definition::secret(PASSWORD, "The mail server's password.").with_label("Password"))
+        .define(Definition::integer(LIMIT, 10, "Workspaces per user.").with_label("Limit"))
+        .define(
+            Definition::duration(IDLE, Duration::from_secs(3600), "Idle sign-out.")
+                .with_label("Idle sign-out"),
+        )
         .rule(VERIFY.name(), |s| {
             if *s.get(VERIFY) && s.get(HOST).is_empty() {
                 Err("needs a mail server: set mail.host first".to_owned())
@@ -467,4 +470,96 @@ async fn secrets_that_do_not_open_are_warnings(pool: PgPool) {
     for warning in &warnings {
         assert!(!warning.message.contains("hunter2"));
     }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_history_lists_changes_newest_first_with_secrets_redacted(pool: PgPool) {
+    let service = service(&pool, Pinned::default()).await;
+    let admin = Uuid::now_v7();
+    service
+        .update([set("instance.name", json!("Acme"))], Some(admin))
+        .await
+        .unwrap();
+    service
+        .update([set("mail.password", json!("hunter2"))], Some(admin))
+        .await
+        .unwrap();
+    neon_store::settings::record_change(
+        &pool,
+        neon_store::settings::AuditEntry {
+            key: "removed.setting",
+            old_value: &json!(1),
+            new_value: &json!(2),
+            changed_by: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let first = service.history(None, 2).await.unwrap();
+    let removed = &first.changes[0];
+    assert_eq!(
+        (
+            removed.label.as_str(),
+            removed.secret,
+            removed.changed_by.is_none()
+        ),
+        ("removed.setting", false, true),
+        "a setting the server no longer has is named by its key"
+    );
+    let password = &first.changes[1];
+    assert_eq!(
+        (
+            password.key.as_str(),
+            password.label.as_str(),
+            password.secret
+        ),
+        ("mail.password", "Password", true)
+    );
+    assert_eq!(
+        (&password.old_value, &password.new_value),
+        (&json!(""), &json!(REDACTED))
+    );
+    let by = password.changed_by.as_ref().expect("an admin saved it");
+    assert_eq!(
+        (by.id, &by.email, &by.display_name),
+        (admin, &None, &None),
+        "no account has that id"
+    );
+    assert_eq!(first.next, Some(password.id));
+
+    let rest = service.history(first.next, 2).await.unwrap();
+    assert_eq!(rest.next, None);
+    let name = &rest.changes[..];
+    assert_eq!(name.len(), 1);
+    assert_eq!(
+        (
+            name[0].label.as_str(),
+            &name[0].old_value,
+            &name[0].new_value
+        ),
+        ("Instance name", &json!("Neon Teamspace"), &json!("Acme"))
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn entries_carry_the_label_and_the_page_s_summary(pool: PgPool) {
+    let service = service(&pool, Pinned::default()).await;
+
+    let host = service
+        .entries()
+        .into_iter()
+        .find(|entry| entry.key == "mail.host")
+        .unwrap();
+
+    assert_eq!(
+        (host.label, host.summary),
+        ("Mail server", "The mail server.")
+    );
+    assert!(service.has_secret_key());
+    assert!(
+        !service_with(&pool, Pinned::default(), Envelope::default())
+            .await
+            .has_secret_key()
+    );
 }

@@ -32,6 +32,8 @@ pub enum RegistryError {
     InvalidKey(&'static str),
     #[error("setting {0:?} is defined twice")]
     Duplicate(&'static str),
+    #[error("setting {0:?} has no label: name it with Definition::with_label")]
+    NoLabel(&'static str),
     #[error("settings {0:?} and {1:?} overlap: a setting cannot sit inside another")]
     Overlap(&'static str, &'static str),
     #[error("the default of setting {key:?} is invalid: {message}")]
@@ -75,6 +77,9 @@ impl RegistryBuilder {
             let key = definition.key();
             if !is_valid_key(key) {
                 return Err(RegistryError::InvalidKey(key));
+            }
+            if definition.label().trim().is_empty() {
+                return Err(RegistryError::NoLabel(key));
             }
             definition
                 .parse_json(&definition.default_value().to_stored_json())
@@ -315,15 +320,18 @@ mod tests {
 
     fn registry() -> Registry {
         Registry::builder()
-            .define(Definition::string(NAME, "Neon", "The name.").check(checks::non_blank))
-            .define(Definition::bool(VERIFY, false, "Verify sign-ups."))
-            .define(Definition::string(HOST, "", "The mail server."))
-            .define(Definition::secret(PASSWORD, "The mail password."))
-            .define(Definition::duration(
-                IDLE,
-                Duration::from_secs(3600),
-                "Idle sign-out.",
-            ))
+            .define(
+                Definition::string(NAME, "Neon", "The name.")
+                    .with_label("Instance name")
+                    .check(checks::non_blank),
+            )
+            .define(Definition::bool(VERIFY, false, "Verify sign-ups.").with_label("Verify"))
+            .define(Definition::string(HOST, "", "The mail server.").with_label("Mail server"))
+            .define(Definition::secret(PASSWORD, "The mail password.").with_label("Password"))
+            .define(
+                Definition::duration(IDLE, Duration::from_secs(3600), "Idle sign-out.")
+                    .with_label("Idle sign-out"),
+            )
             .rule(VERIFY.name(), |s| {
                 if *s.get(VERIFY) && s.get(HOST).is_empty() {
                     Err("needs mail.host set first".to_owned())
@@ -490,7 +498,9 @@ mod tests {
                 .build()
                 .map(|_| ())
         };
-        let name = |key: &'static str| Definition::string(Key::new(key), "x", "A name.");
+        let name = |key: &'static str| {
+            Definition::string(Key::new(key), "x", "A name.").with_label("Name")
+        };
 
         assert_eq!(
             build(vec![name("Instance.Name")]),
@@ -510,8 +520,14 @@ mod tests {
         );
         assert_eq!(build(vec![name("a.b"), name("a.bc")]), Ok(()));
         assert_eq!(
+            build(vec![Definition::string(Key::new("a.b"), "x", "Unnamed.")]),
+            Err(RegistryError::NoLabel("a.b"))
+        );
+        assert_eq!(
             build(vec![
-                Definition::string(Key::new("a.b"), "", "Empty.").check(checks::non_blank)
+                Definition::string(Key::new("a.b"), "", "Empty.")
+                    .with_label("Empty")
+                    .check(checks::non_blank)
             ]),
             Err(RegistryError::InvalidDefault {
                 key: "a.b",
@@ -519,12 +535,10 @@ mod tests {
             })
         );
         assert_eq!(
-            build(vec![Definition::enumeration(
-                Key::new("a.mode"),
-                &["on", "off"],
-                "auto",
-                "A mode."
-            )]),
+            build(vec![
+                Definition::enumeration(Key::new("a.mode"), &["on", "off"], "auto", "A mode.")
+                    .with_label("Mode")
+            ]),
             Err(RegistryError::InvalidDefault {
                 key: "a.mode",
                 message: "want one of on, off".into()
@@ -535,7 +549,7 @@ mod tests {
     #[test]
     fn rules_must_name_a_defined_setting() {
         let result = Registry::builder()
-            .define(Definition::string(NAME, "Neon", "The name."))
+            .define(Definition::string(NAME, "Neon", "The name.").with_label("Instance name"))
             .rule("mail.host", |_| Ok(()))
             .build();
 
