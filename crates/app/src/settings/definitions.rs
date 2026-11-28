@@ -111,6 +111,9 @@ pub mod oauth {
 
     /// Clients may register themselves (RFC 7591).
     pub const REGISTRATION: Key<bool> = Key::new("oauth.registration");
+    /// People may give a client acting as them full access: their account and every
+    /// workspace of theirs, but for what only a browser session does.
+    pub const FULL_ACCESS: Key<bool> = Key::new("oauth.full_access");
     /// How long an access token works.
     pub const ACCESS_TOKEN_TTL: Key<Duration> = Key::new("oauth.access_token_ttl");
     /// How long a refresh token works, if not exchanged first.
@@ -625,6 +628,25 @@ pub fn registry() -> Registry {
                 "MCP clients and other programs may register themselves with the OAuth \
                  server before they first connect. Off, those registered keep working.",
             ),
+        )
+        .define(
+            Definition::bool(
+                oauth::FULL_ACCESS,
+                true,
+                "People may give a client acting as them full access on the consent page: \
+                 it acts as them anywhere on this server, in every workspace of theirs now \
+                 and later, making workspaces and reading their inbox, invitations and \
+                 preferences, but never changes their password, email, sessions, API tokens \
+                 or connected apps. Off, the consent page offers workspace access alone, and \
+                 the connections given full access stop until it is back on.",
+            )
+            .with_label("Full access")
+            .with_summary(
+                "People may give a client full access, acting as them anywhere on this \
+                 server but for what only a browser does. Off, the connections given it \
+                 stop until it is back on.",
+            )
+            .browser_only(),
         )
         .define(
             Definition::duration(
@@ -1273,6 +1295,7 @@ mod tests {
             Duration::from_secs(2)
         );
         assert!(*snapshot.get(oauth::REGISTRATION));
+        assert!(*snapshot.get(oauth::FULL_ACCESS));
         assert_eq!(
             *snapshot.get(oauth::ACCESS_TOKEN_TTL),
             Duration::from_secs(3600)
@@ -1341,6 +1364,7 @@ mod tests {
         let registry = registry();
         for (key, warning) in [
             ("mcp.identities", "refuses every token and connection"),
+            ("oauth.full_access", "the connections given it stop"),
             ("pages.trash_retention", "applies to the whole trash"),
             ("history.keep_all", "applies a change to every page"),
             ("attachments.storage", "move them with it"),
@@ -1494,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn what_says_where_a_secret_goes_changes_only_from_a_browser() {
+    fn what_says_where_a_secret_goes_or_what_tokens_may_do_changes_only_from_a_browser() {
         let registry = registry();
         let only: Vec<&str> = registry
             .definitions()
@@ -1517,6 +1541,7 @@ mod tests {
                 "mail.port",
                 "mail.tls",
                 "mail.username",
+                "oauth.full_access",
                 "updates.updater_token",
                 "updates.updater_url",
                 "webhooks.allow_private"

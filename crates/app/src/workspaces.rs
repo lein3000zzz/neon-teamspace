@@ -67,6 +67,10 @@ pub use teamspaces::{NewTeamspace, TeamspaceEntry, TeamspaceList, TeamspaceUpdat
 /// RED subsystem of the workspace use cases.
 pub const SUBSYSTEM: &str = "workspaces";
 
+/// The most workspaces a read across them covers, a search or a list of tasks, over MCP and
+/// the API alike: past it, the caller names one.
+pub const MAX_SPAN: usize = 100;
+
 /// The workspace use cases. Cheap to clone; clones share everything.
 #[derive(Clone)]
 pub struct WorkspaceService {
@@ -360,4 +364,27 @@ fn require_person(principal: &Principal) -> Result<(), WorkspaceError> {
             "an agent or integration belongs to its own workspace alone",
         ))
     }
+}
+
+/// Refuses a token inside workspaces what belongs to the account: making workspaces,
+/// answering invitations, joining by a link. The account's routes refuse it too; tools that
+/// call these use cases directly meet this.
+fn require_account(principal: &Principal) -> Result<(), WorkspaceError> {
+    if principal.account_wide() {
+        Ok(())
+    } else {
+        Err(WorkspaceError::TokenBound(principal.bound_refusal()))
+    }
+}
+
+/// `result`, noting an OAuth token refused an action only a browser session does.
+fn noted<T>(
+    principal: &Principal,
+    operation: &'static str,
+    result: Result<T, WorkspaceError>,
+) -> Result<T, WorkspaceError> {
+    if let Err(WorkspaceError::Forbidden(_)) = &result {
+        crate::auth::note_browser_only(principal, operation);
+    }
+    result
 }

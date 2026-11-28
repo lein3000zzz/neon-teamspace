@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,\n                  g.audience, g.created_at, g.updated_at, g.last_used_at,\n                  c.name AS client_name, w.name AS workspace_name, w.slug AS workspace_slug,\n                  u.kind, u.display_name, u.email, u.hue,\n                  o.id AS \"owner_id?\", o.display_name AS \"owner_name?\", o.hue AS owner_hue,\n                  p.display_name AS person_name,\n                  EXISTS (SELECT 1 FROM workspace_members m\n                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)\n                      AS \"person_in_workspace!\"\n           FROM oauth_grants g\n           JOIN oauth_clients c ON c.id = g.client_id\n           JOIN workspaces w ON w.id = g.workspace_id\n           JOIN users u ON u.id = g.user_id\n           LEFT JOIN users o ON o.id = u.owner_id\n           JOIN users p ON p.id = g.person_id\n           WHERE g.workspace_id = $1 AND g.user_id <> g.person_id\n           ORDER BY COALESCE(g.last_used_at, g.updated_at) DESC, g.id",
+  "query": "SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,\n                  g.all_workspaces, ARRAY[]::uuid[] AS \"set_ids!\",\n                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,\n                  c.name AS client_name,\n                  u.kind, u.display_name, u.email, u.hue,\n                  o.id AS \"owner_id?\", o.display_name AS \"owner_name?\", o.hue AS owner_hue,\n                  p.display_name AS person_name,\n                  EXISTS (SELECT 1 FROM workspace_members m\n                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)\n                      AS \"person_in_reach!\"\n           FROM oauth_grants g\n           JOIN oauth_clients c ON c.id = g.client_id\n           JOIN users u ON u.id = g.user_id\n           LEFT JOIN users o ON o.id = u.owner_id\n           JOIN users p ON p.id = g.person_id\n           WHERE g.workspace_id = $1 AND g.user_id <> g.person_id\n           ORDER BY COALESCE(g.last_used_at, g.updated_at) DESC, g.id",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,34 @@
       },
       {
         "ordinal": 5,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "all_workspaces",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_grants",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "set_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
         "name": "scopes",
         "type_info": "TextArray",
         "origin": {
@@ -70,7 +98,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "audience",
         "type_info": "Text",
         "origin": {
@@ -81,7 +109,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 10,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +120,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 11,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +131,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -114,7 +142,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "client_name",
         "type_info": "Text",
         "origin": {
@@ -125,29 +153,7 @@
         }
       },
       {
-        "ordinal": 11,
-        "name": "workspace_name",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "workspaces",
-            "name": "name"
-          }
-        }
-      },
-      {
-        "ordinal": 12,
-        "name": "workspace_slug",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "workspaces",
-            "name": "slug"
-          }
-        }
-      },
-      {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -158,7 +164,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "display_name",
         "type_info": "Text",
         "origin": {
@@ -169,7 +175,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "email",
         "type_info": "Text",
         "origin": {
@@ -180,7 +186,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "hue",
         "type_info": "Int2",
         "origin": {
@@ -191,7 +197,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "owner_id?",
         "type_info": "Uuid",
         "origin": {
@@ -202,7 +208,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "owner_name?",
         "type_info": "Text",
         "origin": {
@@ -213,7 +219,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "owner_hue",
         "type_info": "Int2",
         "origin": {
@@ -224,7 +230,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "person_name",
         "type_info": "Text",
         "origin": {
@@ -235,8 +241,8 @@
         }
       },
       {
-        "ordinal": 21,
-        "name": "person_in_workspace!",
+        "ordinal": 22,
+        "name": "person_in_reach!",
         "type_info": "Bool",
         "origin": "Expression"
       }
@@ -251,14 +257,15 @@
       false,
       false,
       false,
+      true,
       false,
+      false,
+      null,
       false,
       false,
       false,
       false,
       true,
-      false,
-      false,
       false,
       false,
       false,
@@ -271,5 +278,5 @@
       null
     ]
   },
-  "hash": "b16cdd07772e9b4b8c030895a2469266639c32a6ad5a301c3aa4fdaa79b7268e"
+  "hash": "890f1ee7bee2613ebdd4d4a4fbb3b4e5333a2455d2c3be63290d17d60f6b4cb1"
 }

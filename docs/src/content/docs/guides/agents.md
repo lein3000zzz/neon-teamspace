@@ -173,6 +173,13 @@ that workspace's admin work only: without it, a bound token of an owner or admin
 nothing, as a member's would not. It never makes its holder an instance admin, whatever
 their account is. A token across the instance keeps working as before.
 
+OAuth tokens are not always bound to one workspace: one acting as a person may reach
+several workspaces, every workspace of theirs, or, with full access, their account. In each
+workspace it reaches, it works as a bound token does there, and without the `admin` scope it
+manages nothing at any level. An agent's OAuth token is always bound to the agent's
+workspace. [What a token reaches](/docs/guides/oauth/#what-a-token-reaches) has the routes
+of each level.
+
 ## The API
 
 | Route | What it does |

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT grant_id, redirect_uri, challenge, scopes, audience, created_at, expires_at,\n                used_at\n         FROM oauth_codes WHERE hash = $1 FOR UPDATE",
+  "query": "SELECT grant_id, redirect_uri, challenge, scopes, audience, created_at, expires_at,\n                used_at, access, all_workspaces, workspace_ids\n         FROM oauth_codes WHERE hash = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,39 @@
             "name": "used_at"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_codes",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "all_workspaces",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_codes",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "workspace_ids",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_codes",
+            "name": "workspace_ids"
+          }
+        }
       }
     ],
     "parameters": {
@@ -105,8 +138,11 @@
       false,
       false,
       false,
-      true
+      true,
+      false,
+      false,
+      false
     ]
   },
-  "hash": "834ff277287bdee10af714d5b741dda49afdd5be9768a0d29a4383c23d95f2b6"
+  "hash": "0492fec4bc8a2c5a95f69c85f27439e9907c12d4c4cf69ed8aee738b7344f426"
 }

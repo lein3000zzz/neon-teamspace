@@ -83,8 +83,8 @@ async fn approve(
             person,
             request,
             &Approval {
-                workspace_id,
                 identity,
+                access: neon_domain::oauth::AccessChoice::one(workspace_id),
                 scopes: vec!["read".into(), "write".into()],
             },
             &endpoints(),

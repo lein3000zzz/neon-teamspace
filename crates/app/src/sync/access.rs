@@ -78,13 +78,11 @@ impl AccessChange {
     /// for them, or for the owner of an agent or integration, whose access bounds its own.
     /// Which pages a change to a teamspace reaches is the rules' to say again, so every
     /// page of the workspace counts; a change to a page is narrowed further by
-    /// `subtree`. A change to whom tokens act as concerns every agent and
-    /// integration, and every token bound to a workspace, as OAuth's acting as people are.
+    /// `subtree`. A change to whom tokens act as, or to full access, concerns every agent
+    /// and integration, every OAuth token, and every token inside workspaces.
     pub fn concerns(&self, workspace_id: Uuid, principal: &Principal) -> bool {
         let (workspace, user) = match *self {
-            Self::Agents => {
-                return owner_of(principal).is_some() || principal.workspace().is_some();
-            }
+            Self::Agents => return tokens_follow_settings(principal),
             Self::Pages {
                 workspace_id,
                 user_id,
@@ -106,6 +104,47 @@ impl AccessChange {
                 .is_none_or(|user| user == principal.user.id || owner_of(principal) == Some(user))
     }
 
+    /// Whether the change may concern what `principal` may do in any workspace it reaches:
+    /// for a connection that works in more than one workspace, which looks again when a
+    /// change to any of them concerns it.
+    pub fn concerns_principal(&self, principal: &Principal) -> bool {
+        match *self {
+            Self::Agents => tokens_follow_settings(principal),
+            Self::Pages { workspace_id, .. }
+            | Self::Teamspace { workspace_id, .. }
+            | Self::Workspace { workspace_id, .. } => {
+                principal.reaches(workspace_id) && self.concerns(workspace_id, principal)
+            }
+            Self::Account { .. } => self.concerns(Uuid::nil(), principal),
+        }
+    }
+
+    /// Whether the change may concern a connection that works in `covers`, the workspaces
+    /// `principal` reaches that its identity is in, as last read: a change for everyone in a
+    /// workspace concerns it in one of those alone, so that one with every workspace or full
+    /// access does not look again at each change anywhere on the instance; any other, as
+    /// [`concerns_principal`](Self::concerns_principal) says, as a change for its identity
+    /// may be their joining a workspace it does not cover yet.
+    pub fn concerns_covering(&self, principal: &Principal, covers: &HashSet<Uuid>) -> bool {
+        match *self {
+            Self::Pages {
+                workspace_id,
+                user_id: None,
+                ..
+            }
+            | Self::Teamspace {
+                workspace_id,
+                user_id: None,
+                ..
+            }
+            | Self::Workspace {
+                workspace_id,
+                user_id: None,
+            } => covers.contains(&workspace_id) && principal.reaches(workspace_id),
+            _ => self.concerns_principal(principal),
+        }
+    }
+
     /// The page whose subtree the change is to, if it is to one.
     pub(crate) fn subtree(&self) -> Option<Uuid> {
         match *self {
@@ -116,6 +155,12 @@ impl AccessChange {
             | Self::Agents => None,
         }
     }
+}
+
+/// Whether whom tokens act as, and full access, decide whether `principal` works: an agent
+/// or integration, an OAuth token, or a token inside workspaces.
+pub(crate) fn tokens_follow_settings(principal: &Principal) -> bool {
+    owner_of(principal).is_some() || principal.via_grant().is_some() || !principal.account_wide()
 }
 
 /// Looks again at the connections each change concerns, and at every connection every
@@ -216,7 +261,7 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use neon_domain::auth::{Credential, Role, Scope, User, UserKind};
+    use neon_domain::auth::{Credential, Reach, Role, Scope, User, UserKind, WorkspaceScope};
     use time::OffsetDateTime;
 
     use super::*;
@@ -225,6 +270,10 @@ mod tests {
     const OWNER: Uuid = Uuid::from_u128(2);
 
     fn principal(kind: UserKind, workspace_id: Option<Uuid>, token: bool) -> Principal {
+        reaching(kind, Reach::bound(workspace_id), None, token)
+    }
+
+    fn reaching(kind: UserKind, reach: Reach, grant_id: Option<Uuid>, token: bool) -> Principal {
         let now = OffsetDateTime::UNIX_EPOCH;
         let human = kind.is_human();
         Principal {
@@ -247,7 +296,8 @@ mod tests {
                     id: Uuid::from_u128(4),
                     name: "a token".into(),
                     scopes: vec![Scope::Read, Scope::Write],
-                    workspace_id,
+                    reach,
+                    grant_id,
                 }
             } else {
                 Credential::Session {
@@ -276,5 +326,104 @@ mod tests {
         ));
         assert!(!change.concerns(WORKSPACE, &principal(UserKind::Human, None, true)));
         assert!(!change.concerns(WORKSPACE, &principal(UserKind::Human, None, false)));
+        // OAuth tokens at every level, full access among them, as oauth.full_access is one
+        // of the settings this tells of.
+        let grant = Some(Uuid::from_u128(5));
+        for reach in [Reach::Workspaces(WorkspaceScope::All), Reach::Account] {
+            assert!(change.concerns(WORKSPACE, &reaching(UserKind::Human, reach, grant, true)));
+        }
+    }
+
+    #[test]
+    fn a_change_concerns_a_connection_of_several_workspaces_in_any_of_them() {
+        let other = Uuid::from_u128(6);
+        let several = reaching(
+            UserKind::Human,
+            Reach::Workspaces(WorkspaceScope::Only([WORKSPACE, other].into())),
+            Some(Uuid::from_u128(5)),
+            true,
+        );
+        let removed = |workspace_id| AccessChange::Workspace {
+            workspace_id,
+            user_id: Some(several.user.id),
+        };
+
+        assert!(removed(WORKSPACE).concerns_principal(&several));
+        assert!(removed(other).concerns_principal(&several));
+        assert!(!removed(Uuid::from_u128(7)).concerns_principal(&several));
+        assert!(
+            !AccessChange::Workspace {
+                workspace_id: WORKSPACE,
+                user_id: Some(Uuid::from_u128(8)),
+            }
+            .concerns_principal(&several),
+            "someone else's"
+        );
+        assert!(
+            AccessChange::Account {
+                user_id: several.user.id
+            }
+            .concerns_principal(&several)
+        );
+        assert!(AccessChange::Agents.concerns_principal(&several));
+    }
+
+    #[test]
+    fn a_change_for_everyone_concerns_a_wide_connection_only_where_it_covers() {
+        let (covered, elsewhere) = (WORKSPACE, Uuid::from_u128(6));
+        let covers = HashSet::from([covered]);
+        let grant = Some(Uuid::from_u128(5));
+        for reach in [Reach::Workspaces(WorkspaceScope::All), Reach::Account] {
+            let wide = reaching(UserKind::Human, reach, grant, true);
+            let trashed = |workspace_id| AccessChange::Pages {
+                workspace_id,
+                page_id: Uuid::from_u128(9),
+                user_id: None,
+            };
+            let deleted = |workspace_id| AccessChange::Workspace {
+                workspace_id,
+                user_id: None,
+            };
+            let opened = |workspace_id| AccessChange::Teamspace {
+                workspace_id,
+                teamspace_id: Uuid::from_u128(10),
+                user_id: None,
+            };
+            for change in [trashed(covered), deleted(covered), opened(covered)] {
+                assert!(change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            // Anywhere else on the instance, it reaches but does not cover.
+            for change in [trashed(elsewhere), deleted(elsewhere), opened(elsewhere)] {
+                assert!(change.concerns_principal(&wide), "{change:?}");
+                assert!(!change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            // Joining a workspace it does not cover yet, and what is the identity's or the
+            // settings', concern it wherever.
+            for change in [
+                AccessChange::Workspace {
+                    workspace_id: elsewhere,
+                    user_id: Some(wide.user.id),
+                },
+                AccessChange::Pages {
+                    workspace_id: elsewhere,
+                    page_id: Uuid::from_u128(9),
+                    user_id: Some(wide.user.id),
+                },
+                AccessChange::Account {
+                    user_id: wide.user.id,
+                },
+                AccessChange::Agents,
+            ] {
+                assert!(change.concerns_covering(&wide, &covers), "{change:?}");
+            }
+            assert!(
+                !AccessChange::Workspace {
+                    workspace_id: elsewhere,
+                    user_id: Some(Uuid::from_u128(8)),
+                }
+                .concerns_covering(&wide, &covers),
+                "someone else's"
+            );
+        }
     }
 }

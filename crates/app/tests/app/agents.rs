@@ -411,10 +411,10 @@ async fn an_agent_does_only_what_both_it_and_its_owner_may(pool: PgPool) {
     let t = team(pool).await;
     let scout = t.h.agent(&t.ada, t.id, "Scout").await;
     let (_, worker) = t.h.agent_token(&t.ada, &scout, &[Scope::Write]).await;
-    let Credential::Token { workspace_id, .. } = &worker.credential else {
+    let Credential::Token { reach, .. } = &worker.credential else {
         panic!("a token");
     };
-    assert_eq!(*workspace_id, Some(t.id));
+    assert_eq!(reach.single(), Some(t.id));
     assert_eq!(worker.user.id, scout.id);
 
     // General: both are in it. What it makes names it.
@@ -1330,7 +1330,7 @@ async fn a_bound_token_works_in_its_workspace_alone(pool: PgPool) {
     let cy = bound(&t.cy, &[Scope::Read, Scope::Write], t.id)
         .await
         .expect("works");
-    assert_eq!(cy.workspace(), Some(t.id));
+    assert_eq!(cy.single_workspace(), Some(t.id));
     let listed = t.h.workspaces.list_workspaces(&cy).await.expect("listed");
     assert_eq!(listed.iter().map(|(w, _)| w.id).collect::<Vec<_>>(), [t.id]);
     assert_hidden(t.h.workspaces.workspace(&cy, other).await);

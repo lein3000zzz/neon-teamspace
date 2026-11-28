@@ -28,7 +28,8 @@ fn as_token(principal: &Principal) -> Principal {
             id: Uuid::now_v7(),
             name: "ci".into(),
             scopes: vec![neon_domain::auth::Scope::Write],
-            workspace_id: None,
+            reach: neon_domain::auth::Reach::Account,
+            grant_id: None,
         },
     }
 }

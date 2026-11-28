@@ -5,11 +5,15 @@
 //! | `neon://page/{id}` | the page's blocks as markdown with their ids, then its page as JSON, with a row's properties |
 //! | `neon://database/{id}` | the database's page, properties and views, as JSON |
 //! | `neon://database/{id}/view/{view}` | the rows the view shows, as JSON, at most 1000 |
-//! | `neon://me/tasks` | the rows assigned to the caller, as JSON, at most 100 |
-//! | `neon://me/inbox` | the caller's notifications in the workspace, as JSON, the newest 50 |
+//! | `neon://me/tasks` | the rows assigned to the caller, as JSON, at most 100: in the connection's workspace, or in every workspace of a spanning one |
+//! | `neon://me/inbox` | the caller's notifications, as JSON, the newest 50: in the connection's workspace, or in every workspace of a spanning one, with invitations for full access |
+//! | `neon://workspace/{id}/tasks` | the rows assigned to the caller in one workspace the connection reaches |
+//! | `neon://workspace/{id}/inbox` | the caller's notifications in one workspace the connection reaches |
 //!
 //! Listing gives `neon://me/tasks`, `neon://me/inbox`, the caller's favorites, the pages
-//! changed last and each task, each once and bounded. Each resource can be subscribed to: see
+//! changed last and each task, each once and bounded, in the connection's workspace or across
+//! those of a spanning one. The templates of one workspace's tasks and inbox are listed to
+//! spanning connections alone. Each resource can be subscribed to: see
 //! [`watch`](super::watch).
 
 use std::collections::HashSet;
@@ -23,7 +27,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::Services;
-use super::tools::ToolError;
+use super::tools::{MAX_SPAN, ToolError, spans, workspace_of, workspaces_of};
 use crate::http::content::page_markdown;
 use crate::http::database_rows::{QueryAnswer, Task, TaskList};
 use crate::http::databases::Database;
@@ -43,9 +47,16 @@ const LISTED_TASKS: usize = 50;
 pub(crate) enum Resource {
     Page(Uuid),
     Database(Uuid),
-    View { database: Uuid, view: Uuid },
+    View {
+        database: Uuid,
+        view: Uuid,
+    },
     Tasks,
     Inbox,
+    /// The caller's tasks in one workspace.
+    WorkspaceTasks(Uuid),
+    /// The caller's notifications in one workspace.
+    WorkspaceInbox(Uuid),
 }
 
 impl Resource {
@@ -66,6 +77,8 @@ impl Resource {
             },
             ["me", "tasks"] => Self::Tasks,
             ["me", "inbox"] => Self::Inbox,
+            ["workspace", workspace, "tasks"] => Self::WorkspaceTasks(id(workspace)?),
+            ["workspace", workspace, "inbox"] => Self::WorkspaceInbox(id(workspace)?),
             _ => return Err(unknown()),
         };
         if resource.uri() != uri {
@@ -81,6 +94,8 @@ impl Resource {
             Self::View { database, view } => format!("{SCHEME}database/{database}/view/{view}"),
             Self::Tasks => format!("{SCHEME}me/tasks"),
             Self::Inbox => format!("{SCHEME}me/inbox"),
+            Self::WorkspaceTasks(id) => format!("{SCHEME}workspace/{id}/tasks"),
+            Self::WorkspaceInbox(id) => format!("{SCHEME}workspace/{id}/inbox"),
         }
     }
 
@@ -100,8 +115,10 @@ impl Resource {
     }
 }
 
-pub(crate) fn templates() -> Vec<ResourceTemplate> {
-    vec![
+/// The templates the connection of `principal` is offered: the five of a connection to one
+/// workspace, and those of one workspace's tasks and inbox for a spanning one.
+pub(crate) fn templates(principal: &Principal) -> Vec<ResourceTemplate> {
+    let mut templates = vec![
         ResourceTemplate::new("neon://page/{id}", "page")
             .with_title("A page")
             .with_description(
@@ -131,16 +148,57 @@ pub(crate) fn templates() -> Vec<ResourceTemplate> {
                  replies, comments on pages you follow and assignments, read or not.",
             )
             .with_mime_type(JSON),
-    ]
+    ];
+    if spans(principal) {
+        templates.extend([
+            ResourceTemplate::new("neon://workspace/{id}/tasks", "workspace tasks")
+                .with_title("My tasks in a workspace")
+                .with_description(
+                    "The rows of one workspace's databases whose person properties name you, \
+                     the most recently changed first, at most 100. neon://me/tasks has them in \
+                     every workspace of the connection.",
+                )
+                .with_mime_type(JSON),
+            ResourceTemplate::new("neon://workspace/{id}/inbox", "workspace inbox")
+                .with_title("My inbox in a workspace")
+                .with_description(
+                    "Your notifications in one workspace, the newest first, at most 50. \
+                     neon://me/inbox has them in every workspace of the connection.",
+                )
+                .with_mime_type(JSON),
+        ]);
+    }
+    templates
 }
 
-fn workspace(principal: &Principal) -> Result<Uuid, ToolError> {
-    principal.workspace().ok_or_else(|| {
-        ToolError::invalid(
-            "token_not_bound",
-            "the MCP server works in the one workspace a token is bound to",
-        )
-    })
+/// The workspaces the caller's tasks and inbox cover: the connection's one, or for a
+/// spanning connection every one it reaches, at most [`MAX_SPAN`] of them for a list.
+pub(crate) async fn covered(s: &Services, principal: &Principal) -> Result<Vec<Uuid>, ToolError> {
+    match workspaces_of(s, principal, None).await {
+        Err(refusal) if refusal.code == "workspace_required" => Ok(s
+            .workspaces
+            .list_workspaces(principal)
+            .await
+            .map_err(refused)?
+            .into_iter()
+            .take(MAX_SPAN)
+            .map(|(workspace, _)| workspace.id)
+            .collect()),
+        other => other,
+    }
+}
+
+/// The caller's tasks in the workspaces of `workspace_ids`.
+async fn tasks_in(
+    s: &Services,
+    principal: &Principal,
+    workspace_ids: &[Uuid],
+) -> Result<Vec<neon_app::databases::Task>, ToolError> {
+    match workspace_ids {
+        [one] => s.databases.tasks(principal, *one).await,
+        several => s.databases.tasks_across(principal, several).await,
+    }
+    .map_err(refused)
 }
 
 fn refused(error: impl Into<crate::http::ApiError>) -> ToolError {
@@ -150,7 +208,7 @@ fn refused(error: impl Into<crate::http::ApiError>) -> ToolError {
 /// The resources to list for the caller: their tasks and inbox, favorites and the pages
 /// changed last.
 pub(crate) async fn list(s: &Services, principal: &Principal) -> Result<Vec<Listed>, ToolError> {
-    let ws = workspace(principal)?;
+    let workspaces = covered(s, principal).await?;
     let mut seen = HashSet::new();
     let mut listed = Vec::new();
     let mut add = |resource: Resource, name: &str, description: String| {
@@ -176,7 +234,7 @@ pub(crate) async fn list(s: &Services, principal: &Principal) -> Result<Vec<List
     );
     let favorites = s
         .pages
-        .favorites(principal, Some(ws))
+        .favorites(principal, principal.single_workspace())
         .await
         .map_err(refused)?;
     for view in favorites.into_iter().take(LISTED_FAVORITES) {
@@ -187,11 +245,15 @@ pub(crate) async fn list(s: &Services, principal: &Principal) -> Result<Vec<List
             "One of your favorites.".to_owned(),
         );
     }
-    let recent = s
-        .pages
-        .recent_pages(principal, ws, LISTED_RECENT)
-        .await
-        .map_err(refused)?;
+    let recent = match workspaces.as_slice() {
+        [one] => s.pages.recent_pages(principal, *one, LISTED_RECENT).await,
+        several => {
+            s.pages
+                .recent_pages_across(principal, several, LISTED_RECENT)
+                .await
+        }
+    }
+    .map_err(refused)?;
     for view in recent {
         let page = view.page;
         add(
@@ -200,7 +262,7 @@ pub(crate) async fn list(s: &Services, principal: &Principal) -> Result<Vec<List
             "Changed lately.".to_owned(),
         );
     }
-    let tasks = s.databases.tasks(principal, ws).await.map_err(refused)?;
+    let tasks = tasks_in(s, principal, &workspaces).await?;
     for task in tasks.into_iter().take(LISTED_TASKS) {
         let status = task
             .status
@@ -255,25 +317,53 @@ pub(crate) async fn read(
                 .map_err(refused)?;
             vec![json(json!(QueryAnswer::from(rows)))]
         }
-        Resource::Tasks => {
-            let tasks = s
-                .databases
-                .tasks(principal, workspace(principal)?)
-                .await
-                .map_err(refused)?;
-            vec![json(json!(TaskList {
-                tasks: tasks.into_iter().map(Task::from).collect(),
-            }))]
+        Resource::Tasks | Resource::WorkspaceTasks(_) => {
+            vec![json(json!(tasks(s, principal, *resource).await?))]
         }
-        Resource::Inbox => {
-            let query = InboxQuery {
-                workspace_id: Some(workspace(principal)?),
-                ..InboxQuery::default()
-            };
-            let page = s.inbox.inbox(principal, query).await.map_err(refused)?;
-            vec![json(json!(NotificationList::from(page)))]
+        Resource::Inbox | Resource::WorkspaceInbox(_) => {
+            vec![json(json!(inbox(s, principal, *resource).await?))]
         }
     })
+}
+
+/// The caller's tasks, as a resource of them reads them: in the workspace it names, or in
+/// those the connection covers, which listing and subscribing to it cover too.
+pub(crate) async fn tasks(
+    s: &Services,
+    principal: &Principal,
+    resource: Resource,
+) -> Result<TaskList, ToolError> {
+    let workspaces = match resource {
+        Resource::WorkspaceTasks(id) => vec![workspace_of(s, principal, Some(id)).await?],
+        _ => covered(s, principal).await?,
+    };
+    Ok(TaskList {
+        tasks: tasks_in(s, principal, &workspaces)
+            .await?
+            .into_iter()
+            .map(Task::from)
+            .collect(),
+    })
+}
+
+/// The caller's newest notifications, as a resource of them reads them: in the workspace it
+/// names, the connection's one, or every workspace a spanning connection reaches.
+pub(crate) async fn inbox(
+    s: &Services,
+    principal: &Principal,
+    resource: Resource,
+) -> Result<NotificationList, ToolError> {
+    let workspace_id = match resource {
+        Resource::WorkspaceInbox(id) => Some(workspace_of(s, principal, Some(id)).await?),
+        _ if spans(principal) => None,
+        _ => Some(workspace_of(s, principal, None).await?),
+    };
+    let query = InboxQuery {
+        workspace_id,
+        ..InboxQuery::default()
+    };
+    let page = s.inbox.inbox(principal, query).await.map_err(refused)?;
+    Ok(NotificationList::from(page))
 }
 
 /// Whether the caller sees the resource now: not found otherwise, as if it were not there.
@@ -306,8 +396,17 @@ pub(crate) async fn check(
             }
         }
         Resource::Tasks | Resource::Inbox => {
+            // A spanning connection's covers what it reaches, which its token working says.
+            if let Some(workspace_id) = principal.single_workspace() {
+                s.workspaces
+                    .admits(principal, workspace_id)
+                    .await
+                    .map_err(refused)?;
+            }
+        }
+        Resource::WorkspaceTasks(workspace_id) | Resource::WorkspaceInbox(workspace_id) => {
             s.workspaces
-                .admits(principal, workspace(principal)?)
+                .admits(principal, workspace_id)
                 .await
                 .map_err(refused)?;
         }
@@ -332,10 +431,16 @@ mod tests {
             },
             Resource::Tasks,
             Resource::Inbox,
+            Resource::WorkspaceTasks(page),
+            Resource::WorkspaceInbox(view),
         ] {
             assert_eq!(Resource::parse(&resource.uri()).ok(), Some(resource));
         }
         assert_eq!(Resource::Inbox.uri(), "neon://me/inbox");
+        assert_eq!(
+            Resource::WorkspaceTasks(page).uri(),
+            "neon://workspace/00000000-0000-0000-0000-000000000001/tasks"
+        );
         assert_eq!(
             Resource::Page(page).uri(),
             "neon://page/00000000-0000-0000-0000-000000000001"
@@ -346,6 +451,9 @@ mod tests {
             "neon://pages/00000000-0000-0000-0000-000000000001",
             "neon://database/00000000-0000-0000-0000-000000000001/view",
             "neon://me/notes",
+            "neon://workspace/00000000-0000-0000-0000-000000000001",
+            "neon://workspace/00000000-0000-0000-0000-000000000001/pages",
+            "neon://workspace/nope/tasks",
             "https://example.com/page/00000000-0000-0000-0000-000000000001",
             "",
             // The ids written another way than the resource's own URI has them.

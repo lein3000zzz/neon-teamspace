@@ -475,13 +475,38 @@ fn require_admin(principal: &Principal) -> Result<(), AuthError> {
     }
 }
 
-fn require_session(principal: &Principal) -> Result<(), AuthError> {
+fn require_session(principal: &Principal, operation: &'static str) -> Result<(), AuthError> {
     if principal.via_session() {
         Ok(())
     } else {
+        note_browser_only(principal, operation);
         Err(AuthError::Forbidden(
             "this needs a browser session: API tokens cannot manage passwords, sessions or tokens",
         ))
+    }
+}
+
+/// Notes that an OAuth token was refused an action only a browser session does, so that a
+/// leaked token probing them shows in the logs. API tokens, which their person makes at a
+/// browser for their own scripts, are not noted.
+pub(crate) fn note_browser_only(principal: &Principal, operation: &'static str) {
+    if let Some(grant_id) = principal.via_grant() {
+        tracing::info!(
+            user_id = %principal.user.id,
+            %grant_id,
+            operation,
+            "OAuth token refused a browser-only action"
+        );
+    }
+}
+
+/// Refuses a token inside workspaces what belongs to the account, as the account's routes
+/// do.
+fn require_account(principal: &Principal) -> Result<(), AuthError> {
+    if principal.account_wide() {
+        Ok(())
+    } else {
+        Err(AuthError::TokenBound(principal.bound_refusal()))
     }
 }
 

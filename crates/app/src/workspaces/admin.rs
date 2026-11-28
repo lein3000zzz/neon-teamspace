@@ -188,7 +188,11 @@ impl WorkspaceService {
         id: Uuid,
     ) -> Result<(), WorkspaceError> {
         self.observe("admin_delete_workspace", async {
-            self.check_instance(principal, Action::DeleteAnyWorkspace)?;
+            super::noted(
+                principal,
+                "admin_delete_workspace",
+                self.check_instance(principal, Action::DeleteAnyWorkspace),
+            )?;
             if !repo::delete(self.pool(), id).await? {
                 return Err(WorkspaceError::NotFound(NO_WORKSPACE));
             }

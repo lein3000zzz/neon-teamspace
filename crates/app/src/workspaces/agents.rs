@@ -484,7 +484,7 @@ impl AgentService {
                 }
             })?;
             let mut tx = self.workspaces().pool().begin().await?;
-            let (_, stored) = self
+            let opened = self
                 .open(
                     &mut tx,
                     principal,
@@ -493,7 +493,8 @@ impl AgentService {
                     Action::CreateAgentToken,
                     Read::Locked,
                 )
-                .await?;
+                .await;
+            let (_, stored) = super::noted(principal, "create_agent_token", opened)?;
             match self.agent_of(stored).status {
                 AgentStatus::Active => {}
                 AgentStatus::Deleted => return Err(DELETED),
@@ -544,15 +545,17 @@ impl AgentService {
     ) -> Result<(), WorkspaceError> {
         self.observe("revoke_agent_token", async {
             let mut conn = self.workspaces().pool().acquire().await?;
-            self.open(
-                &mut conn,
-                principal,
-                workspace_id,
-                id,
-                Action::RevokeAgentToken,
-                Read::Plain,
-            )
-            .await?;
+            let opened = self
+                .open(
+                    &mut conn,
+                    principal,
+                    workspace_id,
+                    id,
+                    Action::RevokeAgentToken,
+                    Read::Plain,
+                )
+                .await;
+            super::noted(principal, "revoke_agent_token", opened)?;
             if !api_tokens::delete(&mut *conn, id, token_id).await? {
                 return Err(WorkspaceError::NotFound(NO_TOKEN));
             }

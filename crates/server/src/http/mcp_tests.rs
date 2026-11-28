@@ -51,7 +51,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the client hears of the server unasked: the resources that changed.
 #[derive(Clone)]
-struct Listener(mpsc::UnboundedSender<String>);
+pub(super) struct Listener(mpsc::UnboundedSender<String>);
 
 impl ClientHandler for Listener {
     async fn on_resource_updated(
@@ -72,14 +72,14 @@ impl ClientHandler for Listener {
 }
 
 /// An MCP client connected over the network, and the resources it heard changed.
-struct Client {
-    service: RunningService<RoleClient, Listener>,
+pub(super) struct Client {
+    pub(super) service: RunningService<RoleClient, Listener>,
     updates: mpsc::UnboundedReceiver<String>,
 }
 
 impl Client {
     /// Connects with `token`, a bearer token without its scheme, or fails to initialize.
-    async fn connect(server: &Server, token: &str) -> Result<Self, String> {
+    pub(super) async fn connect(server: &Server, token: &str) -> Result<Self, String> {
         let config =
             StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
                 .auth_header(token);
@@ -94,7 +94,7 @@ impl Client {
         Ok(Self { service, updates })
     }
 
-    async fn call(&self, tool: &str, arguments: Value) -> CallToolResult {
+    pub(super) async fn call(&self, tool: &str, arguments: Value) -> CallToolResult {
         let arguments = arguments.as_object().cloned().expect("an object");
         timeout(
             PATIENCE,
@@ -107,14 +107,14 @@ impl Client {
     }
 
     /// A tool's structured answer, which must be no error.
-    async fn ok(&self, tool: &str, arguments: Value) -> Value {
+    pub(super) async fn ok(&self, tool: &str, arguments: Value) -> Value {
         let result = self.call(tool, arguments).await;
         assert_ne!(result.is_error, Some(true), "{tool}: {:?}", result.content);
         result.structured_content.expect("structured content")
     }
 
     /// A tool's refusal: its code and message.
-    async fn refused(&self, tool: &str, arguments: Value) -> (String, String) {
+    pub(super) async fn refused(&self, tool: &str, arguments: Value) -> (String, String) {
         let result = self.call(tool, arguments).await;
         assert_eq!(result.is_error, Some(true), "{tool} was not refused");
         let error = &result.structured_content.expect("structured content")["error"];
@@ -124,7 +124,7 @@ impl Client {
         )
     }
 
-    async fn read(&self, uri: &str) -> Vec<ResourceContents> {
+    pub(super) async fn read(&self, uri: &str) -> Vec<ResourceContents> {
         timeout(
             PATIENCE,
             self.service
@@ -136,7 +136,7 @@ impl Client {
         .contents
     }
 
-    async fn subscribe(&self, uri: &str) {
+    pub(super) async fn subscribe(&self, uri: &str) {
         self.try_subscribe(uri)
             .await
             .unwrap_or_else(|error| panic!("subscribing to {uri}: {error}"));
@@ -146,7 +146,7 @@ impl Client {
         deprecated,
         reason = "resources/subscribe is how sessions of 2025-11-25 subscribe"
     )]
-    async fn try_subscribe(&self, uri: &str) -> Result<(), rmcp::ServiceError> {
+    pub(super) async fn try_subscribe(&self, uri: &str) -> Result<(), rmcp::ServiceError> {
         timeout(
             PATIENCE,
             self.service
@@ -172,19 +172,19 @@ impl Client {
     }
 
     /// The next resource the server says changed.
-    async fn updated(&mut self) -> String {
+    pub(super) async fn updated(&mut self) -> String {
         timeout(PATIENCE, self.updates.recv())
             .await
             .expect("a notification comes")
             .expect("the client is open")
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         let _ = self.service.cancel().await;
     }
 }
 
-fn text(contents: &ResourceContents) -> &str {
+pub(super) fn text(contents: &ResourceContents) -> &str {
     match contents {
         ResourceContents::TextResourceContents { text, .. } => text,
         other => panic!("not text: {other:?}"),
@@ -263,7 +263,7 @@ fn plain(markdown: &str) -> String {
         .join("\n")
 }
 
-async fn set(state: &AppState, key: &str, value: Value) {
+pub(super) async fn set(state: &AppState, key: &str, value: Value) {
     state
         .settings
         .update([(key.to_owned(), Change::Set(value))], None)
@@ -272,7 +272,7 @@ async fn set(state: &AppState, key: &str, value: Value) {
 }
 
 /// Waits until `check` holds.
-async fn eventually<F, Fut>(what: &str, mut check: F)
+pub(super) async fn eventually<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
@@ -287,7 +287,7 @@ where
 }
 
 /// Ends what a test started.
-async fn finish(state: &AppState, server: Server) {
+pub(super) async fn finish(state: &AppState, server: Server) {
     state.mcp.shutdown().await;
     state.sync.shutdown().await;
     server.stop().await;
@@ -645,7 +645,7 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
 }
 
 /// A raw request to `/mcp`, its answer's status, headers and body as text.
-async fn raw(
+pub(super) async fn raw(
     app: &Router,
     method: Method,
     headers: &[(&str, &str)],
@@ -690,7 +690,7 @@ async fn raw(
     )
 }
 
-fn initialize() -> Value {
+pub(super) fn initialize() -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -703,7 +703,7 @@ fn initialize() -> Value {
     })
 }
 
-fn code_of(body: &str) -> String {
+pub(super) fn code_of(body: &str) -> String {
     let value: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("not JSON: {body}"));
     value["error"]["code"].as_str().expect("a code").to_owned()
 }

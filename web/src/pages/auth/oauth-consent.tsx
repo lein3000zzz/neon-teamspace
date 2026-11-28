@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
+import { cn } from "cn";
+import { CircleAlert, TriangleAlert } from "lucide-react";
+import { useId, useState } from "react";
 import { meQuery, type Scope } from "@/api/account";
 import { ApiError } from "@/api/errors";
 import {
@@ -8,31 +10,44 @@ import {
   consentQuery,
   useApprove,
   useDeny,
+  type AccessLevel,
+  type ApproveConsent,
   type AuthorizationParams,
   type ConsentInfo,
   type ConsentOption,
+  type PersonAccessOffer,
 } from "@/api/oauth";
+import type { Agent } from "@/api/agents";
 import { AuthCard, authLink } from "@/components/auth/auth-layout";
 import { ErrorNotice, Loading } from "@/components/feedback/error-notice";
-import { CheckboxField, Field } from "@/components/forms/field";
+import { CheckboxField, RadioField } from "@/components/forms/field";
 import { HueDot } from "@/components/nodes/hue-dot";
-import { Alert } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { lastWorkspaceId } from "@/lib/last-workspace";
 import { leaveFor } from "@/lib/leave";
 import { strings } from "@/lib/strings";
 
 const copy = strings.consent;
 
-/** Whom the client acts as: the person, or one of their agents by id. */
-type ActAs = { kind: "person" } | { kind: "agent"; id: string };
+/** The scopes in the order the page lists them. */
+const SCOPES: readonly Scope[] = ["read", "write", "admin"];
+
+/** Past this many workspaces, the list scrolls inside the card. */
+const LONG_LIST = 8;
+
+/** Whom the client acts as: the person, or one of their agents, in its workspace. */
+type ActAs = { kind: "person" } | { kind: "agent"; id: string; workspaceId: string };
+
+/** An agent the client may act as, with the workspace it works in. */
+type AgentOption = { agent: Agent; workspace: ConsentOption };
 
 /**
  * Where an OAuth client's authorization request lands: the person signed in
- * chooses the workspace, whom the client acts as and its scopes, then allows
- * or denies it, and the browser goes back to the client either way. A request
- * that does not hold shows its problem, and never goes back to the client on
- * its own: anyone may register one, with any address.
+ * chooses whom the client acts as, how far it reaches and its scopes, then
+ * allows or denies it, and the browser goes back to the client either way. A
+ * request that does not hold shows its problem, and never goes back to the
+ * client on its own: anyone may register one, with any address.
  */
 export function ConsentPage() {
   const search = useSearch({ from: "/_auth/oauth/consent" });
@@ -97,62 +112,116 @@ function RequestProblem({ code }: { code: string }) {
   );
 }
 
-/** Whether a workspace offers the client anything to act as. */
-function offers(option: ConsentOption): boolean {
-  return Boolean(option.person_scopes) || (option.agents_on && option.agents.length > 0);
+/** The person's agents that work, across their workspaces, which the client may act as. */
+function agentOptions(workspaces: readonly ConsentOption[]): AgentOption[] {
+  return workspaces.flatMap((workspace) =>
+    workspace.agents_on ? workspace.agents.map((agent) => ({ agent, workspace })) : [],
+  );
 }
 
-/** The first identity a workspace offers: the person, else their first agent. */
-function firstIdentity(option: ConsentOption | undefined): ActAs | undefined {
-  if (option === undefined) {
-    return undefined;
-  }
-  if (option.person_scopes) {
+/** The first identity offered: the person, else their first agent. */
+function firstIdentity(
+  offer: PersonAccessOffer | undefined,
+  agents: readonly AgentOption[],
+): ActAs | undefined {
+  if (offer !== undefined) {
     return { kind: "person" };
   }
-  const agent = option.agents_on ? option.agents[0] : undefined;
-  return agent === undefined ? undefined : { kind: "agent", id: agent.id };
-}
-
-/** The scopes offered for an identity in a workspace. */
-function offeredFor(option: ConsentOption | undefined, actAs: ActAs | undefined): Scope[] {
-  if (option === undefined || actAs === undefined) {
-    return [];
-  }
-  return actAs.kind === "person" ? (option.person_scopes ?? []) : option.agent_scopes;
+  const first = agents[0];
+  return first === undefined
+    ? undefined
+    : { kind: "agent", id: first.agent.id, workspaceId: first.workspace.id };
 }
 
 /**
- * The scopes ticked to start with: those the client asked for that are
- * offered, or read and write when it asked for none. Read always, as every
- * connection reads.
+ * The workspace ticked to start with: the one the person used last in this
+ * browser, when it is among theirs, else the first by name.
  */
-function startingScopes(asked: readonly Scope[], offered: readonly Scope[]): Set<Scope> {
+function startingWorkspaces(
+  workspaces: readonly ConsentOption[],
+  userId: string | undefined,
+): Set<string> {
+  const last = userId === undefined ? undefined : lastWorkspaceId(userId);
+  const start = workspaces.find((workspace) => workspace.id === last) ?? workspaces[0];
+  return new Set(start === undefined ? [] : [start.id]);
+}
+
+/**
+ * The scopes ticked to start with, or again after the identity or the access
+ * changes: those the client asked for, or read and write when it asked for
+ * none. Read always, as every connection reads. The page shows and sends those
+ * of them the choice offers.
+ */
+function startingScopes(asked: readonly Scope[]): Set<Scope> {
   const wanted: readonly Scope[] = asked.length === 0 ? ["read", "write"] : asked;
-  return new Set<Scope>(["read", ...offered.filter((scope) => wanted.includes(scope))]);
+  return new Set<Scope>(["read", ...wanted]);
+}
+
+/** What the person has chosen to reach, acting as themselves. */
+type Reach = { level: AccessLevel; all: boolean; ticked: ReadonlySet<string> };
+
+/**
+ * The scopes offered acting as the person with `reach`: read and write always,
+ * and admin as the server offers it. With some workspaces, admin comes when
+ * the person owns or administers one of those ticked; the server checks again.
+ */
+function personScopes(
+  offer: PersonAccessOffer,
+  workspaces: readonly ConsentOption[],
+  reach: Reach,
+): Scope[] {
+  if (reach.level === "full") {
+    return offer.full_access_scopes ?? [];
+  }
+  if (reach.all) {
+    return offer.all_workspaces_scopes;
+  }
+  const manages = workspaces.some(
+    (workspace) => reach.ticked.has(workspace.id) && workspace.person_scopes?.includes("admin"),
+  );
+  return SCOPES.filter((scope) => scope !== "admin" || manages);
+}
+
+/** What the admin scope does with the access chosen. */
+function adminHint(reach: Reach, instanceAdmin: boolean): string {
+  if (reach.level === "full") {
+    return instanceAdmin ? copy.adminHints.fullInstance : copy.adminHints.full;
+  }
+  return reach.all ? copy.adminHints.all : copy.adminHints.some;
+}
+
+/** Why no agent is offered, when none is; nothing when one is. */
+function agentsNote(workspaces: readonly ConsentOption[], agents: readonly AgentOption[]): string {
+  if (agents.length > 0 || workspaces.length === 0) {
+    return "";
+  }
+  if (workspaces.some((workspace) => workspace.agents_on)) {
+    return copy.noAgents;
+  }
+  if (workspaces.every((workspace) => workspace.role === "guest")) {
+    return copy.agentsGuest;
+  }
+  return copy.agentsOff;
 }
 
 function ConsentForm({ request, consent }: { request: AuthorizationParams; consent: ConsentInfo }) {
   const me = useQuery(meQuery);
   const approve = useApprove();
   const deny = useDeny();
-  const usable = consent.workspaces.filter(offers);
-  const [workspaceId, setWorkspaceId] = useState(usable[0]?.id ?? "");
-  const option = usable.find((workspace) => workspace.id === workspaceId);
-  const [actAs, setActAs] = useState(() => firstIdentity(option));
-  const offered = offeredFor(option, actAs);
-  const [scopes, setScopes] = useState(() =>
-    startingScopes(consent.requested_scopes, offeredFor(option, firstIdentity(option))),
-  );
+  const offer = consent.person_access ?? undefined;
+  const workspaces = consent.workspaces;
+  const agents = agentOptions(workspaces);
+  const [actAs, setActAs] = useState(() => firstIdentity(offer, agents));
+  const [level, setLevel] = useState<AccessLevel>("workspaces");
+  const [all, setAll] = useState(workspaces.length === 0);
+  const [ticked, setTicked] = useState(() => startingWorkspaces(workspaces, me.data?.id));
+  const [scopes, setScopes] = useState(() => startingScopes(consent.requested_scopes));
   const [leaving, setLeaving] = useState(false);
   const actAsId = useId();
+  const accessId = useId();
   const name = consent.client.name;
   const busy = approve.isPending || deny.isPending || leaving;
 
-  const choose = (next: ActAs | undefined, inWorkspace: ConsentOption | undefined) => {
-    setActAs(next);
-    setScopes(startingScopes(consent.requested_scopes, offeredFor(inWorkspace, next)));
-  };
   const go = ({ redirect_to }: { redirect_to: string }) => {
     setLeaving(true);
     leaveFor(redirect_to);
@@ -165,7 +234,7 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
       </AuthCard>
     );
   }
-  if (usable.length === 0) {
+  if (actAs === undefined) {
     return (
       <AuthCard
         title={copy.noWorkspaceTitle}
@@ -177,6 +246,36 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
     );
   }
 
+  const reach: Reach = { level, all, ticked };
+  const asAgent = actAs.kind === "agent" ? actAs : undefined;
+  const agentWorkspace = workspaces.find((workspace) => workspace.id === asAgent?.workspaceId);
+  const offered: Scope[] =
+    asAgent !== undefined
+      ? (agentWorkspace?.agent_scopes ?? [])
+      : offer === undefined
+        ? []
+        : personScopes(offer, workspaces, reach);
+  const noWorkspace = asAgent === undefined && level === "workspaces" && !all && ticked.size === 0;
+  const full = asAgent === undefined && level === "full";
+
+  const chooseIdentity = (next: ActAs) => {
+    setActAs(next);
+    setScopes(startingScopes(consent.requested_scopes));
+  };
+  const chooseLevel = (next: AccessLevel) => {
+    setLevel(next);
+    setScopes(startingScopes(consent.requested_scopes));
+  };
+  const tick = (id: string, on: boolean) =>
+    setTicked((current) => {
+      const next = new Set(current);
+      if (on) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
   const toggle = (scope: Scope, on: boolean) =>
     setScopes((current) => {
       const next = new Set(current);
@@ -188,19 +287,27 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
       return next;
     });
   const allow = () => {
-    if (option === undefined || actAs === undefined) {
+    if (noWorkspace) {
       return;
     }
-    approve.mutate(
-      {
-        request,
-        workspace_id: option.id,
-        ...(actAs.kind === "agent" ? { agent_id: actAs.id } : {}),
-        scopes: offered.filter((scope) => scopes.has(scope)),
-      },
-      { onSuccess: go },
-    );
+    const chosen = offered.filter((scope) => scope === "read" || scopes.has(scope));
+    let body: ApproveConsent;
+    if (asAgent !== undefined) {
+      body = { request, workspace_id: asAgent.workspaceId, agent_id: asAgent.id, scopes: chosen };
+    } else if (level === "full") {
+      body = { request, access: "full", scopes: chosen };
+    } else if (all) {
+      body = { request, access: "workspaces", all_workspaces: true, scopes: chosen };
+    } else {
+      const ids = workspaces
+        .filter((workspace) => ticked.has(workspace.id))
+        .map((workspace) => workspace.id);
+      body = { request, access: "workspaces", workspace_ids: ids, scopes: chosen };
+    }
+    approve.mutate(body, { onSuccess: go });
   };
+
+  const note = agentsNote(workspaces, agents);
 
   return (
     <AuthCard
@@ -218,66 +325,95 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
         <p className="text-foreground">{copy.named(name)}</p>
       </Alert>
 
-      <Field label={copy.workspace}>
-        {(control) => (
-          <NativeSelect
-            {...control}
-            name="workspace"
-            value={workspaceId}
+      <fieldset className="grid gap-2" {...(note ? { "aria-describedby": `${actAsId}-note` } : {})}>
+        <legend className="mb-1 text-sm font-medium">{copy.actAs}</legend>
+        {offer && me.data && (
+          <RadioField
+            name={actAsId}
+            checked={actAs.kind === "person"}
             disabled={busy}
-            onChange={(event) => {
-              const next = usable.find((workspace) => workspace.id === event.target.value);
-              setWorkspaceId(event.target.value);
-              choose(firstIdentity(next), next);
-            }}
-          >
-            {usable.map((workspace) => (
-              <option key={workspace.id} value={workspace.id}>
-                {workspace.name}
-              </option>
-            ))}
-          </NativeSelect>
+            label={
+              <span className="flex items-center gap-2">
+                <HueDot hue={me.data.hue} className="size-1.5" />
+                {copy.asMe(me.data.display_name)}
+              </span>
+            }
+            hint={copy.asMeHint}
+            onChoose={() => chooseIdentity({ kind: "person" })}
+          />
         )}
-      </Field>
+        {agents.map(({ agent, workspace }) => (
+          <RadioField
+            key={agent.id}
+            name={actAsId}
+            checked={asAgent?.id === agent.id}
+            disabled={busy}
+            label={
+              <span className="flex items-center gap-2">
+                <HueDot hue={agent.hue} className="size-1.5" />
+                {copy.asAgent(agent.name, workspace.name)}
+              </span>
+            }
+            hint={copy.asAgentHint}
+            onChoose={() =>
+              chooseIdentity({ kind: "agent", id: agent.id, workspaceId: workspace.id })
+            }
+          />
+        ))}
+        {note && (
+          <p id={`${actAsId}-note`} className="text-xs text-muted-foreground">
+            {note}
+          </p>
+        )}
+      </fieldset>
 
-      {option && (
-        <fieldset className="grid gap-2" aria-describedby={`${actAsId}-note`}>
-          <legend className="mb-1 text-sm font-medium">{copy.actAs}</legend>
-          {option.person_scopes && me.data && (
-            <IdentityChoice
-              name={actAsId}
-              checked={actAs?.kind === "person"}
+      {asAgent === undefined && offer && (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-sm font-medium">{copy.access}</legend>
+          <RadioField
+            name={accessId}
+            checked={level === "workspaces"}
+            disabled={busy}
+            label={copy.workspaceAccess}
+            hint={copy.workspaceAccessHint}
+            onChoose={() => chooseLevel("workspaces")}
+          />
+          {level === "workspaces" && (
+            <WorkspaceChoice
+              workspaces={workspaces}
+              all={all}
+              ticked={ticked}
+              busy={busy}
+              missingId={`${accessId}-missing`}
+              missing={noWorkspace}
+              onAll={setAll}
+              onTick={tick}
+            />
+          )}
+          {offer.full_access_scopes && (
+            <RadioField
+              name={accessId}
+              checked={level === "full"}
               disabled={busy}
               label={
                 <span className="flex items-center gap-2">
-                  <HueDot hue={me.data.hue} className="size-1.5" />
-                  {copy.asMe(me.data.display_name)}
+                  <TriangleAlert aria-hidden className="size-3.5 text-bad" />
+                  {copy.fullAccess}
                 </span>
               }
-              hint={copy.asMeHint}
-              onChoose={() => choose({ kind: "person" }, option)}
+              hint={copy.fullAccessHint}
+              onChoose={() => chooseLevel("full")}
             />
           )}
-          {option.agents_on &&
-            option.agents.map((agent) => (
-              <IdentityChoice
-                key={agent.id}
-                name={actAsId}
-                checked={actAs?.kind === "agent" && actAs.id === agent.id}
-                disabled={busy}
-                label={
-                  <span className="flex items-center gap-2">
-                    <HueDot hue={agent.hue} className="size-1.5" />
-                    {copy.asAgent(agent.name)}
-                  </span>
-                }
-                hint={copy.asAgentHint}
-                onChoose={() => choose({ kind: "agent", id: agent.id }, option)}
-              />
-            ))}
-          <p id={`${actAsId}-note`} className="text-xs text-muted-foreground empty:hidden">
-            {agentsNote(option)}
-          </p>
+          {full && (
+            <Alert tone="caution" live="polite">
+              <AlertTitle>{copy.fullAccessTitle}</AlertTitle>
+              <AlertDescription>
+                <p className="text-foreground">{copy.fullAccessExceptions}</p>
+                {offer.instance_admin && <p>{copy.fullAccessAdmin}</p>}
+              </AlertDescription>
+            </Alert>
+          )}
         </fieldset>
       )}
 
@@ -287,7 +423,11 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
           <CheckboxField
             key={scope}
             label={copy.scopeNames[scope]}
-            hint={copy.scopeHints[scope]}
+            hint={
+              scope === "admin" && asAgent === undefined
+                ? adminHint(reach, offer?.instance_admin ?? false)
+                : copy.scopeHints[scope]
+            }
             checked={scope === "read" || scopes.has(scope)}
             disabled={scope === "read" || busy}
             onCheckedChange={(on) => toggle(scope, on)}
@@ -307,60 +447,96 @@ function ConsentForm({ request, consent }: { request: AuthorizationParams; conse
         >
           {deny.isPending ? copy.denying : copy.deny}
         </Button>
-        <Button className="flex-1" disabled={busy || actAs === undefined} onClick={allow}>
-          {approve.isPending ? copy.allowing : copy.allow}
+        <Button
+          className="flex-1"
+          disabled={busy || noWorkspace}
+          {...(noWorkspace ? { "aria-describedby": `${accessId}-missing` } : {})}
+          onClick={allow}
+        >
+          {approve.isPending ? copy.allowing : full ? copy.allowFull : copy.allow}
         </Button>
       </div>
     </AuthCard>
   );
 }
 
-/** What the identities of a workspace leave to say: why no agent is offered, if none is. */
-function agentsNote(option: ConsentOption): string {
-  if (option.agents_on) {
-    return option.agents.length === 0 ? copy.noAgents : "";
-  }
-  return option.role === "guest" ? copy.agentsGuest : copy.agentsOff;
-}
-
-/** One identity to act as, a radio with its label and hint. */
-function IdentityChoice({
-  name,
-  checked,
-  disabled,
-  label,
-  hint,
-  onChoose,
+/**
+ * The workspaces of workspace access: all of them, now and later, which ticks
+ * and locks the list, or those ticked. A person in no workspace yet may still
+ * choose all of them, to connect for later.
+ */
+function WorkspaceChoice({
+  workspaces,
+  all,
+  ticked,
+  busy,
+  missingId,
+  missing,
+  onAll,
+  onTick,
 }: {
-  name: string;
-  checked: boolean;
-  disabled: boolean;
-  label: ReactNode;
-  hint: string;
-  onChoose: () => void;
+  workspaces: readonly ConsentOption[];
+  all: boolean;
+  ticked: ReadonlySet<string>;
+  busy: boolean;
+  missingId: string;
+  missing: boolean;
+  onAll: (on: boolean) => void;
+  onTick: (id: string, on: boolean) => void;
 }) {
-  const id = useId();
+  const noneId = useId();
+  const describedBy = [workspaces.length === 0 ? noneId : "", missing ? missingId : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div className="flex min-h-(--tap) items-start gap-3">
-      <input
-        id={id}
-        type="radio"
-        name={name}
-        checked={checked}
-        disabled={disabled}
-        onChange={onChoose}
-        aria-describedby={`${id}-hint`}
-        className="mt-[calc((var(--tap)-1rem)/2)] size-4 accent-primary"
+    <fieldset
+      className="ml-7 grid gap-1"
+      {...(describedBy === "" ? {} : { "aria-describedby": describedBy })}
+    >
+      <legend className="mb-1 text-sm font-medium">{copy.workspaces}</legend>
+      <CheckboxField
+        label={copy.allWorkspaces}
+        hint={copy.allWorkspacesHint}
+        checked={all}
+        disabled={busy}
+        onCheckedChange={onAll}
       />
-      <div className="grid min-h-(--tap) content-center gap-0.5">
-        <label htmlFor={id} className="cursor-pointer text-sm font-medium">
-          {label}
-        </label>
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-          {hint}
+      {workspaces.length === 0 ? (
+        <p id={noneId} className="text-xs text-muted-foreground">
+          {copy.noWorkspaceYet}
         </p>
-      </div>
-    </div>
+      ) : (
+        <div
+          className={cn(
+            "grid gap-1",
+            workspaces.length > LONG_LIST &&
+              "max-h-[calc(var(--tap)*8)] overflow-y-auto overscroll-contain rounded-md border border-border px-2",
+          )}
+        >
+          {workspaces.map((workspace) => (
+            <CheckboxField
+              key={workspace.id}
+              label={
+                <span className="flex items-center gap-2">
+                  <HueDot hue={workspace.hue} className="size-1.5" />
+                  {workspace.name}
+                </span>
+              }
+              hint={strings.roles[workspace.role]}
+              checked={all || ticked.has(workspace.id)}
+              disabled={all || busy}
+              onCheckedChange={(on) => onTick(workspace.id, on)}
+            />
+          ))}
+        </div>
+      )}
+      {missing && (
+        <p id={missingId} className="flex items-start gap-1.5 text-sm text-bad">
+          <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+          {copy.chooseWorkspace}
+        </p>
+      )}
+    </fieldset>
   );
 }
 

@@ -6,7 +6,11 @@ import { keys } from "./keys";
 export type AuthorizationParams = Schemas["AuthorizationParams"];
 export type ConsentInfo = Schemas["ConsentInfo"];
 export type ConsentOption = Schemas["ConsentOption"];
+export type PersonAccessOffer = Schemas["PersonAccessOffer"];
+export type ApproveConsent = Schemas["ApproveConsent"];
 export type ConnectedApp = Schemas["ConnectedAppInfo"];
+export type AccessLevel = Schemas["AccessLevel"];
+export type NarrowApp = Schemas["NarrowApp"];
 
 /** The parameters of an authorization request the consent page reads from its address. */
 export const AUTHORIZATION_PARAMS = [
@@ -39,8 +43,7 @@ export function consentQuery(request: AuthorizationParams) {
 export function useApprove() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: Schemas["ApproveConsent"]) =>
-      call(api.POST("/api/v1/oauth/consent/approve", { body })),
+    mutationFn: (body: ApproveConsent) => call(api.POST("/api/v1/oauth/consent/approve", { body })),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.connectedApps }),
   });
 }
@@ -66,6 +69,33 @@ export function useDisconnectApp() {
     mutationFn: (id: string) =>
       send(api.DELETE("/api/v1/account/connected-apps/{id}", { params: { path: { id } } })),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.connectedApps }),
+  });
+}
+
+/**
+ * Narrows what a connected app may do, at once for every token of it: the
+ * whole new state, the same or less than it has. Giving it more goes through
+ * the consent page.
+ */
+export function useNarrowApp() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: NarrowApp }) =>
+      call(
+        api.PUT("/api/v1/account/connected-apps/{id}/access", {
+          params: { path: { id } },
+          body,
+        }),
+      ),
+    onSuccess: (app) => {
+      queryClient.setQueryData<ConnectedApp[]>(keys.connectedApps, (apps) =>
+        apps?.map((listed) => (listed.id === app.id ? app : listed)),
+      );
+      void queryClient.invalidateQueries({ queryKey: keys.connectedApps });
+      if (app.workspace) {
+        void queryClient.invalidateQueries({ queryKey: keys.workspaceApps(app.workspace.id) });
+      }
+    },
   });
 }
 

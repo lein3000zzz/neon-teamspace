@@ -196,6 +196,9 @@ settings:
   oauth:
     # Whether MCP clients and other programs may register themselves with the OAuth server.
     # registration: true
+    # People may give a client acting as them full access: their account and every workspace
+    # of theirs, but for what only a browser session does. Changes from a browser alone.
+    # full_access: true
     # How long an access token works, and a refresh token if not exchanged first.
     # access_token_ttl: 1h
     # refresh_token_ttl: 30d

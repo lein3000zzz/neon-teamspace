@@ -162,6 +162,72 @@ async fn a_workspace_has_one_default_teamspace(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn roles_and_teamspaces_of_several_workspaces_read_as_those_of_each(pool: PgPool) {
+    let ada = user(&pool, "ada@example.com").await;
+    let (design, ops, lab) = (workspace("design"), workspace("ops"), workspace("lab"));
+    for made in [&design, &ops, &lab] {
+        workspaces::insert(&pool, made).await.expect("saved");
+        for access in [TeamspaceAccess::Default, TeamspaceAccess::Open] {
+            teamspaces::insert(&pool, &teamspace(made.id, access))
+                .await
+                .expect("saved");
+        }
+    }
+    workspaces::add_member(&pool, design.id, ada, WorkspaceRole::Admin, now())
+        .await
+        .expect("added");
+    workspaces::add_member(&pool, ops.id, ada, WorkspaceRole::Guest, now())
+        .await
+        .expect("added");
+    let team = teamspaces::list_with_membership(&pool, ops.id, ada)
+        .await
+        .expect("listed")[1]
+        .0
+        .clone();
+    teamspaces::add_member(&pool, &team, ada, TeamspaceRole::Member, now())
+        .await
+        .expect("added");
+
+    let ids = [design.id, ops.id, lab.id];
+    let roles = workspaces::member_roles(&pool, &ids, ada)
+        .await
+        .expect("read");
+    let mut each = Vec::new();
+    for id in ids {
+        if let Some(role) = workspaces::member_role(&pool, id, ada).await.expect("read") {
+            each.push((id, role));
+        }
+    }
+    each.sort_by_key(|(id, _)| *id);
+    assert_eq!(roles, each);
+    assert_eq!(roles.len(), 2, "none in a workspace Ada is not in");
+
+    let together = teamspaces::list_with_membership_in(&pool, &ids, ada)
+        .await
+        .expect("listed");
+    let mut one_by_one = Vec::new();
+    let mut by_workspace = ids;
+    by_workspace.sort();
+    for id in by_workspace {
+        one_by_one.extend(
+            teamspaces::list_with_membership(&pool, id, ada)
+                .await
+                .expect("listed")
+                .into_iter()
+                .map(|(teamspace, role, _)| (teamspace, role)),
+        );
+    }
+    assert_eq!(together, one_by_one);
+    assert_eq!(together.len(), 6);
+    assert!(
+        teamspaces::list_with_membership_in(&pool, &[], ada)
+            .await
+            .expect("listed")
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn an_account_is_in_a_workspace_and_a_teamspace_once(pool: PgPool) {
     let ada = user(&pool, "ada@example.com").await;
     let design = workspace("design");

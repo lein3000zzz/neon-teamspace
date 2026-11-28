@@ -18,6 +18,9 @@ pub enum WorkspaceError {
     NotFound(&'static str),
     #[error("{0}")]
     Forbidden(&'static str),
+    /// What belongs to the account, refused to a token inside workspaces.
+    #[error("{0}")]
+    TokenBound(&'static str),
     #[error("no account here has this address: invitations only go to existing accounts")]
     NoAccount,
     #[error("this account is in the workspace already")]
@@ -57,6 +60,7 @@ impl WorkspaceError {
             Self::InvalidInput(_) => "invalid_input",
             Self::NotFound(_) => "not_found",
             Self::Forbidden(_) => "forbidden",
+            Self::TokenBound(_) => "token_bound",
             Self::NoAccount => "no_account",
             Self::AlreadyMember => "already_member",
             Self::AlreadyInvited => "already_invited",

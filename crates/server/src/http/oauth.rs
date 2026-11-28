@@ -11,8 +11,9 @@
 //!   browser to the web app's consent page, or there with the problem; the page asks what
 //!   it offers and sends the person's answer, from the session alone, in the API's error
 //!   shape.
-//! - **Connected apps**: a person's own, on the account's routes, and those acting as a
-//!   workspace's agents, for the people who may see and revoke agents' tokens.
+//! - **Connected apps**: a person's own, on the account's routes, each with how far it
+//!   reaches, which the person narrows from a browser; and those acting as a workspace's
+//!   agents, for the people who may see and revoke agents' tokens.
 //!
 //! The URLs the metadata and every authorization response name come from
 //! `server.public_url`; without it, from the scheme and host each request was sent to.
@@ -32,13 +33,14 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use neon_app::oauth::{
-    Approval, ConnectedApp, Consent, ConsentWorkspace, IssuedTokens, OAuthError, TokenRequest,
+    Approval, ConnectedApp, Consent, ConsentWorkspace, IssuedTokens, Narrowing, OAuthError,
+    PersonAccess, TokenRequest,
 };
 use neon_domain::oauth::{
-    API_RESOURCE_METADATA_PATH, Audience, AuthMethod, AuthorizationRequest, CONSENT_PATH,
-    ClientMetadata, Endpoints, ErrorCode, GRANT_TYPES, Identity, MCP_RESOURCE_METADATA_PATH,
-    REGISTER_PATH, RESOURCE_METADATA_PATH, RESPONSE_TYPES, REVOKE_PATH, SERVER_METADATA_PATH,
-    TOKEN_PATH, scope_text,
+    API_RESOURCE_METADATA_PATH, AccessChoice, Audience, AuthMethod, AuthorizationRequest,
+    CONSENT_PATH, ClientMetadata, Endpoints, ErrorCode, GRANT_TYPES, Identity, Level,
+    MCP_RESOURCE_METADATA_PATH, REGISTER_PATH, RESOURCE_METADATA_PATH, RESPONSE_TYPES, REVOKE_PATH,
+    SERVER_METADATA_PATH, TOKEN_PATH, scope_text,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -47,7 +49,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::agents::Agent;
-use super::dto::{Person, Scope, WorkspaceRole};
+use super::dto::{AccessLevel, Person, Scope, WorkspaceRole};
 use super::error::{ApiError, ErrorBody};
 use super::extract::{Json, Path, Query};
 use super::principal::{Account, Authenticated};
@@ -277,6 +279,7 @@ impl IntoResponse for Protocol {
             }
             OAuthError::Request(_)
             | OAuthError::Scopes(_)
+            | OAuthError::Access(_)
             | OAuthError::IdentityUnavailable(_)
             | OAuthError::Forbidden(_)
             | OAuthError::NotFound(_) => (StatusCode::BAD_REQUEST, error.code()),
@@ -840,6 +843,31 @@ impl From<ConsentWorkspace> for ConsentOption {
     }
 }
 
+/// What acting as the person may reach beyond one workspace.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PersonAccessOffer {
+    /// The scopes for every workspace of theirs, now and later: read, write and admin.
+    pub all_workspaces_scopes: Vec<Scope>,
+    /// The scopes with full access; absent while `oauth.full_access` is off.
+    pub full_access_scopes: Option<Vec<Scope>>,
+    /// The person is an instance admin, whose full access with the admin scope does the
+    /// instance's admin work too.
+    pub instance_admin: bool,
+}
+
+impl From<PersonAccess> for PersonAccessOffer {
+    fn from(offer: PersonAccess) -> Self {
+        let scopes = |scopes: Vec<neon_domain::auth::Scope>| -> Vec<Scope> {
+            scopes.into_iter().map(Scope::from).collect()
+        };
+        Self {
+            all_workspaces_scopes: scopes(offer.all_workspaces_scopes),
+            full_access_scopes: offer.full_access_scopes.map(scopes),
+            instance_admin: offer.instance_admin,
+        }
+    }
+}
+
 /// What the consent page shows.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ConsentInfo {
@@ -854,6 +882,9 @@ pub struct ConsentInfo {
     pub resource: OAuthResource,
     /// The person's workspaces, by name.
     pub workspaces: Vec<ConsentOption>,
+    /// What acting as the person may reach beyond one workspace; absent while
+    /// `mcp.identities` leaves acting as the person out.
+    pub person_access: Option<PersonAccessOffer>,
 }
 
 impl From<Consent> for ConsentInfo {
@@ -877,6 +908,7 @@ impl From<Consent> for ConsentInfo {
                 .into_iter()
                 .map(ConsentOption::from)
                 .collect(),
+            person_access: consent.person_access.map(PersonAccessOffer::from),
         }
     }
 }
@@ -888,9 +920,11 @@ impl From<Consent> for ConsentInfo {
     summary = "What a client asks to be allowed",
     description = "Checks an authorization request again, from the consent page's address, \
                    and says what the page offers: the client, where the browser goes back to, \
-                   and each of the person's workspaces with whom the client may act as there, \
-                   the person or one of their agents that works, and with which scopes. Only \
-                   reads. From a browser session alone.",
+                   each of the person's workspaces with whom the client may act as there, the \
+                   person or one of their agents that works, and with which scopes, and what \
+                   acting as the person may reach beyond one workspace: every workspace, or \
+                   full access while `oauth.full_access` is on. Only reads. From a browser \
+                   session alone.",
     request_body = AuthorizationParams,
     responses(
         (status = OK, description = "What the page offers.", body = ConsentInfo),
@@ -919,14 +953,56 @@ pub(super) async fn read_consent(
 #[serde(deny_unknown_fields)]
 pub struct ApproveConsent {
     pub request: AuthorizationParams,
-    /// The workspace the client acts in.
-    pub workspace_id: Uuid,
-    /// One of the person's agents there that the client acts as; absent, it acts as the
-    /// person.
+    /// One workspace, as before: the agent's, or the person's one workspace.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+    /// Workspace access to these, acting as the person: at least one. Not with
+    /// `workspace_id`.
+    #[serde(default)]
+    pub workspace_ids: Option<Vec<Uuid>>,
+    /// Workspace access to every workspace of the person's, now and later.
+    #[serde(default)]
+    pub all_workspaces: bool,
+    /// `workspaces`, the default, or `full`: wherever the person may, but for what only a
+    /// browser session does.
+    #[serde(default)]
+    pub access: Option<AccessLevel>,
+    /// One of the person's agents in `workspace_id` that the client acts as; absent, it
+    /// acts as the person.
     #[serde(default)]
     pub agent_id: Option<Uuid>,
-    /// Some of the scopes offered for that identity.
+    /// Some of the scopes offered for that identity and access.
     pub scopes: Vec<String>,
+}
+
+impl ApproveConsent {
+    /// What the person chose, or `invalid_access` for a body naming one workspace and
+    /// several.
+    fn approval(self) -> Result<(AuthorizationParams, Approval), ApiError> {
+        let workspace_ids = match (self.workspace_id, self.workspace_ids) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_access",
+                    "name workspace_id for one workspace, or workspace_ids for several, not \
+                     both",
+                ));
+            }
+            (Some(one), None) => vec![one],
+            (None, Some(several)) => several,
+            (None, None) => Vec::new(),
+        };
+        let approval = Approval {
+            identity: self.agent_id.map_or(Identity::Person, Identity::Agent),
+            access: AccessChoice {
+                level: self.access.map_or(Level::Workspaces, Level::from),
+                all_workspaces: self.all_workspaces,
+                workspace_ids,
+            },
+            scopes: self.scopes,
+        };
+        Ok((self.request, approval))
+    }
 }
 
 /// The person's refusal: the request.
@@ -948,18 +1024,23 @@ pub struct ConsentDecision {
     path = "/oauth/consent/approve",
     tag = "oauth",
     summary = "Allow a client",
-    description = "Grants the client what the person chose, from a browser session alone: the \
-                   workspace, whom it acts as, the person or one of their agents that works \
-                   there, and scopes among those offered. Consenting again to the same client, \
-                   workspace and identity replaces the grant's scopes. Answers where to send the \
-                   browser: the client's redirect URI with a code that works once, within a \
+    description = "Grants the client what the person chose, from a browser session alone: whom \
+                   it acts as, the person or one of their agents that works, how far it reaches, \
+                   and scopes among those offered. An agent works in its workspace, \
+                   `workspace_id`. The person gives workspace access to one workspace \
+                   (`workspace_id`), to several (`workspace_ids`) or to every workspace of \
+                   theirs, now and later (`all_workspaces`), or full access (`access: full`). \
+                   Consenting again to the same client, identity and one workspace replaces that \
+                   grant's scopes; to more than one workspace, all or full access, it replaces \
+                   the access and scopes of the client's one wider grant. Answers where to send \
+                   the browser: the client's redirect URI with a code that works once, within a \
                    minute, with the request's PKCE verifier.",
     request_body = ApproveConsent,
     responses(
         (status = OK, description = "Where the browser goes.", body = ConsentDecision),
-        (status = BAD_REQUEST, description = "The request's problem, as for /oauth/consent, or invalid_scope.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "The request's problem, as for /oauth/consent; invalid_scope; or invalid_access: no workspace chosen, workspace_id with workspace_ids, full access or all workspaces naming workspaces, or an agent given more than its workspace.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
-        (status = FORBIDDEN, description = "forbidden, or identity_unavailable: acting as that identity is off, or the agent does not work.", body = ErrorBody),
+        (status = FORBIDDEN, description = "forbidden; identity_unavailable: acting as that identity is off, or the agent does not work; or access_unavailable: full access is turned off.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: no such workspace or agent.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
@@ -971,14 +1052,10 @@ pub(super) async fn approve_consent(
     Base(base): Base,
     Json(body): Json<ApproveConsent>,
 ) -> Result<Json<ConsentDecision>, ApiError> {
-    let approval = Approval {
-        workspace_id: body.workspace_id,
-        identity: body.agent_id.map_or(Identity::Person, Identity::Agent),
-        scopes: body.scopes,
-    };
+    let (request, approval) = body.approval()?;
     let redirect_to = state
         .oauth
-        .approve(&principal, &body.request.into(), &approval, &base)
+        .approve(&principal, &request.into(), &approval, &base)
         .await?;
     Ok(Json(ConsentDecision { redirect_to }))
 }
@@ -1031,13 +1108,40 @@ pub struct ConnectedBy {
     pub display_name: String,
 }
 
-/// A client a person connected: one workspace, one identity, some scopes.
+/// A workspace a connected app names, by name.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct AppWorkspaceIn {
+    pub id: Uuid,
+    #[schema(example = "Design")]
+    pub name: String,
+    #[schema(example = "design")]
+    pub slug: String,
+    /// Whoever connected it is in it now.
+    pub connected_by_in: bool,
+}
+
+/// How far a connected app reaches.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct AppAccess {
+    pub level: AccessLevel,
+    /// Every workspace whoever connected it is in, now and later.
+    pub all_workspaces: bool,
+    /// The workspaces it names, for workspace access to some, by name.
+    pub workspaces: Vec<AppWorkspaceIn>,
+}
+
+/// A client a person connected: one identity, how far it reaches, some scopes.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ConnectedAppInfo {
     /// The grant's id, to revoke it by.
     pub id: Uuid,
     pub client: ConsentClient,
-    pub workspace: AppWorkspace,
+    /// Its one workspace, for a connection to one: every agent's, and every connection made
+    /// before access levels. Null for one of several workspaces, all, or full access, which
+    /// `access` describes.
+    pub workspace: Option<AppWorkspace>,
+    /// How far it reaches.
+    pub access: AppAccess,
     /// Whom it acts as: the person, or one of their agents.
     pub identity: Person,
     pub connected_by: ConnectedBy,
@@ -1052,8 +1156,9 @@ pub struct ConnectedAppInfo {
     /// When its tokens were last issued or used.
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_used_at: Option<OffsetDateTime>,
-    /// False while whoever connected it is out of its workspace: its tokens are refused
-    /// meanwhile, and work again once they are back.
+    /// False while whoever connected it is in none of the workspaces it names: its tokens
+    /// are refused meanwhile, and work again once they are back. Always true for every
+    /// workspace and full access.
     pub connected_by_in_workspace: bool,
 }
 
@@ -1065,10 +1170,27 @@ impl From<ConnectedApp> for ConnectedAppInfo {
                 id: app.grant.client_id,
                 name: app.client_name,
             },
-            workspace: AppWorkspace {
-                id: app.grant.workspace_id,
-                name: app.workspace_name,
-                slug: app.workspace_slug,
+            workspace: app.workspace.map(|named| AppWorkspace {
+                id: named.id,
+                name: named.name,
+                slug: named.slug,
+            }),
+            access: AppAccess {
+                level: app.grant.access.level().into(),
+                all_workspaces: matches!(
+                    app.grant.access,
+                    neon_domain::oauth::Access::Workspaces(neon_domain::auth::WorkspaceScope::All)
+                ),
+                workspaces: app
+                    .workspaces
+                    .into_iter()
+                    .map(|named| AppWorkspaceIn {
+                        id: named.id,
+                        name: named.name,
+                        slug: named.slug,
+                        connected_by_in: named.person_in,
+                    })
+                    .collect(),
             },
             identity: app.identity.into(),
             connected_by: ConnectedBy {
@@ -1080,7 +1202,7 @@ impl From<ConnectedApp> for ConnectedAppInfo {
             created_at: app.grant.created_at,
             updated_at: app.grant.updated_at,
             last_used_at: app.grant.last_used_at,
-            connected_by_in_workspace: app.person_in_workspace,
+            connected_by_in_workspace: app.person_in_reach,
         }
     }
 }
@@ -1103,8 +1225,9 @@ fn list(apps: Vec<ConnectedApp>) -> Json<ConnectedAppList> {
     tag = "oauth",
     summary = "List the connected apps",
     description = "The clients the person connected over OAuth, as themselves or as their \
-                   agents, each in one workspace with its scopes. Needs a session or an API \
-                   token across the instance with the read scope.",
+                   agents, each with how far it reaches and its scopes. Needs a session, an API \
+                   token across the instance, or an OAuth token with full access, with the \
+                   read scope.",
     responses(
         (status = OK, description = "The connected apps.", body = ConnectedAppList),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
@@ -1144,6 +1267,64 @@ pub(super) async fn disconnect_app(
 ) -> Result<StatusCode, ApiError> {
     state.oauth.disconnect_app(&principal, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What a connected app may do from now on: the whole new state of its access and scopes,
+/// the same or less than it has.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NarrowApp {
+    /// `workspaces` or `full`, as it has or less.
+    pub access: AccessLevel,
+    /// Every workspace of the person's, now and later.
+    #[serde(default)]
+    pub all_workspaces: bool,
+    /// The workspaces it keeps, for workspace access to some: at least one.
+    #[serde(default)]
+    pub workspace_ids: Vec<Uuid>,
+    /// Some of the scopes it has.
+    pub scopes: Vec<String>,
+}
+
+#[utoipa::path(
+    put,
+    path = "/account/connected-apps/{id}/access",
+    tag = "oauth",
+    summary = "Narrow what an app may do",
+    description = "Narrows one of the person's grants at once, for every token of it: from full \
+                   access to every workspace or to some, from every workspace to some, from \
+                   some to fewer, and to fewer scopes. Narrowing to some workspaces from every \
+                   workspace or full access takes workspaces the person is in now. An agent's \
+                   connection narrows its scopes alone. Giving more is the consent page's: \
+                   connect it again from the app. From a browser session alone.",
+    params(("id" = Uuid, Path, description = "The connected app's id.")),
+    request_body = NarrowApp,
+    responses(
+        (status = OK, description = "The connected app as it is now.", body = ConnectedAppInfo),
+        (status = BAD_REQUEST, description = "invalid_access: more than it has, or no workspace left; or invalid_scope: a scope it does not have, or none.", body = ErrorBody),
+        (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
+        (status = FORBIDDEN, description = "forbidden: not a browser session; or token_bound.", body = ErrorBody),
+        (status = NOT_FOUND, description = "not_found: no such connected app, or a workspace the person is not in.", body = ErrorBody),
+        (status = "default", description = "An error.", body = ErrorBody),
+    ),
+    security(("session_cookie" = []))
+)]
+pub(super) async fn narrow_app(
+    State(state): State<AppState>,
+    Account(principal): Account,
+    Path(id): Path<Uuid>,
+    Json(body): Json<NarrowApp>,
+) -> Result<Json<ConnectedAppInfo>, ApiError> {
+    let narrowing = Narrowing {
+        access: AccessChoice {
+            level: body.access.into(),
+            all_workspaces: body.all_workspaces,
+            workspace_ids: body.workspace_ids,
+        },
+        scopes: body.scopes,
+    };
+    let app = state.oauth.narrow_app(&principal, id, &narrowing).await?;
+    Ok(Json(app.into()))
 }
 
 #[utoipa::path(

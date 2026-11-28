@@ -136,6 +136,46 @@ export function CheckboxField({
   );
 }
 
+type RadioFieldProps = {
+  /** The group's name, which every radio of the group shares. */
+  name: string;
+  label: ReactNode;
+  hint: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  onChoose: () => void;
+};
+
+/**
+ * One choice among several, a radio with its label and hint, a full control
+ * height. The radios of a group sit in a fieldset whose legend names them.
+ */
+export function RadioField({ name, label, hint, checked, disabled, onChoose }: RadioFieldProps) {
+  const id = useId();
+  return (
+    <div className="flex min-h-(--tap) items-start gap-3">
+      <input
+        id={id}
+        type="radio"
+        name={name}
+        checked={checked}
+        disabled={disabled ?? false}
+        onChange={onChoose}
+        aria-describedby={`${id}-hint`}
+        className="mt-[calc((var(--tap)-1rem)/2)] size-4 shrink-0 accent-primary"
+      />
+      <div className="grid min-h-(--tap) content-center gap-0.5">
+        <label htmlFor={id} className="cursor-pointer text-sm font-medium">
+          {label}
+        </label>
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /** Moves focus to the first field a submit found wrong, by its name in the form. */
 export function focusFirstInvalid(form: HTMLFormElement, names: readonly string[]) {
   for (const name of names) {

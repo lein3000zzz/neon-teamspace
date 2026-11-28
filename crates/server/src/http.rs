@@ -215,6 +215,7 @@ fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(oauth::deny_consent))
         .routes(routes!(oauth::list_connected_apps))
         .routes(routes!(oauth::disconnect_app))
+        .routes(routes!(oauth::narrow_app))
         .routes(routes!(oauth::list_workspace_apps))
         .routes(routes!(oauth::disconnect_workspace_app))
         .routes(routes!(webhooks::list_webhooks, webhooks::create_webhook))
@@ -287,6 +288,7 @@ fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(comments::mention_candidates))
         .routes(routes!(pages::recent_pages))
         .routes(routes!(search::search_workspace))
+        .routes(routes!(search::search_everywhere))
         .routes(routes!(pages::teamspace_pages))
         .routes(routes!(pages::private_pages))
         .routes(routes!(pages::shared_pages))
@@ -325,6 +327,7 @@ fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(database_rows::move_row))
         .routes(routes!(database_rows::claim_row))
         .routes(routes!(database_rows::list_tasks))
+        .routes(routes!(database_rows::list_all_tasks))
         .routes(routes!(transfer::export_page))
         .routes(routes!(transfer::export_teamspace))
         .routes(routes!(files::read_file))
@@ -523,7 +526,11 @@ mod history_tests;
 #[cfg(test)]
 mod incoming_tests;
 #[cfg(test)]
+mod mcp_access_tests;
+#[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod oauth_access_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]

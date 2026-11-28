@@ -77,7 +77,7 @@ impl AuthService {
         workspace_id: Option<Uuid>,
     ) -> Result<(Secret, ApiToken), AuthError> {
         self.observe("create_api_token", async {
-            require_session(principal)?;
+            require_session(principal, "create_api_token")?;
             let holder = match workspace_id {
                 None => TokenHolder::Account {
                     role: principal.user.role,
@@ -130,7 +130,7 @@ impl AuthService {
     /// browser session.
     pub async fn revoke_api_token(&self, principal: &Principal, id: Uuid) -> Result<(), AuthError> {
         self.observe("revoke_api_token", async {
-            require_session(principal)?;
+            require_session(principal, "revoke_api_token")?;
             if !api_tokens::delete(self.pool(), principal.user.id, id).await? {
                 return Err(AuthError::NotFound("no such token"));
             }

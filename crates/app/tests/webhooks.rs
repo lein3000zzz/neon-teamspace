@@ -568,7 +568,8 @@ async fn integration(t: &Team, id: Uuid) -> Principal {
             id: Uuid::now_v7(),
             name: "hook".to_owned(),
             scopes: vec![Scope::Read, Scope::Write],
-            workspace_id: Some(t.workspace),
+            reach: neon_domain::auth::Reach::workspace(t.workspace),
+            grant_id: None,
         },
     }
 }

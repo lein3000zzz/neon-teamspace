@@ -1,12 +1,14 @@
 //! The search and history use cases' RED metrics and spans, and the rule that no query, but
 //! for its length, and nothing a page holds reaches a log line or a span: searching, a
 //! refused search, and a version listed, compared and restored, all traced and logged at
-//! every level.
+//! every level. And the statements a read across workspaces runs, which sqlx logs: as many
+//! for six workspaces as for two.
 
 mod support;
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use metrics::{SharedString, Unit};
@@ -22,10 +24,11 @@ use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use sqlx::PgPool;
 use support::Harness;
-use tracing_subscriber::Layer as _;
+use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::FmtSpan;
-use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use uuid::Uuid;
 
 /// What the page holds, and what is searched for: neither may be logged.
 const CONTENT: &str = "A quietly kept sentence";
@@ -51,6 +54,24 @@ impl<'a> MakeWriter<'a> for Capture {
 
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
+    }
+}
+
+/// Counts the statements sqlx logs as it runs them.
+#[derive(Clone, Default)]
+struct Statements(Arc<AtomicUsize>);
+
+impl Statements {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Statements {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -208,4 +229,45 @@ async fn search_and_history_are_measured_and_traced_without_what_they_read(pool:
     for secret in ["quietly", "kept sentence"] {
         assert!(!everything.contains(secret), "{secret} was logged");
     }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_read_across_workspaces_runs_as_many_statements_for_six_as_for_two(pool: PgPool) {
+    let statements = Statements::default();
+    let subscriber = tracing_subscriber::registry().with(statements.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let h = Harness::new(pool).await;
+    let ada = h.person("ada@example.com").await;
+    let mut workspaces = Vec::new();
+    for n in 0..6 {
+        workspaces.push(h.workspace(&ada, &format!("Space {n}")).await.workspace.id);
+    }
+    let search = SearchService::builder(h.pool.clone()).build();
+    let searched = async |ids: &[Uuid]| {
+        let before = statements.count();
+        search
+            .search_across(
+                &ada,
+                ids,
+                SearchInput {
+                    query: QUERY.to_owned(),
+                    ..SearchInput::default()
+                },
+            )
+            .await
+            .expect("searched");
+        statements.count() - before
+    };
+    let two = searched(&workspaces[..2]).await;
+    assert!(two > 0, "sqlx logs each statement");
+    assert_eq!(searched(&workspaces).await, two);
+    let listed = async |ids: &[Uuid]| {
+        let before = statements.count();
+        h.databases.tasks_across(&ada, ids).await.expect("listed");
+        statements.count() - before
+    };
+    let two = listed(&workspaces[..2]).await;
+    assert!(two > 0, "sqlx logs each statement");
+    assert_eq!(listed(&workspaces).await, two);
 }

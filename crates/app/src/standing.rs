@@ -3,6 +3,8 @@
 //! too. Use cases read it, then ask the rules about a resource as the principal stands to
 //! it and as the owner does, which for people is the same resource.
 
+use std::collections::HashMap;
+
 use neon_domain::auth::Principal;
 use neon_domain::workspaces::permissions::members_hidden;
 use neon_domain::workspaces::{
@@ -77,6 +79,35 @@ impl Standing {
             None => None,
         };
         Ok(Self::new(principal, workspace_id, role, owner_role))
+    }
+
+    /// Reads the roles in each of `workspace_ids` on `conn`, in as many statements however
+    /// many there are: the principal's standing in each, in their order.
+    pub(crate) async fn read_many(
+        conn: &mut PgConnection,
+        principal: &Principal,
+        workspace_ids: &[Uuid],
+    ) -> sqlx::Result<Vec<(Uuid, Self)>> {
+        let roles: HashMap<Uuid, WorkspaceRole> =
+            workspaces::member_roles(&mut *conn, workspace_ids, principal.user.id)
+                .await?
+                .into_iter()
+                .collect();
+        let owner_roles: HashMap<Uuid, WorkspaceRole> = match owner_of(principal) {
+            Some(owner) => workspaces::member_roles(&mut *conn, workspace_ids, owner)
+                .await?
+                .into_iter()
+                .collect(),
+            None => HashMap::new(),
+        };
+        Ok(workspace_ids
+            .iter()
+            .map(|id| {
+                let role = roles.get(id).copied();
+                let owner_role = owner_roles.get(id).copied();
+                (*id, Self::new(principal, *id, role, owner_role))
+            })
+            .collect())
     }
 
     /// The principal's role, as the rules see it.

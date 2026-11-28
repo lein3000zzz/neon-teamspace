@@ -351,6 +351,27 @@ pub async fn member_role(
     .transpose()
 }
 
+/// The user's role in each of `workspace_ids` they are in, by workspace: one statement for
+/// however many.
+pub async fn member_roles(
+    executor: impl PgExecutor<'_>,
+    workspace_ids: &[Uuid],
+    user_id: Uuid,
+) -> sqlx::Result<Vec<(Uuid, WorkspaceRole)>> {
+    sqlx::query!(
+        "SELECT workspace_id, role FROM workspace_members
+         WHERE workspace_id = ANY($1) AND user_id = $2
+         ORDER BY workspace_id",
+        workspace_ids,
+        user_id,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| Ok((row.workspace_id, parse_role(&row.role)?)))
+    .collect()
+}
+
 pub async fn set_member_role(
     executor: impl PgExecutor<'_>,
     workspace_id: Uuid,

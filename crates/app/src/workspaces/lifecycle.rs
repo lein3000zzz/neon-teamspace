@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     AccessChange, Membership, NO_WORKSPACE, WorkspaceError, WorkspaceService, locked_membership,
-    membership,
+    membership, noted, require_account,
 };
 use crate::standing::Standing;
 
@@ -85,6 +85,7 @@ impl WorkspaceService {
             Standing::instance(principal)
                 .authorize_same(Action::CreateWorkspace, instance)
                 .map_err(|denied| WorkspaceError::denied(denied, NO_WORKSPACE))?;
+            require_account(principal)?;
             let name = check_name(&new.name).map_err(WorkspaceError::invalid)?;
             let icon = match new.icon {
                 Some(icon) => check_icon(&icon).map_err(WorkspaceError::invalid)?,
@@ -176,8 +177,12 @@ impl WorkspaceService {
         self.changed(AccessChange::Agents);
     }
 
-    /// Whether the principal may create a workspace now, as `workspaces.creation` says.
+    /// Whether the principal may create a workspace now, as `workspaces.creation` says: never
+    /// with a token inside workspaces, which the account's routes refuse.
     pub fn may_create_workspace(&self, principal: &Principal) -> bool {
+        if !principal.account_wide() {
+            return false;
+        }
         let instance = Resource::Instance {
             creation: self.creation(),
         };
@@ -187,7 +192,7 @@ impl WorkspaceService {
     }
 
     /// The workspaces the principal is in, with their role in each as the rules see it, by
-    /// name: for a token bound to a workspace, that one alone.
+    /// name: for a token inside workspaces, those it reaches alone.
     pub async fn list_workspaces(
         &self,
         principal: &Principal,
@@ -307,7 +312,11 @@ impl WorkspaceService {
         self.observe("delete_workspace", async {
             let mut tx = self.pool().begin().await?;
             let membership = locked_membership(&mut tx, principal, id).await?;
-            membership.check(Action::DeleteWorkspace)?;
+            noted(
+                principal,
+                "delete_workspace",
+                membership.check(Action::DeleteWorkspace),
+            )?;
             if confirm_name.trim() != membership.workspace.name {
                 return Err(WorkspaceError::ConfirmationMismatch);
             }

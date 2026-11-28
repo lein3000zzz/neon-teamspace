@@ -395,6 +395,11 @@ describe("the agents of a workspace", () => {
       id: "0193a5b2-0000-7000-8000-00000000e003",
       client: { id: "0193a5b2-0000-7000-8000-00000000d003", name: "Hermes" },
       workspace: { id: ID, name: "Design", slug: "design" },
+      access: {
+        level: "workspaces",
+        all_workspaces: false,
+        workspaces: [{ id: ID, name: "Design", slug: "design", connected_by_in: true }],
+      },
       identity: asPerson(ranger),
       connected_by: { id: people.cy.id, display_name: "Cy" },
       scopes: ["read", "write"],

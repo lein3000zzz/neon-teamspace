@@ -157,9 +157,13 @@ static REPORT_17: std::sync::LazyLock<Vec<String>> =
 /// Long enough for any search here; reaching it means the search reads far too much.
 const LIMIT: Duration = Duration::from_secs(5);
 
+/// The one workspace searched.
+static WORKSPACES: std::sync::LazyLock<Vec<Uuid>> =
+    std::sync::LazyLock::new(|| vec![id(WORKSPACE)]);
+
 fn quarterly() -> Search<'static> {
     Search {
-        workspace_id: id(WORKSPACE),
+        workspace_ids: &WORKSPACES,
         text_search: Some("'quarterly':*"),
         fuzzy: Some("quarterly"),
         words: &QUARTERLY,
@@ -171,7 +175,8 @@ fn quarterly() -> Search<'static> {
 fn guest() -> Scope {
     Scope {
         mine: Side {
-            shares: Some(id(GUS)),
+            user: id(GUS),
+            shares: vec![id(WORKSPACE)],
             ..Side::default()
         },
         owner: None,
@@ -181,14 +186,16 @@ fn guest() -> Scope {
 fn scout() -> Scope {
     Scope {
         mine: Side {
+            user: id(SCOUT),
             teamspaces: vec![id(SMALL)],
-            private: None,
-            shares: Some(id(SCOUT)),
+            private: Vec::new(),
+            shares: vec![id(WORKSPACE)],
         },
         owner: Some(Side {
+            user: id(ADA),
             teamspaces: vec![id(ARCHIVE), id(SMALL)],
-            private: Some(id(ADA)),
-            shares: Some(id(ADA)),
+            private: vec![id(WORKSPACE)],
+            shares: vec![id(WORKSPACE)],
         }),
     }
 }
@@ -200,16 +207,16 @@ async fn plan(pool: &PgPool, scope: &Scope, search: &Search<'_>) -> Json {
     let owner = scope.owner.clone().unwrap_or_default();
     let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {SEARCH_SQL}");
     let explained: Json = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
-        .bind(search.workspace_id)
+        .bind(search.workspace_ids)
         .bind(search.text_search)
         .bind(search.fuzzy)
         .bind(&scope.mine.teamspaces)
-        .bind(scope.mine.private)
-        .bind(scope.mine.shares)
+        .bind(&scope.mine.private)
+        .bind(&scope.mine.shares)
         .bind(scope.owner.is_some())
         .bind(&owner.teamspaces)
-        .bind(owner.private)
-        .bind(owner.shares)
+        .bind(&owner.private)
+        .bind(&owner.shares)
         .bind(search.teamspace_id)
         .bind(search.kind)
         .bind(search.created_by)
@@ -222,6 +229,8 @@ async fn plan(pool: &PgPool, scope: &Scope, search: &Search<'_>) -> Json {
         .bind(SNIPPET_CHARS)
         .bind(SNIPPET_LEAD)
         .bind(FUZZY_THRESHOLD)
+        .bind(scope.mine.user)
+        .bind(scope.owner.as_ref().map(|owner| owner.user))
         .fetch_one(&mut *tx)
         .await
         .expect("explained");
@@ -307,9 +316,10 @@ async fn who_sees_everything_finds_the_best_first_a_part_at_a_time(pool: PgPool)
     seed(&pool).await;
     let ada = Scope {
         mine: Side {
+            user: id(ADA),
             teamspaces: vec![id(ARCHIVE), id(SMALL)],
-            private: Some(id(ADA)),
-            shares: Some(id(ADA)),
+            private: vec![id(WORKSPACE)],
+            shares: vec![id(WORKSPACE)],
         },
         owner: None,
     };

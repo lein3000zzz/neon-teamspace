@@ -83,17 +83,24 @@ impl PageService {
         self.observe("recent_pages", async {
             let mut conn = self.pool().acquire().await?;
             in_workspace(&mut conn, principal, workspace_id).await?;
-            let ids = repo::recent(&mut *conn, workspace_id, RECENT_CANDIDATES).await?;
-            let mut seen = Facts::read(&mut conn, principal, &ids)
-                .await?
-                .seen(principal)?;
-            let mut list: Vec<PageView> = ids
-                .iter()
-                .filter_map(|id| seen.remove(id).flatten())
-                .take(limit.min(MAX_RECENT))
-                .collect();
-            hide_parents(&mut conn, principal, &mut list).await?;
-            Ok(list)
+            recent_in(&mut conn, principal, &[workspace_id], limit).await
+        })
+        .await
+    }
+
+    /// The pages and databases the caller sees in the workspaces of `workspace_ids`, as
+    /// [`recent_pages`](Self::recent_pages) gives them in one: for a connection that works
+    /// in several. Those of a workspace its token does not reach, or that they are not in,
+    /// are not theirs to see.
+    pub async fn recent_pages_across(
+        &self,
+        principal: &Principal,
+        workspace_ids: &[Uuid],
+        limit: usize,
+    ) -> Result<Vec<PageView>, PageError> {
+        self.observe("recent_pages_across", async {
+            let mut conn = self.pool().acquire().await?;
+            recent_in(&mut conn, principal, workspace_ids, limit).await
         })
         .await
     }
@@ -413,6 +420,27 @@ fn trash_cursor(cursor: &str) -> Result<(OffsetDateTime, Uuid), PageError> {
         .ok_or_else(invalid)?;
     let at = OffsetDateTime::from_unix_timestamp_nanos(nanos).map_err(|_| invalid())?;
     Ok((at, Uuid::try_parse(id).map_err(|_| invalid())?))
+}
+
+/// The pages and databases the principal sees in the workspaces of `workspace_ids`, the
+/// most recently changed first, at most `limit` and [`MAX_RECENT`].
+async fn recent_in(
+    conn: &mut PgConnection,
+    principal: &Principal,
+    workspace_ids: &[Uuid],
+    limit: usize,
+) -> Result<Vec<PageView>, PageError> {
+    let ids = repo::recent(&mut *conn, workspace_ids, RECENT_CANDIDATES).await?;
+    let mut seen = Facts::read(&mut *conn, principal, &ids)
+        .await?
+        .seen(principal)?;
+    let mut list: Vec<PageView> = ids
+        .iter()
+        .filter_map(|id| seen.remove(id).flatten())
+        .take(limit.min(MAX_RECENT))
+        .collect();
+    hide_parents(&mut *conn, principal, &mut list).await?;
+    Ok(list)
 }
 
 #[cfg(test)]

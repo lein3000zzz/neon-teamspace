@@ -214,6 +214,43 @@ impl WorkspaceService {
         .await
     }
 
+    /// The workspace of a teamspace the caller may know of, for a connection that works in
+    /// several and finds where to act from the teamspace it is given. One they may not know
+    /// of, or in a workspace its token does not reach, is not found, as one that does not
+    /// exist.
+    pub async fn workspace_of_teamspace(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+    ) -> Result<Uuid, WorkspaceError> {
+        self.observe("workspace_of_teamspace", async {
+            let mut conn = self.pool().acquire().await?;
+            let missing = |error: WorkspaceError| {
+                if error.is_expected() {
+                    WorkspaceError::NotFound(NO_TEAMSPACE)
+                } else {
+                    error
+                }
+            };
+            let teamspace = repo::find(&mut *conn, id)
+                .await?
+                .ok_or(WorkspaceError::NotFound(NO_TEAMSPACE))?;
+            let context = self
+                .context(
+                    &mut conn,
+                    principal,
+                    teamspace.workspace_id,
+                    id,
+                    Read::Plain,
+                )
+                .await
+                .map_err(missing)?;
+            context.check(Action::SeeTeamspace).map_err(missing)?;
+            Ok(teamspace.workspace_id)
+        })
+        .await
+    }
+
     /// Makes an open, closed or private teamspace, with its creator as its owner.
     pub async fn create_teamspace(
         &self,
