@@ -66,6 +66,13 @@ They are in two places:
 4. Check `GET /api/v1/meta` for the new version, and the server's log for warnings, as
    [What happens](#what-happens) shows.
 
+The server follows the proxy variables in its environment, `HTTPS_PROXY`, `HTTP_PROXY` and
+`NO_PROXY`, those that Docker's client configuration puts in every container included.
+Releases up to 0.2.0 ignored them. If the server's start-up line names a proxy after the
+upgrade, check its `NO_PROXY`, as
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#in-the-compose-stack)
+describes.
+
 ### With the Compose archive
 
 In the directory the [install](/docs/self-hosting/install/#starting-it) unpacked the archive

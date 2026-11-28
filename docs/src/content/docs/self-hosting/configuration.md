@@ -322,9 +322,19 @@ outgoing client may reach, such as `seaweedfs`.
 ### In the Compose stack
 
 The Compose file passes none of these variables to any service, so a proxy exported in the
-shell that runs `docker compose` never reaches the stack. Set them on each service that needs
-them, in a Compose file of your own beside `docker-compose.yml`, such as
-`deployments/docker-compose.proxy.yml`:
+shell that runs `docker compose` never reaches the stack. Docker's own client configuration
+does reach it. `proxies` in `~/.docker/config.json` of the user who runs `docker compose` puts
+these variables in every container Compose creates, and the server follows them. An
+`https://` value there, as Docker's documentation shows for `httpsProxy`, stops the server,
+which takes `http://` proxies alone. After upgrading, check the server's start-up line, as
+[Checking it](#checking-it) shows. If it names a proxy, add the stack's services, such as
+`seaweedfs`, to `noProxy` in that file, or give the server values of its own as below, which
+win over the file's. A [one-click update](/docs/self-hosting/upgrading/#one-click-updates)
+runs Compose in a container of its own, without that file, so the services it recreates lose
+the file's values. Values in a Compose file of your own stay.
+
+To give the stack a proxy, set the variables on each service that needs them, in a Compose
+file of your own beside `docker-compose.yml`, such as `deployments/docker-compose.proxy.yml`:
 
 ```yaml
 services:
