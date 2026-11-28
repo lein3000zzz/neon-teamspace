@@ -8,7 +8,7 @@ use super::value::{Kind, Value};
 const PAGE_HEAD: &str = "\
 ---
 title: Settings
-description: Every runtime setting, with its type, default and environment variable.
+description: Every runtime setting, with its name, type, default and environment variable.
 ---
 
 <!-- Do not edit: change the settings registry and regenerate this page. -->
@@ -34,14 +34,17 @@ a comma-separated list in its environment variable, such as `user,agent`; empty 
 Secret settings, and those that say where a secret goes, such as the mail server, are marked
 *browser session only*: an admin changes them signed in at a browser, never with an API token.
 
-| Key | Type | Default | Environment variable | Description |
-|---|---|---|---|---|
+**Admin > Settings** shows each setting by its name, the first column here, with its key
+beside it and, where the description here is long, a shorter line on what it does.
+
+| Setting | Key | Type | Default | Environment variable | Description |
+|---|---|---|---|---|---|
 ";
 
 impl Registry {
     /// The settings reference as a docs site page: frontmatter, an introduction, then
-    /// one table row per setting in key order, so the same registry always gives the
-    /// same page.
+    /// one table row per setting in key order, with its label and its whole description,
+    /// so the same registry always gives the same page.
     pub fn reference_markdown(&self) -> String {
         let mut out = String::from(PAGE_HEAD);
 
@@ -54,7 +57,8 @@ impl Registry {
             // Writing to a String cannot fail.
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | `{}` | {}{only} |",
+                "| {} | `{}` | {} | {} | `{}` | {}{only} |",
+                escape(def.label()),
                 def.key(),
                 kind_label(def.kind()),
                 default_label(def.default_value()),
@@ -100,48 +104,64 @@ mod tests {
     #[test]
     fn rows_list_key_type_default_env_and_description() {
         let registry = Registry::builder()
-            .define(Definition::string(
-                Key::new("instance.name"),
-                "Neon Teamspace",
-                "The name | shown.",
-            ))
-            .define(Definition::enumeration(
-                Key::new("auth.registration"),
-                &["open", "invite", "closed"],
-                "invite",
-                "Who may sign up.",
-            ))
-            .define(Definition::duration(
-                Key::new("auth.session_idle"),
-                Duration::from_secs(7 * 24 * 3600),
-                "Idle sign-out.",
-            ))
-            .define(Definition::secret(
-                Key::new("mail.password"),
-                "The password.",
-            ))
-            .define(Definition::set(
-                Key::new("mcp.identities"),
-                &["user", "agent"],
-                &["user", "agent"],
-                "Modes.",
-            ))
+            .define(
+                Definition::string(
+                    Key::new("instance.name"),
+                    "Neon Teamspace",
+                    "The name | shown, and more besides.",
+                )
+                .with_label("Instance name")
+                .with_summary("The name."),
+            )
+            .define(
+                Definition::enumeration(
+                    Key::new("auth.registration"),
+                    &["open", "invite", "closed"],
+                    "invite",
+                    "Who may sign up.",
+                )
+                .with_label("Registration"),
+            )
+            .define(
+                Definition::duration(
+                    Key::new("auth.session_idle"),
+                    Duration::from_secs(7 * 24 * 3600),
+                    "Idle sign-out.",
+                )
+                .with_label("Idle sign-out"),
+            )
+            .define(
+                Definition::secret(Key::new("mail.password"), "The password.")
+                    .with_label("Password"),
+            )
+            .define(
+                Definition::set(
+                    Key::new("mcp.identities"),
+                    &["user", "agent"],
+                    &["user", "agent"],
+                    "Modes.",
+                )
+                .with_label("Clients act as"),
+            )
             .build()
             .expect("valid registry");
 
         let markdown = registry.reference_markdown();
-        let rows: Vec<&str> = markdown.lines().filter(|l| l.starts_with("| `")).collect();
+        let rows: Vec<&str> = markdown
+            .lines()
+            .filter(|l| l.contains("| `NEON_SETTINGS__"))
+            .collect();
 
         assert!(markdown.ends_with(&format!("{}\n", rows[rows.len() - 1])));
 
         assert_eq!(
             rows,
             [
-                "| `auth.registration` | enum: open, invite, closed | `invite` | `NEON_SETTINGS__AUTH__REGISTRATION` | Who may sign up. |",
-                "| `auth.session_idle` | duration | `7d` | `NEON_SETTINGS__AUTH__SESSION_IDLE` | Idle sign-out. |",
-                "| `instance.name` | string | `Neon Teamspace` | `NEON_SETTINGS__INSTANCE__NAME` | The name \\| shown. |",
-                "| `mail.password` | secret | empty | `NEON_SETTINGS__MAIL__PASSWORD` | The password. *Browser session only.* |",
-                "| `mcp.identities` | set: user, agent | `user, agent` | `NEON_SETTINGS__MCP__IDENTITIES` | Modes. |",
+                "| Registration | `auth.registration` | enum: open, invite, closed | `invite` | `NEON_SETTINGS__AUTH__REGISTRATION` | Who may sign up. |",
+                "| Idle sign-out | `auth.session_idle` | duration | `7d` | `NEON_SETTINGS__AUTH__SESSION_IDLE` | Idle sign-out. |",
+                "| Instance name | `instance.name` | string | `Neon Teamspace` | `NEON_SETTINGS__INSTANCE__NAME` | The name \\| shown, and more besides. |",
+                "| Password | `mail.password` | secret | empty | `NEON_SETTINGS__MAIL__PASSWORD` | The password. *Browser session only.* |",
+                "| Clients act as | `mcp.identities` | set: user, agent | `user, agent` | `NEON_SETTINGS__MCP__IDENTITIES` | Modes. |",
             ]
         );
     }
@@ -154,13 +174,13 @@ mod tests {
 
         assert!(
             markdown.starts_with(
-                "---\ntitle: Settings\ndescription: Every runtime setting, with its type, \
-                 default and environment variable.\n---\n\n"
+                "---\ntitle: Settings\ndescription: Every runtime setting, with its name, \
+                 type, default and environment variable.\n---\n\n"
             ),
             "{markdown}"
         );
         assert!(!markdown.lines().any(|line| line.starts_with("# ")));
         assert!(markdown.contains("generated by `neon settings docs`"));
-        assert!(markdown.ends_with("|---|---|---|---|---|\n"));
+        assert!(markdown.ends_with("|---|---|---|---|---|---|\n"));
     }
 }

@@ -2164,7 +2164,7 @@
           "admin"
         ],
         "summary": "List runtime settings",
-        "description": "Every setting with its value, default and where the value comes from, and whether mail can go.",
+        "description": "Every setting with its label, value, default and where the value comes from; whether mail can go; and whether a secret key is configured.",
         "operationId": "list_settings",
         "responses": {
           "200": {
@@ -2267,6 +2267,98 @@
           },
           "403": {
             "description": "forbidden, with a problem for each browser-only setting an API token tried to change; or insufficient_scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/settings/history": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List changes to runtime settings",
+        "description": "The changes saved with `PATCH /admin/settings`, newest first: who saved each, when, and the values before and after, a secret's redacted.",
+        "operationId": "list_setting_changes",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Changes on the page, 1 to 200; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingChangePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_input or invalid_query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden or insufficient_scope.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18185,6 +18277,35 @@
         },
         "additionalProperties": false
       },
+      "ChangedBy": {
+        "type": "object",
+        "description": "The account that saved a change.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent once the account is deleted.",
+            "example": "Ada Lovelace"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent once the account is deleted.",
+            "example": "admin@example.com"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ClientRegistration": {
         "type": "object",
         "description": "What a client says of itself to register (RFC 7591). Metadata this server does not use\nis ignored.",
@@ -22934,8 +23055,10 @@
         "description": "A runtime setting as admins see it, with secrets redacted.",
         "required": [
           "key",
+          "label",
           "kind",
           "description",
+          "summary",
           "value",
           "default",
           "source",
@@ -22952,7 +23075,8 @@
             "$ref": "#/components/schemas/Value"
           },
           "description": {
-            "type": "string"
+            "type": "string",
+            "description": "What it does, in full, as the settings reference says."
           },
           "env_var": {
             "type": "string",
@@ -22966,6 +23090,11 @@
             "type": "string",
             "description": "`bool`, `integer`, `string`, `enum`, `duration`, `set` or `secret`.",
             "example": "enum"
+          },
+          "label": {
+            "type": "string",
+            "description": "Its name as people read it, which the admin page shows, with the key beside it.",
+            "example": "Registration"
           },
           "options": {
             "type": [
@@ -22984,9 +23113,91 @@
           "source": {
             "$ref": "#/components/schemas/SettingSource"
           },
+          "summary": {
+            "type": "string",
+            "description": "What it does in a line or two, which the admin page shows: the description itself\nwhere that is short."
+          },
           "value": {
             "$ref": "#/components/schemas/Value",
             "description": "A secret shows as `[redacted]` when set, and empty when not."
+          }
+        }
+      },
+      "SettingChange": {
+        "type": "object",
+        "description": "A change saved to a runtime setting.",
+        "required": [
+          "id",
+          "key",
+          "label",
+          "secret",
+          "old_value",
+          "new_value",
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "changed_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChangedBy",
+                "description": "Absent for a change the server made itself."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key": {
+            "type": "string",
+            "example": "mail.host"
+          },
+          "label": {
+            "type": "string",
+            "description": "The setting's label; its key again once the server no longer has the setting.",
+            "example": "Mail server"
+          },
+          "new_value": {
+            "$ref": "#/components/schemas/Value",
+            "description": "What applied after it."
+          },
+          "old_value": {
+            "$ref": "#/components/schemas/Value",
+            "description": "What applied before the change, as `value` of `GET /admin/settings` showed it."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "The setting is a secret, so its values show only as `[redacted]`, or empty while\nunset."
+          }
+        }
+      },
+      "SettingChangePage": {
+        "type": "object",
+        "description": "A page of the settings' history, newest first.",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingChange"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Pass it as `after` for the next page; absent on the last one."
           }
         }
       },
@@ -22994,11 +23205,16 @@
         "type": "object",
         "required": [
           "settings",
-          "mail"
+          "mail",
+          "secret_key_configured"
         ],
         "properties": {
           "mail": {
             "$ref": "#/components/schemas/MailStatus"
+          },
+          "secret_key_configured": {
+            "type": "boolean",
+            "description": "`secrets.keys` holds a key, which secret settings are sealed with: without one, they\ncannot be saved, mail cannot go, and webhooks cannot keep their secrets."
           },
           "settings": {
             "type": "array",

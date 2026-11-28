@@ -488,7 +488,7 @@ export interface paths {
         };
         /**
          * List runtime settings
-         * @description Every setting with its value, default and where the value comes from, and whether mail can go.
+         * @description Every setting with its label, value, default and where the value comes from; whether mail can go; and whether a secret key is configured.
          */
         get: operations["list_settings"];
         put?: never;
@@ -501,6 +501,26 @@ export interface paths {
          * @description Applies the changes together, at once and without a restart, or none of them: every value is checked, then the rules across settings. Settings pinned by the environment or the config file cannot change here. Secret settings need `secrets.keys`, as they are kept encrypted. Settings marked `browser_only` change only from a browser session.
          */
         patch: operations["update_settings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List changes to runtime settings
+         * @description The changes saved with `PATCH /admin/settings`, newest first: who saved each, when, and the values before and after, a secret's redacted.
+         */
+        get: operations["list_setting_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/admin/updates": {
@@ -3350,6 +3370,21 @@ export interface components {
             properties?: components["schemas"]["ViewProperty"][] | null;
             sorts?: components["schemas"]["Sort"][] | null;
         };
+        /** @description The account that saved a change. */
+        ChangedBy: {
+            /**
+             * @description Absent once the account is deleted.
+             * @example Ada Lovelace
+             */
+            display_name?: string | null;
+            /**
+             * @description Absent once the account is deleted.
+             * @example admin@example.com
+             */
+            email?: string | null;
+            /** Format: uuid */
+            id: string;
+        };
         /**
          * @description What a client says of itself to register (RFC 7591). Metadata this server does not use
          *     is ignored.
@@ -5338,6 +5373,7 @@ export interface components {
              */
             browser_only: boolean;
             default: components["schemas"]["Value"];
+            /** @description What it does, in full, as the settings reference says. */
             description: string;
             /** @example NEON_SETTINGS__AUTH__REGISTRATION */
             env_var: string;
@@ -5348,16 +5384,64 @@ export interface components {
              * @example enum
              */
             kind: string;
+            /**
+             * @description Its name as people read it, which the admin page shows, with the key beside it.
+             * @example Registration
+             */
+            label: string;
             /** @description An enum's options, or those a set picks from. */
             options?: string[] | null;
             /** @description Set by the environment or the config file, so it cannot change here. */
             pinned: boolean;
             source: components["schemas"]["SettingSource"];
+            /**
+             * @description What it does in a line or two, which the admin page shows: the description itself
+             *     where that is short.
+             */
+            summary: string;
             /** @description A secret shows as `[redacted]` when set, and empty when not. */
             value: components["schemas"]["Value"];
         };
+        /** @description A change saved to a runtime setting. */
+        SettingChange: {
+            /** Format: date-time */
+            changed_at: string;
+            changed_by?: components["schemas"]["ChangedBy"] | null;
+            /** Format: uuid */
+            id: string;
+            /** @example mail.host */
+            key: string;
+            /**
+             * @description The setting's label; its key again once the server no longer has the setting.
+             * @example Mail server
+             */
+            label: string;
+            /** @description What applied after it. */
+            new_value: components["schemas"]["Value"];
+            /** @description What applied before the change, as `value` of `GET /admin/settings` showed it. */
+            old_value: components["schemas"]["Value"];
+            /**
+             * @description The setting is a secret, so its values show only as `[redacted]`, or empty while
+             *     unset.
+             */
+            secret: boolean;
+        };
+        /** @description A page of the settings' history, newest first. */
+        SettingChangePage: {
+            changes: components["schemas"]["SettingChange"][];
+            /**
+             * Format: uuid
+             * @description Pass it as `after` for the next page; absent on the last one.
+             */
+            next?: string | null;
+        };
         SettingList: {
             mail: components["schemas"]["MailStatus"];
+            /**
+             * @description `secrets.keys` holds a key, which secret settings are sealed with: without one, they
+             *     cannot be saved, mail cannot go, and webhooks cannot keep their secrets.
+             */
+            secret_key_configured: boolean;
             /** @description In key order. */
             settings: components["schemas"]["Setting"][];
         };
@@ -7941,6 +8025,67 @@ export interface operations {
                 };
             };
             /** @description forbidden, with a problem for each browser-only setting an API token tried to change; or insufficient_scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_setting_changes: {
+        parameters: {
+            query?: {
+                /** @description Changes on the page, 1 to 200; 50 when absent. */
+                limit?: number;
+                /** @description The `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of changes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingChangePage"];
+                };
+            };
+            /** @description invalid_input or invalid_query. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden or insufficient_scope. */
             403: {
                 headers: {
                     [name: string]: unknown;

@@ -110,14 +110,16 @@ impl SettingType for Secret {
 
 type Check = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 
-/// One runtime setting: its key, type, default and description, plus checks a value must
-/// pass beyond its type.
+/// One runtime setting: its key, label, type, default and description, plus checks a value
+/// must pass beyond its type.
 #[derive(Clone)]
 pub struct Definition {
     key: &'static str,
+    label: &'static str,
     kind: Kind,
     default: Value,
     description: &'static str,
+    summary: Option<&'static str>,
     checks: Vec<Check>,
     browser_only: bool,
 }
@@ -196,12 +198,29 @@ impl Definition {
     fn new(key: &'static str, kind: Kind, default: Value, description: &'static str) -> Self {
         Self {
             key,
+            label: "",
             kind,
             default,
             description,
+            summary: None,
             checks: Vec::new(),
             browser_only: false,
         }
+    }
+
+    /// Names the setting as people read it, such as `Mail server` for `mail.host`: the
+    /// admin page shows it, with the key beside it, and so does the settings reference.
+    /// Every setting needs one: see [`RegistryError::NoLabel`](super::RegistryError::NoLabel).
+    pub fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// A line or two the admin page shows in place of a long description, which the
+    /// settings reference keeps whole. It must keep the description's meaning.
+    pub fn with_summary(mut self, summary: &'static str) -> Self {
+        self.summary = Some(summary);
+        self
     }
 
     /// Marks a setting that says where a secret goes, such as the mail server the mail
@@ -230,6 +249,11 @@ impl Definition {
         self.key
     }
 
+    /// The setting's name as people read it; empty until [`with_label`](Self::with_label).
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
     pub fn kind(&self) -> Kind {
         self.kind
     }
@@ -240,6 +264,12 @@ impl Definition {
 
     pub fn description(&self) -> &'static str {
         self.description
+    }
+
+    /// What the admin page says of the setting: its [summary](Self::with_summary), or its
+    /// description where that is short enough to need none.
+    pub fn summary(&self) -> &'static str {
+        self.summary.unwrap_or(self.description)
     }
 
     /// Whether only a browser session may change it, never an API token: secrets, and the
@@ -283,6 +313,7 @@ impl fmt::Debug for Definition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Definition")
             .field("key", &self.key)
+            .field("label", &self.label)
             .field("kind", &self.kind)
             .field("default", &self.default)
             .field("checks", &self.checks.len())
@@ -360,6 +391,19 @@ mod tests {
             def.parse_json(&json!(0)),
             Err("must be between 1 and 100".into())
         );
+    }
+
+    #[test]
+    fn the_page_shows_the_summary_and_the_reference_the_description() {
+        let short = Definition::string(NAME, "Neon", "The name.").with_label("Instance name");
+        let long = Definition::string(NAME, "Neon", "The name, shown in mail. And more.")
+            .with_label("Instance name")
+            .with_summary("The name, shown in mail.");
+
+        assert_eq!(short.label(), "Instance name");
+        assert_eq!(short.summary(), "The name.");
+        assert_eq!(long.summary(), "The name, shown in mail.");
+        assert_eq!(long.description(), "The name, shown in mail. And more.");
     }
 
     #[test]

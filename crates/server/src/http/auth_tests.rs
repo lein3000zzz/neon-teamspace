@@ -664,10 +664,20 @@ async fn admins_read_and_change_settings_with_their_sources(pool: PgPool) {
         .expect("listed")
         .clone();
     assert_eq!(registration["kind"], "enum");
+    assert_eq!(registration["label"], "Registration");
+    assert_eq!(registration["summary"], registration["description"]);
     assert_eq!(registration["options"], json!(["open", "invite", "closed"]));
     assert_eq!(registration["value"], "invite");
     assert_eq!(registration["source"], "default");
     assert_eq!(registration["pinned"], false);
+    let tls = setting(&listed.body, "mail.tls");
+    assert_eq!(tls["label"], "Security");
+    let (summary, description) = (
+        tls["summary"].as_str().expect("a summary"),
+        tls["description"].as_str().expect("a description"),
+    );
+    assert!(summary.len() < description.len(), "{summary}");
+    assert_eq!(listed.body["secret_key_configured"], false);
 
     let refused = call(
         &app,
@@ -836,6 +846,7 @@ async fn admins_set_mail_up_and_send_themselves_a_test(pool: PgPool) {
         listed.body["mail"],
         json!({"configured": false, "problem": "mail.enabled is off", "last_sent_at": null, "last_failure": null})
     );
+    assert_eq!(listed.body["secret_key_configured"], true);
     assert_eq!(setting(&listed.body, "mail.host")["browser_only"], true);
     assert_eq!(setting(&listed.body, "mail.password")["browser_only"], true);
     assert_eq!(setting(&listed.body, "mail.from")["browser_only"], false);
@@ -884,6 +895,128 @@ async fn admins_set_mail_up_and_send_themselves_a_test(pool: PgPool) {
         .await
         .expect("counted");
     assert_eq!(queued, 1);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn admins_read_who_changed_which_setting_and_when(pool: PgPool) {
+    let state = state_with(pool, keyed(), WebConfig::new(None, Vec::new())).await;
+    admin(&state).await;
+    // Signing Bob up opens registration and closes it again, as the server itself.
+    user(&state, "bob@example.com").await;
+    let app = router(state, false);
+    let session = sign_in(&app, "admin@example.com").await;
+    let cookie = [(COOKIE.as_str(), session.as_str())];
+    let saved = call(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/settings",
+        &cookie,
+        Some(json!({"changes": {"instance.name": "Acme", "mail.password": "hunter2-smtp"}})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    let first = call(
+        &app,
+        Method::GET,
+        "/api/v1/admin/settings/history?limit=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert!(
+        !first.body.to_string().contains("hunter2"),
+        "{}",
+        first.body
+    );
+    let changes = first.body["changes"].as_array().expect("a list");
+    assert_eq!(changes.len(), 2);
+    let password = &changes[0];
+    assert_eq!(
+        (
+            &password["key"],
+            &password["label"],
+            &password["secret"],
+            &password["old_value"],
+            &password["new_value"],
+        ),
+        (
+            &json!("mail.password"),
+            &json!("Password"),
+            &json!(true),
+            &json!(""),
+            &json!("[redacted]"),
+        )
+    );
+    assert_eq!(password["changed_by"]["email"], "admin@example.com");
+    assert_eq!(password["changed_by"]["display_name"], "admin");
+    let name = &changes[1];
+    assert_eq!(
+        (
+            &name["label"],
+            &name["secret"],
+            &name["old_value"],
+            &name["new_value"]
+        ),
+        (
+            &json!("Instance name"),
+            &json!(false),
+            &json!("Neon Teamspace"),
+            &json!("Acme"),
+        )
+    );
+    assert!(
+        name["changed_at"]
+            .as_str()
+            .is_some_and(|at| at.contains('T'))
+    );
+
+    let next = first.body["next"].as_str().expect("a next page");
+    let rest = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/settings/history?after={next}"),
+        &cookie,
+        None,
+    )
+    .await;
+    let rest_keys: Vec<&str> = rest.body["changes"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|change| change["key"].as_str().expect("a key"))
+        .collect();
+    assert_eq!(rest_keys, ["auth.registration", "auth.registration"]);
+    assert_eq!(rest.body["changes"][0]["new_value"], "invite");
+    assert_eq!(rest.body["changes"][0]["changed_by"], Value::Null);
+    assert_eq!(rest.body["next"], Value::Null);
+
+    let refused = call(
+        &app,
+        Method::GET,
+        "/api/v1/admin/settings/history?limit=0",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (StatusCode::BAD_REQUEST, "invalid_input")
+    );
+    let bob = sign_in(&app, "bob@example.com").await;
+    let member = call(
+        &app,
+        Method::GET,
+        "/api/v1/admin/settings/history",
+        &[(COOKIE.as_str(), bob.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(
+        (member.status, member.code()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]

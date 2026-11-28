@@ -1,4 +1,5 @@
-//! `/api/v1/admin`: accounts, invites, requests to join, runtime settings and mail. Every
+//! `/api/v1/admin`: accounts, invites, requests to join, runtime settings, their history and
+//! mail. Every
 //! route needs an admin: a session of one, or their API token with the admin scope. Making
 //! accounts, changing their role or disable, and the settings that say where secrets go
 //! need the session.
@@ -555,13 +556,20 @@ pub enum SettingSource {
 pub struct Setting {
     #[schema(example = "auth.registration")]
     pub key: String,
+    /// Its name as people read it, which the admin page shows, with the key beside it.
+    #[schema(example = "Registration")]
+    pub label: String,
     /// `bool`, `integer`, `string`, `enum`, `duration`, `set` or `secret`.
     #[schema(example = "enum")]
     pub kind: String,
     /// An enum's options, or those a set picks from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
+    /// What it does, in full, as the settings reference says.
     pub description: String,
+    /// What it does in a line or two, which the admin page shows: the description itself
+    /// where that is short.
+    pub summary: String,
     /// A secret shows as `[redacted]` when set, and empty when not.
     pub value: Json,
     pub default: Json,
@@ -628,17 +636,22 @@ pub struct SettingList {
     /// In key order.
     pub settings: Vec<Setting>,
     pub mail: MailStatus,
+    /// `secrets.keys` holds a key, which secret settings are sealed with: without one, they
+    /// cannot be saved, mail cannot go, and webhooks cannot keep their secrets.
+    pub secret_key_configured: bool,
 }
 
 fn setting_list(state: &AppState) -> SettingList {
     SettingList {
         mail: state.auth.mail_status().into(),
+        secret_key_configured: state.settings.has_secret_key(),
         settings: state
             .settings
             .entries()
             .into_iter()
             .map(|entry| Setting {
                 key: entry.key.to_owned(),
+                label: entry.label.to_owned(),
                 kind: entry.kind.to_string(),
                 options: match entry.kind {
                     Kind::Enum(options) | Kind::Set(options) => {
@@ -647,6 +660,7 @@ fn setting_list(state: &AppState) -> SettingList {
                     _ => None,
                 },
                 description: entry.description.to_owned(),
+                summary: entry.summary.to_owned(),
                 value: entry.value,
                 default: entry.default,
                 pinned: entry.source.is_pinned(),
@@ -668,8 +682,8 @@ fn setting_list(state: &AppState) -> SettingList {
     path = "/admin/settings",
     tag = "admin",
     summary = "List runtime settings",
-    description = "Every setting with its value, default and where the value comes from, and \
-                   whether mail can go.",
+    description = "Every setting with its label, value, default and where the value comes \
+                   from; whether mail can go; and whether a secret key is configured.",
     responses(
         (status = OK, description = "The settings.", body = SettingList),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
@@ -751,6 +765,122 @@ pub(super) async fn update_settings(
         state.workspaces.agents_switched();
     }
     Ok(JsonBody(setting_list(&state)))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListSettingChanges {
+    /// Changes on the page, 1 to 200; 50 when absent.
+    pub limit: Option<i64>,
+    /// The `next` of the page before.
+    pub after: Option<Uuid>,
+}
+
+/// The account that saved a change.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ChangedBy {
+    pub id: Uuid,
+    /// Absent once the account is deleted.
+    #[schema(example = "admin@example.com")]
+    pub email: Option<String>,
+    /// Absent once the account is deleted.
+    #[schema(example = "Ada Lovelace")]
+    pub display_name: Option<String>,
+}
+
+/// A change saved to a runtime setting.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SettingChange {
+    pub id: Uuid,
+    #[schema(example = "mail.host")]
+    pub key: String,
+    /// The setting's label; its key again once the server no longer has the setting.
+    #[schema(example = "Mail server")]
+    pub label: String,
+    /// The setting is a secret, so its values show only as `[redacted]`, or empty while
+    /// unset.
+    pub secret: bool,
+    /// What applied before the change, as `value` of `GET /admin/settings` showed it.
+    pub old_value: Json,
+    /// What applied after it.
+    pub new_value: Json,
+    #[serde(with = "time::serde::rfc3339")]
+    pub changed_at: OffsetDateTime,
+    /// Absent for a change the server made itself.
+    pub changed_by: Option<ChangedBy>,
+}
+
+/// A page of the settings' history, newest first.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SettingChangePage {
+    pub changes: Vec<SettingChange>,
+    /// Pass it as `after` for the next page; absent on the last one.
+    pub next: Option<Uuid>,
+}
+
+/// Changes on a page of the settings' history, at most and when unsaid.
+const MAX_CHANGES: i64 = 200;
+const DEFAULT_CHANGES: i64 = 50;
+
+#[utoipa::path(
+    get,
+    path = "/admin/settings/history",
+    tag = "admin",
+    summary = "List changes to runtime settings",
+    description = "The changes saved with `PATCH /admin/settings`, newest first: who saved \
+                   each, when, and the values before and after, a secret's redacted.",
+    params(ListSettingChanges),
+    responses(
+        (status = OK, description = "A page of changes.", body = SettingChangePage),
+        (status = BAD_REQUEST, description = "invalid_input or invalid_query.", body = ErrorBody),
+        (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
+        (status = FORBIDDEN, description = "forbidden or insufficient_scope.", body = ErrorBody),
+        (status = "default", description = "An error.", body = ErrorBody),
+    ),
+    security(("session_cookie" = []), ("api_token" = []))
+)]
+pub(super) async fn list_setting_changes(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    Query(query): Query<ListSettingChanges>,
+) -> Result<JsonBody<SettingChangePage>, ApiError> {
+    let limit = query.limit.unwrap_or(DEFAULT_CHANGES);
+    if !(1..=MAX_CHANGES).contains(&limit) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("a page lists 1 to {MAX_CHANGES} changes"),
+        ));
+    }
+    let page = state
+        .settings
+        .history(query.after, limit)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "reading the settings' history failed");
+            ApiError::internal()
+        })?;
+    Ok(JsonBody(SettingChangePage {
+        changes: page
+            .changes
+            .into_iter()
+            .map(|change| SettingChange {
+                id: change.id,
+                key: change.key,
+                label: change.label,
+                secret: change.secret,
+                old_value: change.old_value,
+                new_value: change.new_value,
+                changed_at: change.changed_at,
+                changed_by: change.changed_by.map(|by| ChangedBy {
+                    id: by.id,
+                    email: by.email,
+                    display_name: by.display_name,
+                }),
+            })
+            .collect(),
+        next: page.next,
+    }))
 }
 
 /// Where a test mail went.
