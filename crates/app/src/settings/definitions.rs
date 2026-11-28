@@ -608,7 +608,8 @@ pub fn registry() -> Registry {
             .with_label("MCP clients act as")
             .with_summary(
                 "Whom MCP clients may act as: the person who connects them (user), one of \
-                 that person's agents (agent), or both.",
+                 their agents (agent), or both. Leaving one out refuses every token and \
+                 connection that acts as it.",
             ),
         )
         .define(
@@ -815,8 +816,9 @@ pub fn registry() -> Registry {
             )
             .with_label("Keep trashed pages for")
             .with_summary(
-                "How long a page stays in the trash before the hourly cleanup deletes it \
-                 for good. Until then, those who could edit it restore it.",
+                "How long a page stays in the trash, where those who could edit it restore \
+                 it, before the hourly cleanup deletes it for good. A change applies to the \
+                 whole trash.",
             )
             .check(between(MIN_TRASH_RETENTION, MAX_TRASH_RETENTION)),
         )
@@ -830,8 +832,8 @@ pub fn registry() -> Registry {
             )
             .with_label("Keep every version for")
             .with_summary(
-                "How long every version of a page is kept. Older versions thin out to one \
-                 a day, then one a week.",
+                "How long every version of a page is kept; older ones thin out to one a \
+                 day, then one a week. The hourly cleanup applies a change to every page.",
             )
             .check(between(HISTORY_BOUNDS.0, HISTORY_BOUNDS.1)),
         )
@@ -923,7 +925,7 @@ pub fn registry() -> Registry {
             .with_summary(
                 "Where uploaded files are kept: local, under the server's data directory, \
                  or s3, in an S3-compatible bucket. Files kept before stay where they \
-                 were.",
+                 were, so move them with it.",
             )
             .browser_only(),
         )
@@ -1332,6 +1334,23 @@ mod tests {
             registry.get("mail.host").map(Definition::label),
             Some("Mail server")
         );
+    }
+
+    #[test]
+    fn the_admin_page_warns_of_what_a_change_deletes_or_refuses() {
+        let registry = registry();
+        for (key, warning) in [
+            ("mcp.identities", "refuses every token and connection"),
+            ("pages.trash_retention", "applies to the whole trash"),
+            ("history.keep_all", "applies a change to every page"),
+            ("attachments.storage", "move them with it"),
+        ] {
+            let summary = registry.get(key).map_or("", Definition::summary);
+            assert!(
+                summary.contains(warning),
+                "{key}'s summary leaves out that it {warning}: {summary}"
+            );
+        }
     }
 
     #[test]
