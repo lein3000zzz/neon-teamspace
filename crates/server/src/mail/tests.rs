@@ -78,6 +78,9 @@ struct Fake {
     /// How long it checks a mail, having taken it, before it answers the mail's last line.
     answers_mail_after: Duration,
     refuse: Option<&'static str>,
+    /// Answers every `RCPT TO` with this, as a relay whose checks of the greeting run when
+    /// the mail is addressed, as Postfix's do unless told otherwise.
+    addressed: Option<&'static str>,
     seen: Mutex<Seen>,
 }
 
@@ -205,7 +208,11 @@ impl Fake {
             } else if upper.starts_with("MAIL FROM") {
                 say(&mut stream, "250 2.1.0 Ok").await;
             } else if upper.starts_with("RCPT TO") {
-                if let Some(refused) = self.refuse.filter(|refused| command.contains(refused)) {
+                if let Some(answer) = self.addressed {
+                    say(&mut stream, answer).await;
+                } else if let Some(refused) =
+                    self.refuse.filter(|refused| command.contains(refused))
+                {
                     let refusal = format!("550 5.1.1 <{refused}>: No such user here");
                     say(&mut stream, &refusal).await;
                 } else {
@@ -367,6 +374,7 @@ fn plain() -> Fake {
         silent: Silent::Never,
         answers_mail_after: Duration::ZERO,
         refuse: None,
+        addressed: None,
         seen: Mutex::default(),
     }
 }
@@ -743,6 +751,46 @@ async fn a_refused_recipient_is_rejected_for_good(pool: PgPool) {
     );
     assert!(!said.contains("nobody@"), "{said}");
     assert!(fake.seen().messages.is_empty());
+}
+
+/// A relay that checks the greeting's name when the mail is addressed refuses it there, for
+/// now or for good, and the failure carries its words, which name the greeting.
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_greeting_refused_as_the_mail_is_addressed_carries_the_relays_words(pool: PgPool) {
+    for (answer, for_good) in [
+        (
+            "450 4.7.1 <[127.0.0.1]>: Helo command rejected: Host not found",
+            false,
+        ),
+        (
+            "554 5.7.1 <[127.0.0.1]>: Helo command rejected: no address literals",
+            true,
+        ),
+    ] {
+        let (port, fake) = Fake {
+            addressed: Some(answer),
+            ..plain()
+        }
+        .start()
+        .await;
+
+        let result = send(&mailer(pool.clone(), port, "none", None).await, &hello()).await;
+
+        let said = match result {
+            Err(SendError::Failed(said)) if !for_good => said,
+            Err(SendError::Rejected(said)) if for_good => said,
+            other => panic!("{answer}: {other:?}"),
+        };
+        assert!(said.contains("Helo command rejected"), "{said}");
+        assert!(said.contains(&answer[..9]), "{said}");
+        if !for_good {
+            assert!(
+                said.starts_with("the mail server did not take the mail"),
+                "{said}"
+            );
+        }
+        assert!(fake.seen().messages.is_empty());
+    }
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
