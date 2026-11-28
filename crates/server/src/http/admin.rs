@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use neon_app::auth::{InviteSpec, NewAccount, UserUpdate};
 use neon_app::mail;
-use neon_app::settings::{Change, mcp};
+use neon_app::settings::{Change, mcp, oauth};
 use neon_domain::auth::JoinRequestStatus;
 use neon_domain::settings::{Kind, Problem, Secret, Source};
 use serde::{Deserialize, Serialize};
@@ -568,8 +568,8 @@ pub struct Setting {
     pub source: SettingSource,
     /// Set by the environment or the config file, so it cannot change here.
     pub pinned: bool,
-    /// Changes only from a browser session, never with an API token: a secret, or a setting
-    /// that says where one goes, such as the mail server.
+    /// Changes only from a browser session, never with a token: a secret, a setting that
+    /// says where one goes, such as the mail server, or one that says what tokens may do.
     pub browser_only: bool,
     #[schema(example = "NEON_SETTINGS__AUTH__REGISTRATION")]
     pub env_var: String,
@@ -728,18 +728,28 @@ pub(super) async fn update_settings(
             .map(|key| {
                 Problem::new(
                     key.as_str(),
-                    "changes only from a browser session: it is a secret, or says where one goes",
+                    "changes only from a browser session: it is a secret, says where one goes, or \
+                     what tokens may do",
                 )
             })
             .collect();
         if !held.is_empty() {
+            if let Some(grant_id) = admin.via_grant() {
+                tracing::info!(
+                    user_id = %admin.user.id,
+                    %grant_id,
+                    operation = "update_settings",
+                    "OAuth token refused a browser-only action"
+                );
+            }
             return Err(ApiError::forbidden(
                 "an API token cannot change these settings: change them signed in at a browser",
             )
             .with_problems(held));
         }
     }
-    let agents = body.changes.contains_key(mcp::IDENTITIES.name());
+    let agents = body.changes.contains_key(mcp::IDENTITIES.name())
+        || body.changes.contains_key(oauth::FULL_ACCESS.name());
     let changes = body.changes.into_iter().map(|(key, value)| {
         let change = value.map_or(Change::Reset, Change::Set);
         (key, change)
@@ -747,7 +757,7 @@ pub(super) async fn update_settings(
     state.settings.update(changes, Some(admin.user.id)).await?;
     if agents {
         // Agents' open connections close at once while agents are off, and those of OAuth
-        // tokens at once while their mode is.
+        // tokens at once while their mode, or full access, is.
         state.workspaces.agents_switched();
     }
     Ok(JsonBody(setting_list(&state)))

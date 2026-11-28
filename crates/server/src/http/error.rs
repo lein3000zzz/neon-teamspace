@@ -25,6 +25,7 @@ use neon_app::transfer::TransferError;
 use neon_app::updates::UpdatesError;
 use neon_app::webhooks::{IncomingError, WebhookError};
 use neon_app::workspaces::WorkspaceError;
+use neon_domain::oauth::InvalidAccess;
 use neon_domain::settings::Problem;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -216,6 +217,7 @@ impl From<AuthError> for ApiError {
             | AuthError::EmailNotVerified
             | AuthError::RegistrationClosed
             | AuthError::Forbidden(_)
+            | AuthError::TokenBound(_)
             | AuthError::PasswordResetOff
             | AuthError::InviteEmailOff
             | AuthError::RequestsOff => StatusCode::FORBIDDEN,
@@ -251,7 +253,7 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::InvalidInput(_)
             | WorkspaceError::ConfirmationMismatch
             | WorkspaceError::InvalidInviteLink => StatusCode::BAD_REQUEST,
-            WorkspaceError::Forbidden(_) => StatusCode::FORBIDDEN,
+            WorkspaceError::Forbidden(_) | WorkspaceError::TokenBound(_) => StatusCode::FORBIDDEN,
             WorkspaceError::NotFound(_) | WorkspaceError::NoAccount => StatusCode::NOT_FOUND,
             WorkspaceError::AlreadyMember
             | WorkspaceError::AlreadyInvited
@@ -329,7 +331,7 @@ impl From<InboxError> for ApiError {
     fn from(error: InboxError) -> Self {
         let status = match &error {
             InboxError::InvalidInput(_) | InboxError::InvalidToken => StatusCode::BAD_REQUEST,
-            InboxError::Forbidden(_) => StatusCode::FORBIDDEN,
+            InboxError::Forbidden(_) | InboxError::TokenBound(_) => StatusCode::FORBIDDEN,
             InboxError::NotFound(_) => StatusCode::NOT_FOUND,
             InboxError::Database(_) | InboxError::Internal(_) => {
                 tracing::error!(error = %error, "an inbox use case failed");
@@ -546,6 +548,9 @@ impl From<OAuthError> for ApiError {
             OAuthError::Request(_) | OAuthError::Protocol(_) | OAuthError::Scopes(_) => {
                 StatusCode::BAD_REQUEST
             }
+            OAuthError::Access(InvalidAccess::NotTheirs(_)) => StatusCode::NOT_FOUND,
+            OAuthError::Access(InvalidAccess::FullOff) => StatusCode::FORBIDDEN,
+            OAuthError::Access(_) => StatusCode::BAD_REQUEST,
             OAuthError::IdentityUnavailable(_)
             | OAuthError::Forbidden(_)
             | OAuthError::RegistrationOff => StatusCode::FORBIDDEN,

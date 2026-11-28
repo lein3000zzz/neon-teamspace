@@ -564,6 +564,8 @@ pub(super) async fn claim_row_by_unique_id(
 /// A row assigned to the caller.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Task {
+    /// The workspace it is in.
+    pub workspace_id: Uuid,
     pub row: Row,
     /// Its database's title, absent when the caller sees the row alone.
     pub database_title: Option<String>,
@@ -583,6 +585,7 @@ pub struct TaskStatus {
 impl From<AppTask> for Task {
     fn from(task: AppTask) -> Self {
         Self {
+            workspace_id: task.workspace_id,
             row: task.row.into(),
             database_title: task.database_title,
             status: task.status.map(|status| TaskStatus {
@@ -625,6 +628,53 @@ pub(super) async fn list_tasks(
     Path(id): Path<Uuid>,
 ) -> Result<Body<TaskList>, ApiError> {
     let tasks = state.databases.tasks(&principal, id).await?;
+    Ok(Body(TaskList {
+        tasks: tasks.into_iter().map(Into::into).collect(),
+    }))
+}
+
+/// Which of the caller's workspaces to read across.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct AcrossParams {
+    /// Only this workspace's; every workspace the caller reaches when absent.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/tasks",
+    tag = "databases",
+    summary = "The rows assigned to the caller, in every workspace",
+    description = "The rows of the databases of every workspace the caller is in and the \
+                   request reaches, or of the one `workspace_id` names, that a person property \
+                   names the caller in, out of the trash, that the caller sees: the most \
+                   recently changed first, at most 100, each with its workspace and status. A \
+                   token inside some workspaces reads those alone.",
+    params(AcrossParams),
+    responses(
+        (status = OK, description = "The tasks.", body = TaskList),
+        (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
+        (status = FORBIDDEN, description = "insufficient_scope.", body = ErrorBody),
+        (status = NOT_FOUND, description = "not_found: no such workspace, or one the caller is not in or the token does not reach.", body = ErrorBody),
+        (status = "default", description = "An error.", body = ErrorBody),
+    ),
+    security(("session_cookie" = []), ("api_token" = []))
+)]
+pub(super) async fn list_all_tasks(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Query(params): Query<AcrossParams>,
+) -> Result<Body<TaskList>, ApiError> {
+    let tasks = match params.workspace_id {
+        Some(id) => state.databases.tasks(&principal, id).await?,
+        None => {
+            let ids = super::workspaces::reached(&state, &principal).await?;
+            state.databases.tasks_across(&principal, &ids).await?
+        }
+    };
     Ok(Body(TaskList {
         tasks: tasks.into_iter().map(Into::into).collect(),
     }))

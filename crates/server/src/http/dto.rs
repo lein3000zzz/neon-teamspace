@@ -61,6 +61,67 @@ impl From<Scope> for auth::Scope {
     }
 }
 
+/// How far an OAuth connection acting as a person reaches: `workspaces`, inside the
+/// workspaces chosen or every workspace of theirs, or `full`, wherever they may but for what
+/// only a browser session does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessLevel {
+    Workspaces,
+    Full,
+}
+
+impl From<neon_domain::oauth::Level> for AccessLevel {
+    fn from(level: neon_domain::oauth::Level) -> Self {
+        match level {
+            neon_domain::oauth::Level::Workspaces => Self::Workspaces,
+            neon_domain::oauth::Level::Full => Self::Full,
+        }
+    }
+}
+
+impl From<AccessLevel> for neon_domain::oauth::Level {
+    fn from(level: AccessLevel) -> Self {
+        match level {
+            AccessLevel::Workspaces => Self::Workspaces,
+            AccessLevel::Full => Self::Full,
+        }
+    }
+}
+
+/// How far an OAuth token reaches, as its grant and what it was given allow now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TokenAccess {
+    pub level: AccessLevel,
+    /// Every workspace its person is in, now and later.
+    pub all_workspaces: bool,
+    /// The workspaces it names, for workspace access to some; empty for every workspace
+    /// and for full access.
+    pub workspace_ids: Vec<Uuid>,
+}
+
+impl TokenAccess {
+    /// The access of an OAuth token's principal; `None` for every other credential.
+    pub fn of(principal: &auth::Principal) -> Option<Self> {
+        principal.via_grant()?;
+        Some(match principal.workspace_scope() {
+            None => Self {
+                level: AccessLevel::Full,
+                all_workspaces: false,
+                workspace_ids: Vec::new(),
+            },
+            Some(scope) => {
+                let ids = scope.ids();
+                Self {
+                    level: AccessLevel::Workspaces,
+                    all_workspaces: ids.is_none(),
+                    workspace_ids: ids.unwrap_or_default(),
+                }
+            }
+        })
+    }
+}
+
 /// What an identity is: a person, or an agent or integration acting for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

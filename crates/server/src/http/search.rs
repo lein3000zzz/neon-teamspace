@@ -1,5 +1,7 @@
 //! `/api/v1/workspaces/{id}/search`: the pages, databases and rows of a workspace a query
-//! finds, among those the caller may see, the best first, with their matches marked.
+//! finds, among those the caller may see, the best first, with their matches marked; and
+//! `/api/v1/search`, the same across every workspace the caller is in and the request
+//! reaches.
 //!
 //! Needs a session or a token with `read`. The query's syntax, what is read and how access
 //! is kept to are [`neon_app::search`]'s; the MCP server's `search` tool takes the same
@@ -55,6 +57,67 @@ pub struct SearchParams {
     #[serde(default)]
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
+}
+
+/// What to look for, and where, across workspaces: [`SearchParams`] with the workspace to
+/// keep to, if any.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams, JsonSchema)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct SearchAcross {
+    /// Only this workspace's pages; every workspace's the caller reaches when absent.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
+    /// Words, all of which must be there, each of two characters or more also finding the
+    /// words it starts; "quoted words" in that order; -word to leave out what holds it; OR
+    /// between two terms for either. Titles also match loosely, misspelled. At most 200
+    /// characters. Empty or absent, the filters alone list what they let through, the most
+    /// recently changed first.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only the pages of this teamspace.
+    #[serde(default)]
+    pub teamspace_id: Option<Uuid>,
+    /// Only pages, databases or rows.
+    #[serde(default)]
+    pub kind: Option<PageKind>,
+    /// Only those this member made. Workspaces where the caller is a guest are left out.
+    #[serde(default)]
+    pub created_by: Option<Uuid>,
+    /// Only those this member changed last. Workspaces where the caller is a guest are left
+    /// out.
+    #[serde(default)]
+    pub edited_by: Option<Uuid>,
+    /// Only those changed within this long, such as `7d` or `12h`, at most ten years.
+    #[serde(default)]
+    #[param(example = "7d")]
+    pub edited_within: Option<String>,
+    /// Where the part starts: the `next` of the part before.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Results in the part, 1 to 50; 20 when absent. At most the best 1000 are reached.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+}
+
+impl SearchAcross {
+    /// The workspace it keeps to, if any, and what to look for.
+    pub fn split(self) -> (Option<Uuid>, SearchParams) {
+        (
+            self.workspace_id,
+            SearchParams {
+                query: self.query,
+                teamspace_id: self.teamspace_id,
+                kind: self.kind,
+                created_by: self.created_by,
+                edited_by: self.edited_by,
+                edited_within: self.edited_within,
+                after: self.after,
+                limit: self.limit,
+            },
+        )
+    }
 }
 
 impl SearchParams {
@@ -183,5 +246,45 @@ pub(super) async fn search_workspace(
     Query(params): Query<SearchParams>,
 ) -> Result<Json<SearchResults>, ApiError> {
     let results = state.search.search(&principal, id, params.input()?).await?;
+    Ok(Json(results.into()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/search",
+    tag = "search",
+    summary = "Search every workspace",
+    description = "What `/workspaces/{id}/search` finds, across every workspace the caller is in \
+                   and the request reaches, ranked together, or in the one `workspace_id` \
+                   names. A token inside some workspaces searches those alone. With \
+                   `created_by` or `edited_by`, the workspaces where the caller is a guest are \
+                   left out.",
+    params(SearchAcross),
+    responses(
+        (status = OK, description = "The results, or a part of them.", body = SearchResults),
+        (status = BAD_REQUEST, description = "invalid_search, invalid_input or invalid_query, as for a workspace's search.", body = ErrorBody),
+        (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
+        (status = FORBIDDEN, description = "forbidden: a guest filtering by member in the workspace named; or insufficient_scope.", body = ErrorBody),
+        (status = NOT_FOUND, description = "not_found: no such workspace, or one the caller is not in or the token does not reach.", body = ErrorBody),
+        (status = TOO_MANY_REQUESTS, description = "rate_limited: too many searches; Retry-After says when to try again.", body = ErrorBody),
+        (status = SERVICE_UNAVAILABLE, description = "busy, or timeout, as for a workspace's search.", body = ErrorBody),
+        (status = "default", description = "An error.", body = ErrorBody),
+    ),
+    security(("session_cookie" = []), ("api_token" = []))
+)]
+pub(super) async fn search_everywhere(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Query(params): Query<SearchAcross>,
+) -> Result<Json<SearchResults>, ApiError> {
+    let (workspace_id, params) = params.split();
+    let input = params.input()?;
+    let results = match workspace_id {
+        Some(id) => state.search.search(&principal, id, input).await?,
+        None => {
+            let ids = super::workspaces::reached(&state, &principal).await?;
+            state.search.search_across(&principal, &ids, input).await?
+        }
+    };
     Ok(Json(results.into()))
 }

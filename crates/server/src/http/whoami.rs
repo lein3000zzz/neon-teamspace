@@ -1,5 +1,6 @@
 //! `/api/v1/whoami`: whom a request acts as, whatever its credential: a browser session, a
-//! person's token across the instance or bound to a workspace, or an agent's.
+//! person's token across the instance or bound to a workspace, an agent's, or an OAuth
+//! token, with how far it reaches.
 
 use axum::extract::State;
 use neon_domain::auth::Credential;
@@ -9,7 +10,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::account::CredentialKind;
-use super::dto::{Person, Scope, WorkspaceRole};
+use super::dto::{Person, Scope, TokenAccess, WorkspaceRole};
 use super::error::{ApiError, ErrorBody};
 use super::extract::Json;
 use super::principal::Authenticated;
@@ -22,12 +23,16 @@ pub struct WhoAmI {
     pub credential: CredentialKind,
     /// A session has every scope its role allows; a token, its own.
     pub scopes: Vec<Scope>,
-    /// The workspace a token is bound to, while its identity is in it; absent for a session
-    /// and for a token across the instance.
+    /// The workspace a token works in, for a token of one workspace, while its identity is
+    /// in it; absent for a session, a token across the instance, and an OAuth token of
+    /// several workspaces, all of them or full access, which `access` describes.
     pub workspace: Option<BoundWorkspace>,
+    /// How far an OAuth token reaches; absent for every other credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<TokenAccess>,
 }
 
-/// The workspace a token is bound to.
+/// The one workspace a token works in.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BoundWorkspace {
     pub id: Uuid,
@@ -58,6 +63,7 @@ impl WhoAmI {
                 slug: workspace.slug,
                 role: role.into(),
             }),
+            access: TokenAccess::of(principal),
         }
     }
 }
@@ -68,8 +74,9 @@ impl WhoAmI {
     tag = "account",
     summary = "Whom the request acts as",
     description = "Its identity, a person or an agent or integration with its owner, its scopes, \
-                   and the workspace its token is bound to. Unlike `/account`, it answers every \
-                   credential, an agent's token too.",
+                   the workspace its token works in when it works in one, and how far an OAuth \
+                   token reaches. Unlike `/account`, it answers every credential, an agent's \
+                   token too.",
     responses(
         (status = OK, description = "Whom the request acts as.", body = WhoAmI),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),

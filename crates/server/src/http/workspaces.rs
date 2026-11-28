@@ -53,7 +53,7 @@ pub struct WorkspaceSummary {
 }
 
 impl WorkspaceSummary {
-    fn new(workspace: &domain::Workspace, role: domain::WorkspaceRole) -> Self {
+    pub(crate) fn new(workspace: &domain::Workspace, role: domain::WorkspaceRole) -> Self {
         Self {
             id: workspace.id,
             name: workspace.name.clone(),
@@ -189,7 +189,8 @@ pub struct WorkspaceList {
     tag = "workspaces",
     summary = "List the caller's workspaces",
     description = "Each workspace the caller is in, with their role, slug and hue, and whether \
-                   they may create one.",
+                   they may create one. A token inside some workspaces lists those, and may \
+                   create none.",
     responses(
         (status = OK, description = "The workspaces.", body = WorkspaceList),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
@@ -210,6 +211,21 @@ pub(super) async fn list_workspaces(
             .collect(),
         can_create: state.workspaces.may_create_workspace(&principal),
     }))
+}
+
+/// The ids of the workspaces the principal is in and its token reaches, by name: what a
+/// read across workspaces covers.
+pub(crate) async fn reached(
+    state: &AppState,
+    principal: &neon_domain::auth::Principal,
+) -> Result<Vec<Uuid>, ApiError> {
+    Ok(state
+        .workspaces
+        .list_workspaces(principal)
+        .await?
+        .into_iter()
+        .map(|(workspace, _)| workspace.id)
+        .collect())
 }
 
 #[derive(Deserialize, ToSchema)]
