@@ -577,6 +577,7 @@ fn challenge(state: &AppState, parts: &Parts, error: ApiError) -> Response {
 #[cfg(test)]
 pub(crate) mod tests_support {
     pub(crate) use super::server::INSTRUCTIONS;
+    pub(crate) use super::tools::MAX_SPAN;
 
     /// The tools a connection to one workspace is offered, in order.
     pub(crate) const ONE_WORKSPACE_TOOLS: [&str; 23] = [

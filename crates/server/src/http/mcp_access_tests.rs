@@ -895,3 +895,63 @@ async fn an_inbox_subscription_narrowed_from_full_access_shows_no_more_invitatio
     client.close().await;
     finish(&state, server).await;
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn past_the_span_my_tasks_reads_the_workspaces_it_lists(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let ada = account_of(&t.ada).await;
+    let (database, _) = super::webhooks_tests::tasks(&t.ada, &t.workspace).await;
+    let task = t
+        .ada
+        .post(
+            &format!("/api/v1/databases/{database}/rows"),
+            json!({"values": {"Name": "Fix login", "Assignee": [ada]}}),
+        )
+        .await;
+    assert_eq!(task.status, StatusCode::CREATED, "{}", task.body);
+    let task = id(&task);
+    // One more workspace than a read across them covers.
+    for n in 0..crate::mcp::tests_support::MAX_SPAN {
+        workspace(&t.ada, &format!("Space {n:03}")).await;
+    }
+    let token = connect_as_person(&app, &t.ada, json!({"all_workspaces": true}), &["read"]).await;
+    let mut client = Client::connect(&server, &token).await.expect("connects");
+
+    // A tool reading across them asks for one.
+    let (code, _) = client.refused("search", json!({"query": "login"})).await;
+    assert_eq!(code, "workspace_required");
+    // The tasks resource is listed with its tasks, and reads as it is listed: in the first
+    // workspaces it covers, Design among them.
+    let listed: Vec<String> = client
+        .service
+        .list_all_resources()
+        .await
+        .expect("listed")
+        .into_iter()
+        .map(|resource| resource.uri.clone())
+        .collect();
+    assert_eq!(listed[0], "neon://me/tasks");
+    assert!(
+        listed.contains(&format!("neon://page/{task}")),
+        "{listed:?}"
+    );
+    let read = client.read("neon://me/tasks").await;
+    let tasks: Value = serde_json::from_str(text(&read[0])).expect("JSON");
+    assert_eq!(tasks["tasks"][0]["row"]["id"], task.as_str(), "{tasks}");
+    // Subscribed, it is told of a new task there, which it reads.
+    client.subscribe("neon://me/tasks").await;
+    let next = t
+        .ada
+        .post(
+            &format!("/api/v1/databases/{database}/rows"),
+            json!({"values": {"Name": "Fix logout", "Assignee": [ada]}}),
+        )
+        .await;
+    assert_eq!(next.status, StatusCode::CREATED, "{}", next.body);
+    assert_eq!(client.updated().await, "neon://me/tasks");
+    client.close().await;
+    finish(&state, server).await;
+}

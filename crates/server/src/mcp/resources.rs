@@ -327,7 +327,7 @@ pub(crate) async fn read(
 }
 
 /// The caller's tasks, as a resource of them reads them: in the workspace it names, or in
-/// those the connection covers.
+/// those the connection covers, which listing and subscribing to it cover too.
 pub(crate) async fn tasks(
     s: &Services,
     principal: &Principal,
@@ -335,7 +335,7 @@ pub(crate) async fn tasks(
 ) -> Result<TaskList, ToolError> {
     let workspaces = match resource {
         Resource::WorkspaceTasks(id) => vec![workspace_of(s, principal, Some(id)).await?],
-        _ => workspaces_of(s, principal, None).await?,
+        _ => covered(s, principal).await?,
     };
     Ok(TaskList {
         tasks: tasks_in(s, principal, &workspaces)
