@@ -205,7 +205,9 @@ Any SMTP server that takes mail for your domain works.
   recipients' servers on port 25, so it needs what the next section describes.
 
 Run on the same host as the server, a relay can be reached with `mail.tls` set to `none`
-on `localhost`. Across a network, use `starttls` or `tls`.
+on `localhost`. Across a network, use `starttls` or `tls`. The server connects to the relay
+directly, never through the HTTP proxy that `HTTPS_PROXY` names, as SMTP is not HTTP; see
+[Outgoing traffic and proxies](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies).
 
 ## Deliverability
 

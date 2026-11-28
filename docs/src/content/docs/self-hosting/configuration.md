@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: The config file, environment variables, runtime settings, and which value wins.
+description: The config file, environment variables, runtime settings, which value wins, and the connections the server makes, with how each goes through an HTTP proxy.
 ---
 
 The server reads two kinds of configuration:
@@ -237,3 +237,181 @@ browser session: an API token is refused, even an admin's.
 Each change to a setting kept in the database is recorded in an audit table: the setting,
 its value before and after, who changed it and when. Secret values are never recorded, only
 that they changed.
+
+## Outgoing traffic and proxies
+
+Where outgoing traffic must go through an HTTP proxy, the server and the updater read the
+standard variables, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The table lists every
+connection the stack makes, and whether each one follows them.
+
+| Connection | From | To | Through the proxy |
+|---|---|---|---|
+| [Release checks](/docs/self-hosting/upgrading/#release-checks) | server | `api.github.com:443`, or the host of `updates.github_api_url` | Yes. |
+| [Outgoing webhooks](/docs/guides/webhooks/#where-webhooks-may-go) | server | each webhook's URL | Yes, to the address the server checked, as [below](#webhooks-through-a-proxy). |
+| An [S3-compatible store](/docs/self-hosting/storage/#an-s3-compatible-store) | server | `attachments.s3.endpoint` | Yes, unless `NO_PROXY` names its host. |
+| Traces and pushed profiles | server | `observability.tracing.endpoint`, `observability.profiling.push.server_address` | Yes, through a client of their own, as [below](#traces-and-profiles). |
+| The [updater](/docs/self-hosting/upgrading/#one-click-updates) | server | `updates.updater_url`, `http://updater:8080` | Never: it is inside the stack. |
+| [Mail](/docs/self-hosting/mail/) | server | the SMTP server, `mail.host` | Never: SMTP is not HTTP. |
+| The database | server | `database.url` | Never: Postgres is not HTTP. |
+| The docker CLI | updater | Docker's socket | Never: a socket, not the network. |
+| Pulling images | Docker's daemon | `ghcr.io` | As the daemon is set up, which none of this changes. |
+| [The signature check](/docs/self-hosting/upgrading/#the-signature-check) | cosign, in an update's container | `ghcr.io` and Sigstore's public services | Yes, with the variables the updater passes on, as [below](#the-updater). |
+| Certificates for `NEON_DOMAIN` | web, Caddy | Let's Encrypt | Only if the web service gets the variables too, as [below](#in-the-compose-stack). |
+
+### The variables
+
+- `HTTPS_PROXY` is the proxy of `https` destinations, such as GitHub's API.
+- `HTTP_PROXY` is the proxy of `http` destinations, such as a store at `http://seaweedfs:8333`.
+- `NO_PROXY` lists the hosts that are reached directly, as [below](#no_proxy).
+
+The server also reads each in lowercase, as `https_proxy` and so on, and the name in
+capitals wins when both are set. A blank variable counts as unset. Setting `HTTPS_PROXY`
+alone sends `https` destinations through the proxy and leaves `http` ones direct. The server
+reads the variables once, as it starts, so a change applies at the next start. Unlike the
+server's own settings, they come from the environment only, never from `neon.yaml`.
+
+A proxy is an `http://` URL, such as `http://192.168.1.10:3128`. The server takes a value
+without a scheme as `http://`, and port 80 when the URL names none. A proxy that asks for
+credentials gets them in the URL, `http://user:password@192.168.1.10:3128`, with an `@`, `:`
+or `%` in either written as `%40`, `%3A` or `%25`. The server sends them as
+`Proxy-Authorization: Basic` and never logs them. It does not support `https://` proxies,
+which it would speak TLS to, or SOCKS proxies. Given one, it does not start, and its error
+names the variable, never its value.
+
+Connections to `https` destinations stay encrypted from the server to the destination. The
+server asks the proxy for a tunnel with `CONNECT`, such as `CONNECT api.github.com:443`, and
+runs TLS inside it, checking the destination's certificate as it does without a proxy. It
+tunnels `http` destinations the same way, rather than handing the request to the proxy, so a
+proxy that allows `CONNECT` to port 443 alone, as Squid's default configuration does,
+refuses the rest.
+
+### `NO_PROXY`
+
+`NO_PROXY` lists the hosts the server reaches directly, separated by commas, with spaces
+around them ignored. It follows curl's rules:
+
+| Entry | Keeps direct |
+|---|---|
+| `*` | Every host. |
+| `example.com`, `.example.com` or `*.example.com` | `example.com` and every name under it, such as `api.example.com`, but not `notexample.com`. |
+| `seaweedfs` | That name, and the names under it. |
+| `127.0.0.1`, `::1` or `[::1]` | A host written as that address. |
+| `192.168.1.0/24` or `fd00::/8` | A host written as an address in that range. |
+
+Names match whatever their case, and with or without a dot at the end. A port after an entry,
+such as `seaweedfs:8333`, is ignored, so the entry keeps the host direct on every port. An
+entry matches the host as the URL writes it, never the addresses a name resolves to:
+`192.168.1.0/24` keeps `http://192.168.1.20:9000` direct, but not `http://nas.lan:9000`, even
+where that name resolves into the range. List names by name.
+
+The server keeps nothing direct that the list does not name. That includes `localhost`,
+loopback addresses and names without a dot, such as the stack's own services. As with curl,
+the proxy gets them unless the list names them, so list each service of the stack that an
+outgoing client may reach, such as `seaweedfs`.
+
+### In the Compose stack
+
+The Compose file passes none of these variables to any service, so a proxy exported in the
+shell that runs `docker compose` never reaches the stack. Set them on each service that needs
+them, in a Compose file of your own beside `docker-compose.yml`, such as
+`deployments/docker-compose.proxy.yml`:
+
+```yaml
+services:
+  server:
+    environment:
+      HTTPS_PROXY: http://192.168.1.10:3128
+      NO_PROXY: localhost,127.0.0.1,::1,postgres,seaweedfs,updater,otel-lgtm,100.64.0.0/10,fd7a:115c:a1e0::/48,.ts.net,192.168.1.0/24
+  updater:
+    environment:
+      HTTPS_PROXY: http://192.168.1.10:3128
+      NO_PROXY: localhost,127.0.0.1,::1,postgres,seaweedfs,updater,otel-lgtm,100.64.0.0/10,fd7a:115c:a1e0::/48,.ts.net,192.168.1.0/24
+```
+
+That `NO_PROXY` keeps these direct:
+
+- `localhost,127.0.0.1,::1`, the container itself.
+- `postgres,seaweedfs,updater,otel-lgtm`, the stack's services. The server never proxies
+  `postgres` or `updater` anyway. Listed, they stay direct for cosign in the update's
+  container too.
+- `100.64.0.0/10,fd7a:115c:a1e0::/48,.ts.net`, a Tailscale tailnet's addresses and its
+  MagicDNS names.
+- `192.168.1.0/24`, the LAN.
+
+Use your own proxy's address and your own ranges. The proxy itself needs no entry, as the
+server connects to it directly.
+
+Name the file after the stack's own on each command, as with `docker-compose.build.yml`:
+
+```sh
+docker compose -f deployments/docker-compose.yml -f deployments/docker-compose.proxy.yml up -d --wait
+```
+
+[One-click updates](/docs/self-hosting/upgrading/#one-click-updates) keep it, as the updater
+runs Compose with the files the stack was started with. For the server alone,
+`deployments/server.env` takes the variables too, as it takes any.
+
+Set the names in capitals on the updater. Its health check runs BusyBox's `wget` against
+`http://127.0.0.1:8080`, and that `wget` reads `http_proxy` in lowercase. Leave the web
+service out unless Caddy must reach Let's Encrypt through the proxy for `NEON_DOMAIN`'s
+certificate. Caddy then reads the variables itself. Give it `server` in its `NO_PROXY`, so it
+keeps reaching the server directly.
+
+### Webhooks through a proxy
+
+Webhooks keep their address checks through a proxy. The server resolves the URL's host
+itself and checks every address, as [Where webhooks may go](/docs/guides/webhooks/#where-webhooks-may-go)
+describes, then asks the proxy to `CONNECT` to the address it checked, written as an address
+and a port, such as `CONNECT 93.184.215.14:443`. The proxy never resolves the webhook's host,
+so a name that answers another address the second time, as DNS rebinding does, cannot send
+the delivery anywhere the server did not check. TLS inside the tunnel checks the certificate
+against the URL's host, and the request's `Host` is the URL's host, as without a proxy. So the
+server needs DNS of its own for webhooks, even behind a proxy: a host it cannot resolve fails
+as `unresolvable`, whatever the proxy could resolve.
+
+A delivery the proxy refuses fails as `connect`. The proxy's own rules apply on top of the
+server's, so one that allows `CONNECT` to port 443 alone refuses webhooks to other ports. A
+receiver on the LAN, reached with `webhooks.allow_private`, belongs in `NO_PROXY` by its host
+as the URL writes it. The server then reaches it directly, with the same checks.
+
+### Traces and profiles
+
+The OTLP exporter of traces and the Pyroscope agent that pushes profiles each have an HTTP
+client of their own, reqwest's, which reads the same variables itself, with four differences:
+it also reads `ALL_PROXY`; a variable in capitals that is set but blank hides its lowercase
+form instead of counting as unset; it hands the proxy an `http` destination's request instead
+of tunnelling it; and a `NO_PROXY` entry with a port matches no host. Both send plain `http`,
+so `HTTP_PROXY` is the one that applies. With it set, list the collector, such as
+`otel-lgtm`, in `NO_PROXY`.
+
+### The updater
+
+The server's client of the updater never goes through a proxy, whatever the variables say:
+the updater is on the stack's own network, at `http://updater:8080`.
+
+The updater runs the docker CLI, which talks to Docker's daemon over its socket. The daemon
+pulls the images, as its own proxy settings say, and these variables on the updater do not
+change that. The updater passes each of them it has, under its name in capitals, to the
+container each update runs in. There cosign reaches `ghcr.io` and Sigstore through the proxy
+as it checks the images' signatures. The docker CLI gets them by name alone, so their values,
+a proxy's password among them, stay off its command line. With `NEON_UPDATER_VERIFY=false`,
+the update's container has no network and gets none of them.
+
+### Checking it
+
+- With a proxy, the server logs as it starts that the release check, webhooks and the S3
+  store connect through it, with the proxies by their addresses and `NO_PROXY` as it reads
+  it. Without one, it logs nothing about proxies. To find the line:
+
+  ```sh
+  docker compose -f deployments/docker-compose.yml logs server | grep proxy
+  ```
+- **Check now** in **Admin > Settings** asks GitHub at once, and the proxy's log shows
+  `CONNECT api.github.com:443`. When the proxy refuses, the panel's error names the proxy and
+  its answer, such as `the proxy at 192.168.1.10:3128 answered 407`.
+- A webhook's **Send test event** shows in the proxy's log as a `CONNECT` to an address and a
+  port, never to the webhook's host.
+- With an S3 store, an upload shows in the proxy's log as a `CONNECT` to the store's host, or
+  not at all when `NO_PROXY` names it.
+- The updater logs, as it starts, the names of the proxy variables each update gets. During an
+  update, the proxy's log shows cosign's requests to `ghcr.io` and Sigstore.

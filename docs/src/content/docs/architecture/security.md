@@ -345,7 +345,9 @@ at registration too. An identity has at most 10 webhooks and a workspace 200, so
 fans out to a bounded number of deliveries, which run in slots of their own in the job
 worker, never in mail's. Private ranges open only with
 `webhooks.allow_private`, which changes only from a browser session; metadata services and
-reserved ranges never do.
+reserved ranges never do. Through an outgoing HTTP proxy, the server asks the proxy to
+`CONNECT` to the address it checked, never to the name, so the proxy resolves nothing of its
+own.
 
 Deliveries are signed with HMAC-SHA256 over a timestamp and the body, with a secret per
 webhook that the server makes, shows once and keeps sealed; receivers refuse timestamps more
