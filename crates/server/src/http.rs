@@ -525,6 +525,8 @@ mod history_tests;
 #[cfg(test)]
 mod incoming_tests;
 #[cfg(test)]
+mod mcp_access_tests;
+#[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]
 mod oauth_access_tests;

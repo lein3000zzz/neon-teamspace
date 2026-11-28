@@ -4,10 +4,11 @@
 //! session workers, which its requests and streams go through, held here with the identity
 //! bound to it and its subscriptions.
 //!
-//! - **Binding.** A session is bound to the identity whose `initialize` opened it, in the
-//!   workspace its token is bound to. A request on it from another identity, or for another
-//!   workspace, finds no session, as if it were not there. Each request's principal, read
-//!   afresh from its token, replaces the one held, so a token renewed keeps the session.
+//! - **Binding.** A session is bound to the identity whose `initialize` opened it, and to the
+//!   OAuth grant of its token, or for an API token to the workspace it is bound to. A request
+//!   on it from another identity, grant or workspace finds no session, as if it were not
+//!   there. Each request's principal, read afresh from its token, replaces the one held, so a
+//!   token renewed keeps the session.
 //! - **Bounds.** `mcp.max_sessions` sessions at once, `mcp.max_sessions_per_identity` of one
 //!   identity, and `mcp.max_sessions_per_person` of one person with their agents together,
 //!   so nobody takes every session through agents of theirs; those being opened included.
@@ -24,8 +25,9 @@
 //! - **Access.** Every access change that may concern a session's identity, a token revoked,
 //!   an account disabled, a member removed, an agent's owner leaving, agents switched off,
 //!   makes the watcher look again at once: the session ends when its token no longer works,
-//!   its identity is no longer in the workspace, or MCP clients may no longer act as it, and
-//!   each subscription whose resource it no longer sees drops. A request on a session that
+//!   its identity is no longer in its one workspace, or MCP clients may no longer act as it;
+//!   each subscription whose resource it no longer sees drops; and a subscription to the
+//!   tasks of a connection to several workspaces follows the workspaces it reaches now. A request on a session that
 //!   the gate refuses makes it look again at that session, so one whose token expired ends
 //!   at its next request. Every [`REVALIDATE`] it looks so at every session, for what no
 //!   change tells of.
@@ -50,6 +52,7 @@ use rmcp::transport::streamable_http_server::session::local::{
     EventIdParseError, LocalSessionHandle, LocalSessionWorker, SessionConfig, SessionError,
     create_local_session,
 };
+use rmcp::{Peer, RoleServer};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 use tokio_stream::wrappers::ReceiverStream;
@@ -61,7 +64,7 @@ use uuid::Uuid;
 use super::Services;
 use super::resources;
 use super::tools::ToolError;
-use super::watch::Watch;
+use super::watch::{self, Watch};
 
 /// How often every session is looked at again, as an access change would make it.
 pub(crate) const REVALIDATE: Duration = Duration::from_secs(300);
@@ -97,6 +100,15 @@ pub(crate) fn person_of(principal: &Principal) -> Uuid {
         principal.user.id
     } else {
         principal.user.owner_id.unwrap_or_default()
+    }
+}
+
+/// What a session is bound to besides its identity: the OAuth grant of its token, or for an
+/// API token, the workspace it is bound to.
+fn binding_key(principal: &Principal) -> (Uuid, Option<Uuid>, Option<Uuid>) {
+    match principal.via_grant() {
+        Some(grant_id) => (principal.user.id, Some(grant_id), None),
+        None => (principal.user.id, None, principal.single_workspace()),
     }
 }
 
@@ -427,9 +439,7 @@ impl Sessions {
     pub(crate) fn enter(self: &Arc<Self>, id: &str, principal: &Principal) -> Option<Activity> {
         let mut state = self.state();
         let (id, binding) = state.bound.get_key_value(id)?;
-        let same = binding.principal.user.id == principal.user.id
-            && binding.principal.workspace() == principal.workspace();
-        if !same {
+        if binding_key(&binding.principal) != binding_key(principal) {
             return None;
         }
         let id = id.clone();
@@ -529,18 +539,13 @@ impl Sessions {
         }
     }
 
-    /// Looks again at the sessions whose identity in their workspace `concerned` says to.
-    async fn recheck(&self, concerned: impl Fn(Uuid, &Principal) -> bool) {
+    /// Looks again at the sessions whose principal `concerned` says to.
+    async fn recheck(&self, concerned: impl Fn(&Principal) -> bool) {
         let sessions: Vec<(SessionId, Principal)> = self
             .state()
             .bound
             .iter()
-            .filter(|(_, binding)| {
-                binding
-                    .principal
-                    .workspace()
-                    .is_some_and(|workspace| concerned(workspace, &binding.principal))
-            })
+            .filter(|(_, binding)| concerned(&binding.principal))
             .map(|(id, binding)| (id.clone(), binding.principal.clone()))
             .collect();
         futures_util::stream::iter(sessions)
@@ -550,8 +555,9 @@ impl Sessions {
             .await;
     }
 
-    /// Ends a session whose token stopped working or whose identity left its workspace,
-    /// and drops the subscriptions to what it no longer sees.
+    /// Ends a session whose token stopped working or whose identity left its one workspace,
+    /// drops the subscriptions to what it no longer sees, and follows again the tasks of a
+    /// connection whose workspaces changed.
     async fn look_again(&self, id: SessionId, principal: Principal) {
         let s = &self.services;
         let fresh = match s.auth.refresh(&principal).await {
@@ -566,17 +572,20 @@ impl Sessions {
                 return;
             }
         };
-        let Some(workspace) = fresh.workspace() else {
+        let workspace = fresh.single_workspace();
+        if workspace.is_none() && fresh.via_grant().is_none() {
             self.end(&id).await;
             return;
-        };
+        }
         let settings = s.settings.current();
         if fresh.user.kind.is_human() && !IdentityMode::User.among(settings.get(keys::IDENTITIES)) {
             info!(user_id = %fresh.user.id, "MCP clients may no longer act as people");
             self.end(&id).await;
             return;
         }
-        if let Err(error) = s.workspaces.admits(&fresh, workspace).await {
+        if let Some(workspace) = workspace
+            && let Err(error) = s.workspaces.admits(&fresh, workspace).await
+        {
             if crate::http::ApiError::from(error)
                 .status()
                 .is_server_error()
@@ -588,7 +597,7 @@ impl Sessions {
             }
             return;
         }
-        let watched: Vec<(String, resources::Resource)> = {
+        let watched: Vec<(String, resources::Resource, Vec<Uuid>, Peer<RoleServer>)> = {
             let mut state = self.state();
             let Some(binding) = state.bound.get_mut(&id) else {
                 return;
@@ -597,10 +606,17 @@ impl Sessions {
             binding
                 .watches
                 .iter()
-                .map(|(uri, watch)| (uri.clone(), watch.resource))
+                .map(|(uri, watch)| {
+                    (
+                        uri.clone(),
+                        watch.resource,
+                        watch.workspaces.clone(),
+                        watch.peer.clone(),
+                    )
+                })
                 .collect()
         };
-        for (uri, resource) in watched {
+        for (uri, resource, followed, peer) in watched {
             match resources::check(s, &fresh, &resource).await {
                 Ok(()) => {}
                 Err(refused) if refused.expected => {
@@ -609,8 +625,23 @@ impl Sessions {
                         binding.watches.remove(&uri);
                     }
                     state.gauges();
+                    continue;
                 }
-                Err(_) => warn!("cannot look again at a subscription; it stays for now"),
+                Err(_) => {
+                    warn!("cannot look again at a subscription; it stays for now");
+                    continue;
+                }
+            }
+            // The tasks of a connection whose workspaces changed, as one joined or left, are
+            // followed in those it reaches now.
+            if resource == resources::Resource::Tasks
+                && watch::task_workspaces(s, &fresh, resource).await != followed
+            {
+                let renewed = watch::spawn(s.clone(), fresh.clone(), resource, peer).await;
+                let mut state = self.state();
+                if let Some(binding) = state.bound.get_mut(&id) {
+                    binding.watches.insert(uri, renewed);
+                }
             }
         }
     }
@@ -674,15 +705,15 @@ async fn watch(
                 // as, which concerns people too.
                 let everyone = changes.contains(&AccessChange::Agents);
                 sessions
-                    .recheck(|workspace, principal| {
+                    .recheck(|principal| {
                         everyone
-                            || changes.iter().any(|change| change.concerns(workspace, principal))
+                            || changes.iter().any(|change| change.concerns_principal(principal))
                     })
                     .await;
             }
             _ = revalidate.tick() => {
                 let Some(sessions) = sessions.upgrade() else { return };
-                sessions.recheck(|_, _| true).await;
+                sessions.recheck(|_| true).await;
             }
             _ = timer.tick() => {
                 let Some(sessions) = sessions.upgrade() else { return };
@@ -762,7 +793,7 @@ impl SessionManager for Sessions {
 
 #[cfg(test)]
 mod tests {
-    use neon_domain::auth::{Credential, Role, User, UserKind};
+    use neon_domain::auth::{Credential, Reach, Role, User, UserKind};
     use time::OffsetDateTime;
 
     use super::*;
@@ -788,7 +819,8 @@ mod tests {
                 id: Uuid::from_u128(2),
                 name: "mcp".into(),
                 scopes: Vec::new(),
-                workspace_id: Some(Uuid::from_u128(3)),
+                reach: Reach::workspace(Uuid::from_u128(3)),
+                grant_id: None,
             },
         }
     }

@@ -14,15 +14,18 @@
 //!   server publishes, so that a client finds where to get a token; a token sent that is
 //!   unknown, revoked or expired is `invalid_token` there. An agent's token that works but
 //!   for its agent, suspended, switched off or deleted, gets 403 naming why, without the
-//!   challenge, as no new token would help. The token must be bound
-//!   to one workspace, as an agent's and every OAuth token always is, and the server acts in
-//!   that workspace alone. A refused request on a session has the session looked at again,
-//!   which ends it when its own token no longer works.
-//! - **Sessions** are this process's, each bound to the identity that opened it: a request
-//!   on a session from another identity, or for another workspace, finds no session. They
-//!   are bounded overall, per identity and per person with their agents, end once idle, and
-//!   end at once when what they act as stops working: a token revoked, an agent suspended,
-//!   access to the workspace lost. See [`sessions`].
+//!   challenge, as no new token would help. An API token must be bound to one workspace, as
+//!   an agent's always is, and the server acts in that workspace alone. An OAuth token acts
+//!   in the one workspace of its grant, or, for a grant of several workspaces, of every one
+//!   or with full access, in each it reaches, which the tools name: see [`tools`]. A refused
+//!   request on a session has the session looked at again, which ends it when its own token
+//!   no longer works.
+//! - **Sessions** are this process's, each bound to the identity that opened it and its
+//!   grant, or for an API token its workspace: a request on a session from another identity,
+//!   grant or workspace finds no session. They are bounded overall, per identity and per
+//!   person with their agents, end once idle, and end at once when what they act as stops
+//!   working: a token revoked, an agent suspended, access to the workspace lost. See
+//!   [`sessions`].
 //! - **Rate limits** count each identity's requests, and each person's with their agents'.
 //! - **Tools and resources** use the app's services, as the API's routes do, so they see
 //!   what the caller may see and no more, and their changes reach the editors, feeds and
@@ -75,6 +78,7 @@ use tracing::warn;
 use crate::http::answers::AnsweredFor;
 use crate::http::{ApiError, AppState, WebConfig};
 use server::Server;
+pub(crate) use server::access_label;
 use sessions::{Activity, Sessions};
 
 /// RED subsystem of the MCP server's tools and resource requests.
@@ -480,8 +484,9 @@ fn refusal(status: StatusCode, text: &str) -> ApiError {
     ApiError::new(status, code, message)
 }
 
-/// The request's principal, by its bearer token alone, when it may use the MCP server: bound
-/// to one workspace it is still in, and an identity the server lets connect.
+/// The request's principal, by its bearer token alone, when it may use the MCP server: an
+/// OAuth token, or an API token bound to one workspace; in its one workspace, a workspace its
+/// identity is still in; and an identity the server lets connect.
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let Some(header) = headers.get(AUTHORIZATION) else {
         return Err(ApiError::unauthenticated(
@@ -491,13 +496,18 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Principal
     };
     let principal = crate::http::principal::bearer(state, header).await?;
     let refused = |code, message: &'static str| ApiError::new(StatusCode::FORBIDDEN, code, message);
-    let Some(workspace_id) = principal.workspace() else {
+    if principal.via_grant().is_none() && principal.single_workspace().is_none() {
         return Err(refused(
             "token_not_bound",
-            "the MCP server works in one workspace: connect with a token bound to it, an agent's \
-             token, a person's token made for that workspace, or an OAuth grant",
+            "an API token works over MCP in one workspace: connect through OAuth, or with an \
+             agent's token or a person's token made for that workspace",
         ));
-    };
+    }
+    if let Some(grant_id) = principal.via_grant() {
+        let span = tracing::Span::current();
+        span.record("oauth.grant_id", tracing::field::display(grant_id));
+        span.record("oauth.access", server::access_label(&principal));
+    }
     let identities = state.settings.current();
     let identities = identities.get(keys::IDENTITIES);
     match principal.user.kind {
@@ -515,7 +525,11 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Principal
         }
         _ => {}
     }
-    if let Err(error) = state.workspaces.admits(&principal, workspace_id).await {
+    // A connection to one workspace needs its identity in it. One that spans needs nothing
+    // more: its grant works only while its person is in a workspace it names.
+    if let Some(workspace_id) = principal.single_workspace()
+        && let Err(error) = state.workspaces.admits(&principal, workspace_id).await
+    {
         let error = ApiError::from(error);
         if error.status().is_server_error() {
             return Err(error);
@@ -556,4 +570,38 @@ fn challenge(state: &AppState, parts: &Parts, error: ApiError) -> Response {
         response.headers_mut().insert(WWW_AUTHENTICATE, value);
     }
     response
+}
+
+/// What the tests of a connection to one workspace hold it to: the tools and instructions
+/// it was offered before connections spanned workspaces.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    pub(crate) use super::server::INSTRUCTIONS;
+
+    /// The tools a connection to one workspace is offered, in order.
+    pub(crate) const ONE_WORKSPACE_TOOLS: [&str; 23] = [
+        "whoami",
+        "list_members",
+        "list_teamspaces",
+        "get_page_tree",
+        "search",
+        "read_page",
+        "list_versions",
+        "create_page",
+        "edit_page",
+        "move_page",
+        "trash_page",
+        "restore_page",
+        "get_database",
+        "query_database",
+        "create_database",
+        "add_property",
+        "create_row",
+        "update_row",
+        "claim_task",
+        "list_comments",
+        "add_comment",
+        "get_inbox",
+        "mark_read",
+    ];
 }

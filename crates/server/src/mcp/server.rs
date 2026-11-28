@@ -13,10 +13,10 @@ use neon_observability::red::Red;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
     ErrorCode, ErrorData, GetPromptRequestParams, GetPromptResponse, Implementation,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, ServerCapabilities, ServerConfig, SubscribeRequestParams, Tool,
-    UnsubscribeRequestParams,
+    InitializeRequestParams, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ServerCapabilities,
+    ServerConfig, SubscribeRequestParams, Tool, UnsubscribeRequestParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::common::http_header::HEADER_SESSION_ID;
@@ -47,14 +47,46 @@ fn protocol_versions() -> &'static [ProtocolVersion] {
     &known[first..]
 }
 
-/// What the server tells a client as it initializes.
-const INSTRUCTIONS: &str = "Neon Teamspace: the pages and databases of one workspace, as the \
+/// What the server tells a client of a connection to one workspace as it initializes.
+pub(crate) const INSTRUCTIONS: &str = "Neon Teamspace: the pages and databases of one workspace, as the \
 token's identity sees them. Start with whoami and list_teamspaces, then get_page_tree. \
 read_page gives a page's blocks as markdown, each block's id on a line `<!-- block <id> -->` \
 before it; edit_page names those ids. A task is a row of a database: claim_task takes one \
 nobody holds, and neon://me/tasks lists those assigned to you. list_comments and add_comment \
 read and write a page's comments; get_inbox and neon://me/inbox tell what mentions you, replies \
 to you and is assigned to you, and mark_read clears it.";
+
+/// Where [`INSTRUCTIONS`] go on from saying how to start, which a connection to several
+/// workspaces says in its own way.
+const AFTER_START: &str = "read_page gives a page's blocks";
+
+/// How a connection to several workspaces starts, before the rest of [`INSTRUCTIONS`].
+const SPANNING_START: &str = "Neon Teamspace: the pages and databases of several workspaces, as \
+the token's identity sees them. Start with whoami and list_workspaces, which names each workspace \
+with your role there. A tool given a page, database, row, teamspace or thread works in that one's \
+workspace. list_members, list_teamspaces, get_page_tree without a teamspace, and create_page or \
+create_database with private: true take workspace_id. search, get_inbox, mark_read with all, and \
+neon://me/tasks cover every workspace unless workspace_id names one. When the person has not said \
+which workspace and more than one could fit, ask them rather than guess. ";
+
+/// What a connection with full access is told besides.
+const FULL_ACCESS: &str = " This connection has full access: create_workspace makes a \
+workspace, and get_inbox lists invitations to workspaces too.";
+
+/// What the server tells the connection of `principal` as it initializes.
+pub(crate) fn instructions(principal: &Principal) -> String {
+    if !tools::spans(principal) {
+        return INSTRUCTIONS.to_owned();
+    }
+    let rest = INSTRUCTIONS
+        .find(AFTER_START)
+        .map_or(INSTRUCTIONS, |at| &INSTRUCTIONS[at..]);
+    let mut text = format!("{SPANNING_START}{rest}");
+    if principal.account_wide() {
+        text.push_str(FULL_ACCESS);
+    }
+    text
+}
 
 /// Serves every session's requests. Cheap to clone; clones share everything.
 #[derive(Clone)]
@@ -91,7 +123,15 @@ impl Server {
             otel.name = %format!("mcp {operation}"),
             mcp.operation = operation,
             user_id = %principal.user.id,
+            oauth.grant_id = tracing::field::Empty,
+            oauth.access = tracing::field::Empty,
+            mcp.workspace_id = tracing::field::Empty,
+            mcp.workspaces = tracing::field::Empty,
         );
+        if let Some(grant_id) = principal.via_grant() {
+            span.record("oauth.grant_id", tracing::field::display(grant_id));
+            span.record("oauth.access", access_label(principal));
+        }
         let guard = self.red.start(operation);
         let result = work.instrument(span.clone()).await;
         match &result {
@@ -106,6 +146,15 @@ impl Server {
             }
         }
         result
+    }
+}
+
+/// How far an OAuth principal reaches, as a span records it.
+pub(crate) fn access_label(principal: &Principal) -> &'static str {
+    match principal.workspace_scope() {
+        None => "full",
+        Some(scope) if scope.ids().is_none() => "all_workspaces",
+        Some(_) => "workspaces",
     }
 }
 
@@ -172,12 +221,26 @@ impl ServerHandler for Server {
         Cow::Borrowed(protocol_versions())
     }
 
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        if let Ok(principal) = principal(&context) {
+            info.instructions = Some(instructions(&principal));
+        }
+        Ok(info)
+    }
+
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(tools::list()))
+        let principal = principal(&context)?;
+        Ok(ListToolsResult::with_all_items(tools::list(&principal)))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -190,7 +253,8 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let principal = principal(&context)?;
-        let Some(spec) = tools::find(&request.name) else {
+        let Some(spec) = tools::find(&request.name).filter(|spec| spec.offered_to(&principal))
+        else {
             return Err(ErrorData::invalid_params(
                 format!("there is no tool {:?}: tools/list names them", request.name),
                 None,
@@ -233,10 +297,11 @@ impl ServerHandler for Server {
     async fn list_resource_templates(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        let principal = principal(&context)?;
         Ok(ListResourceTemplatesResult::with_all_items(
-            resources::templates(),
+            resources::templates(&principal),
         ))
     }
 

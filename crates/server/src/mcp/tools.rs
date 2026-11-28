@@ -1,5 +1,6 @@
-//! The MCP server's tools. Each acts in the workspace the caller's token is bound to, through
-//! the app's services, as the API's routes do, and answers with the API's objects, as
+//! The MCP server's tools. Each acts through the app's services, as the API's routes do, in
+//! the workspace of the object it is given, the workspace it names, or the one workspace of
+//! a connection to one; and answers with the API's objects, as
 //! structured content: those its route answers with, but for `create_page`, which answers
 //! as `read_page` does, with the page and its markdown, and `get_page_tree`, which nests the
 //! pages its routes list flat. Its arguments are checked against the JSON schema it
@@ -8,6 +9,13 @@
 //!
 //! Each tool's action is also a route of the API, taking the same tokens: a test holds the
 //! table of them, and fails when a tool has no route or a route goes.
+//!
+//! A connection **spans** when its OAuth grant reaches more than one workspace: several, every
+//! workspace of its person's, or full access. It is offered `list_workspaces`, and with full
+//! access `create_workspace`; a tool that works in a workspace and is given no object to find
+//! it from takes `workspace_id`, and is refused with `workspace_required` without it; and
+//! reads that cover workspaces cover every one it reaches. Every other connection works in its
+//! one workspace, exactly as before: see [`spans`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +24,7 @@ use neon_app::comments::{Placing, ThreadQuery};
 use neon_app::databases::{NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
 use neon_app::pages::NewPage;
+use neon_app::workspaces::NewWorkspace;
 use neon_blocks::edit::Edit;
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::PageStyle;
@@ -39,10 +48,10 @@ use crate::http::databases::{
 use crate::http::history::{PageVersion, VersionList};
 use crate::http::inbox::{Marked, NotificationList};
 use crate::http::pages::{Page, Placement, TreePage, location};
-use crate::http::search::{SearchParams, SearchResults};
+use crate::http::search::{SearchAcross, SearchResults};
 use crate::http::teamspaces::TeamspaceList;
 use crate::http::whoami::WhoAmI;
-use crate::http::workspaces::{Member, MemberList};
+use crate::http::workspaces::{Member, MemberList, Workspace, WorkspaceList, WorkspaceSummary};
 
 /// How deep a tree goes unless asked otherwise, and at most.
 const TREE_DEPTH: u8 = 3;
@@ -50,6 +59,20 @@ const MAX_TREE_DEPTH: u8 = 10;
 
 /// The most pages a tree holds, read a part at a time.
 const MAX_TREE_PAGES: usize = 2000;
+
+/// The most workspaces a read across them covers: more, and the connection names one.
+pub(crate) const MAX_SPAN: usize = 100;
+
+/// How many of the workspaces to choose from `workspace_required` names.
+const NAMED_SPAN: usize = 20;
+
+/// The sentence of each tool that takes `workspace_id`.
+macro_rules! workspace_id_sentence {
+    () => {
+        " workspace_id names the workspace: needed on a connection to several, which \
+         list_workspaces names; on a connection to one, that one when absent."
+    };
+}
 
 /// Why a tool did not do what it was asked.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -119,11 +142,31 @@ fn refused(error: impl Into<ApiError>) -> ToolError {
     ToolError::from(error.into())
 }
 
+/// Which connections a tool is offered to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// Every connection.
+    Every,
+    /// Those that span workspaces.
+    Spanning,
+    /// Those with full access.
+    Full,
+}
+
+/// Whether a connection spans workspaces: its OAuth grant reaches more than one, or every
+/// workspace of its person's now and later, or the account. Every other connection, an
+/// agent's, a grant's to one workspace, a token bound to one, works in that one.
+pub(crate) fn spans(principal: &Principal) -> bool {
+    principal.via_grant().is_some() && principal.single_workspace().is_none()
+}
+
 /// A tool: its name, what it is for, the scope it needs and the schema of its arguments.
 pub(crate) struct Spec {
     pub(crate) name: &'static str,
     title: &'static str,
     description: &'static str,
+    /// Which connections it is offered to.
+    offered: Offer,
     /// Needs the write scope; otherwise the tool only reads.
     writes: bool,
     /// May remove or overwrite what is there, rather than only add: values, a status, a
@@ -135,6 +178,15 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    /// Whether the connection of `principal` is offered it.
+    pub(crate) fn offered_to(&self, principal: &Principal) -> bool {
+        match self.offered {
+            Offer::Every => true,
+            Offer::Spanning => spans(principal),
+            Offer::Full => spans(principal) && principal.account_wide(),
+        }
+    }
+
     pub(crate) fn tool(&self) -> Tool {
         let annotations = ToolAnnotations::with_title(self.title)
             .read_only(!self.writes)
@@ -156,45 +208,84 @@ fn schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
     })
 }
 
-/// Every tool, in the order tools/list gives them.
-pub(crate) const TOOLS: [Spec; 23] = [
+/// Every tool, in the order tools/list gives them. A connection to one workspace is offered
+/// those of [`Offer::Every`], in this order, as it always was.
+pub(crate) const TOOLS: [Spec; 25] = [
     Spec {
         name: "whoami",
         title: "Who am I",
         description: "Whom this connection acts as: the identity, a person or an agent with the \
                       person it acts for, its scopes, and the workspace it works in with its \
-                      role there.",
+                      role there, or, on a connection to several, its access: list_workspaces \
+                      names them.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
         schema: schema::<NoArguments>,
+    },
+    Spec {
+        name: "list_workspaces",
+        title: "List workspaces",
+        description: "The workspaces this connection works in, by name, each with your role \
+                      there as this connection's scopes let it act, and whether you may make \
+                      one. Name one as workspace_id to the tools that take it.",
+        offered: Offer::Spanning,
+        writes: false,
+        destructive: false,
+        idempotent: true,
+        schema: schema::<NoArguments>,
+    },
+    Spec {
+        name: "create_workspace",
+        title: "Create a workspace",
+        description: "Makes a workspace with its default teamspace, General, and you as the \
+                      owner of both, as the server lets you make workspaces. A slug is made \
+                      from the name when none is given.",
+        offered: Offer::Full,
+        writes: true,
+        destructive: false,
+        idempotent: false,
+        schema: schema::<CreateWorkspaceArguments>,
     },
     Spec {
         name: "list_members",
         title: "List members",
-        description: "The workspace's members, people and agents, with their roles. An agent \
-                      shows the person it acts for. A guest sees only themselves.",
+        description: concat!(
+            "The workspace's members, people and agents, with their roles. An agent shows the \
+             person it acts for. A guest sees only themselves.",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
-        schema: schema::<NoArguments>,
+        schema: schema::<WorkspaceArguments>,
     },
     Spec {
         name: "list_teamspaces",
         title: "List teamspaces",
-        description: "The workspace's teamspaces this connection sees, the default one first, \
-                      with its role in each. Pages live in teamspaces, or are private.",
+        description: concat!(
+            "The workspace's teamspaces this connection sees, the default one first, with its \
+             role in each. Pages live in teamspaces, or are private.",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
-        schema: schema::<NoArguments>,
+        schema: schema::<WorkspaceArguments>,
     },
     Spec {
         name: "get_page_tree",
         title: "Get a page tree",
-        description: "The pages of a teamspace, or the private pages when no teamspace is named, \
-                      nested to a depth: each with its kind (page, database), title and how \
-                      many pages are under it. Databases' rows are left out: query the database.",
+        description: concat!(
+            "The pages of a teamspace, or the private pages when no teamspace is named, nested \
+             to a depth: each with its kind (page, database), title and how many pages are \
+             under it. Databases' rows are left out: query the database. Without a teamspace,",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -213,11 +304,13 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       edited_by (who changed it last), edited_within such as 7d. Without a \
                       query, the filters list what changed last. Text is found once the \
                       server saved the page, a moment after an edit; comments as they are \
-                      written.",
+                      written. It searches in every workspace of the connection unless \
+                      workspace_id names one, each result with its workspace_id.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
-        schema: schema::<SearchParams>,
+        schema: schema::<SearchAcross>,
     },
     Spec {
         name: "read_page",
@@ -233,6 +326,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
                       edit the page.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -247,6 +341,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       blocks they added, changed and removed. Read one with read_page and its \
                       version_id. Only a connection that may edit the page, as its owner may, \
                       sees its history: one that only views it is refused.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -255,12 +350,16 @@ pub(crate) const TOOLS: [Spec; 23] = [
     Spec {
         name: "create_page",
         title: "Create a page",
-        description: "A page under another page (parent_id), at the top of a teamspace \
-                      (teamspace_id), or among your private pages (private: true): name one. \
-                      It starts with the blocks of `markdown`, nested at most 32 levels deep. \
-                      Answers with its markdown and block ids. Rows of a database are made \
-                      with create_row. A request holds at most 2 MiB: add more content with \
-                      edit_page appends.",
+        description: concat!(
+            "A page under another page (parent_id), at the top of a teamspace (teamspace_id), \
+             or among your private pages (private: true): name one. It starts with the blocks \
+             of `markdown`, nested at most 32 levels deep. Answers with its markdown and block \
+             ids. Rows of a database are made with create_row. A request holds at most 2 MiB: \
+             add more content with edit_page appends. It goes in the workspace of the page or \
+             teamspace named; for private: true,",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -280,6 +379,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       with edit_conflict, rather than remove what others added; read it again \
                       then. The answer's revision, when set, is the base of the next edit. A \
                       request holds at most 2 MiB: send large content in several appends.",
+        offered: Offer::Every,
         writes: true,
         destructive: true,
         idempotent: false,
@@ -292,6 +392,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       the top of a teamspace (teamspace_id) or to your private pages (private: \
                       true), placed among its new siblings. Rows move within their database \
                       only.",
+        offered: Offer::Every,
         writes: true,
         destructive: true,
         idempotent: true,
@@ -302,6 +403,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
         title: "Trash a page",
         description: "Moves a page, with the pages under it, to the trash, where restore_page \
                       brings it back until the trash is emptied.",
+        offered: Offer::Every,
         writes: true,
         destructive: true,
         idempotent: false,
@@ -312,6 +414,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
         title: "Restore a page",
         description: "Brings a page back from the trash, with the pages trashed with it, under \
                       its parent or, when that is in the trash too, at the top of its space.",
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -323,6 +426,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
         description: "A database's page, its properties (the columns: each with its id, name, \
                       type and options) and its views (each with its filter, sorts and \
                       grouping).",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -336,6 +440,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       Values come by property id; get_database names the properties. A filter \
                       is a condition {property, operator, value} or {\"and\": [...]} / \
                       {\"or\": [...]}; `value` may be `me` for a person property.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -344,13 +449,17 @@ pub(crate) const TOOLS: [Spec; 23] = [
     Spec {
         name: "create_database",
         title: "Create a database",
-        description: "A database under a page (parent_id), at the top of a teamspace \
-                      (teamspace_id) or among your private pages (private: true). Inline, it \
-                      belongs to its parent page, which shows it where a line `:::database \
-                      <id>` stands in its markdown: embed: true adds that line at the end, or \
-                      edit_page puts it elsewhere. It starts with a Name title, a Status with \
-                      Not started, In progress and Done, a table view and a board grouped by \
-                      status.",
+        description: concat!(
+            "A database under a page (parent_id), at the top of a teamspace (teamspace_id) or \
+             among your private pages (private: true). Inline, it belongs to its parent page, \
+             which shows it where a line `:::database <id>` stands in its markdown: embed: \
+             true adds that line at the end, or edit_page puts it elsewhere. It starts with a \
+             Name title, a Status with Not started, In progress and Done, a table view and a \
+             board grouped by status. It goes in the workspace of the page or teamspace named; \
+             for private: true,",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -365,6 +474,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       lists them, with options for a select, multi-select or status. A board \
                       agents claim tasks on needs a person property, such as Assignee: \
                       claim_task names whoever claims a row there.",
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -376,6 +486,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
         description: "Adds a row to a database with its values, by property id or name: the \
                       title property's is the row's title, options by name or id, people by \
                       member id. Its body is a page: edit it with edit_page.",
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -387,6 +498,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
         description: "Sets the values named, by property id or name, of a row named by row_id, \
                       or by database_id and its unique id such as NW-42; null clears one, and \
                       the others stay.",
+        offered: Offer::Every,
         writes: true,
         destructive: true,
         idempotent: true,
@@ -400,6 +512,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       progress, at once. Held already, it answers already_claimed with who \
                       holds it, and changes nothing. Name the row by row_id, or by database_id \
                       and its unique id such as NW-42.",
+        offered: Offer::Every,
         writes: true,
         destructive: true,
         idempotent: false,
@@ -416,6 +529,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       include_resolved is false. Pass next back as after for the next part. \
                       With thread_id, lists that thread's comments instead, every one in \
                       order, a part at a time, after then naming a comment.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -430,6 +544,7 @@ pub(crate) const TOOLS: [Spec; 23] = [
                       characters; mention someone as @[Name](user:<id>), with an id \
                       list_members gives, or a page as @[Title](page:<id>). Those it mentions \
                       who cannot see the page are told nothing, and come back in unnotified.",
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: false,
@@ -438,11 +553,15 @@ pub(crate) const TOOLS: [Spec; 23] = [
     Spec {
         name: "get_inbox",
         title: "Get the inbox",
-        description: "Your notifications in this workspace, newest first, a part at a time: \
-                      mentions of you in pages and comments, replies in threads you are in, \
-                      comments on pages you follow, and rows assigned to you, each with its \
-                      page, the comment it is about and who did it. unread: true for the \
-                      unread ones alone; pass next back as before for the next part.",
+        description: "Your notifications, in the workspace named or in every workspace of the \
+                      connection, with invitations to workspaces for a connection with full \
+                      access, newest first, a part at a time: mentions of you in pages and \
+                      comments, replies in threads you are in, comments on pages you follow, \
+                      and rows assigned to you, each with its page, the comment it is about \
+                      and who did it. unread: true for the unread ones alone; pass next back \
+                      as before for the next part. workspace_id names a workspace to keep \
+                      to; on a connection to one, that one when absent.",
+        offered: Offer::Every,
         writes: false,
         destructive: false,
         idempotent: true,
@@ -453,7 +572,10 @@ pub(crate) const TOOLS: [Spec; 23] = [
         title: "Mark notifications read",
         description: "Marks notifications of your inbox read, by their ids, or all of them \
                       (all: true); read: false marks the ones named unread again. Ids are \
-                      marked all or none: one not found marks nothing.",
+                      marked all or none: one not found marks nothing. With all, workspace_id \
+                      keeps to one workspace; every workspace of the connection when absent, \
+                      on a connection to one, that one.",
+        offered: Offer::Every,
         writes: true,
         destructive: false,
         idempotent: true,
@@ -461,8 +583,13 @@ pub(crate) const TOOLS: [Spec; 23] = [
     },
 ];
 
-pub(crate) fn list() -> Vec<Tool> {
-    TOOLS.iter().map(Spec::tool).collect()
+/// The tools the connection of `principal` is offered, in [`TOOLS`]' order.
+pub(crate) fn list(principal: &Principal) -> Vec<Tool> {
+    TOOLS
+        .iter()
+        .filter(|spec| spec.offered_to(principal))
+        .map(Spec::tool)
+        .collect()
 }
 
 pub(crate) fn find(name: &str) -> Option<&'static Spec> {
@@ -494,14 +621,77 @@ fn answer(value: impl serde::Serialize) -> Result<Json, ToolError> {
     })
 }
 
-/// The workspace the caller's token is bound to, which the gate made sure it has.
-fn workspace(principal: &Principal) -> Result<Uuid, ToolError> {
-    principal.workspace().ok_or_else(|| {
-        ToolError::invalid(
-            "token_not_bound",
-            "the MCP server works in the one workspace a token is bound to",
-        )
-    })
+/// The workspace a tool acts in: the one named, which the connection must reach and its
+/// identity be in, or the connection's one workspace when it has one. On a spanning
+/// connection with none named, `workspace_required`. A workspace outside the reach answers
+/// as one that is not there.
+pub(crate) async fn workspace_of(
+    s: &Services,
+    principal: &Principal,
+    named: Option<Uuid>,
+) -> Result<Uuid, ToolError> {
+    let id = match named {
+        Some(id) => {
+            s.workspaces.admits(principal, id).await.map_err(refused)?;
+            id
+        }
+        None => match principal.single_workspace() {
+            Some(id) => id,
+            None => return Err(workspace_required(s, principal).await),
+        },
+    };
+    tracing::Span::current().record("mcp.workspace_id", tracing::field::display(id));
+    Ok(id)
+}
+
+/// The workspaces a reading tool covers: the one named, the connection's one workspace, or
+/// every workspace the connection reaches and its identity is in, by name. More than
+/// [`MAX_SPAN`] without one named is `workspace_required`.
+pub(crate) async fn workspaces_of(
+    s: &Services,
+    principal: &Principal,
+    named: Option<Uuid>,
+) -> Result<Vec<Uuid>, ToolError> {
+    if named.is_some() || principal.single_workspace().is_some() {
+        return Ok(vec![workspace_of(s, principal, named).await?]);
+    }
+    let reached = reached(s, principal).await?;
+    if reached.len() > MAX_SPAN {
+        return Err(workspace_required(s, principal).await);
+    }
+    tracing::Span::current().record("mcp.workspaces", reached.len());
+    Ok(reached.into_iter().map(|(id, _)| id).collect())
+}
+
+/// The workspaces the connection reaches and its identity is in, by name.
+async fn reached(s: &Services, principal: &Principal) -> Result<Vec<(Uuid, String)>, ToolError> {
+    Ok(s.workspaces
+        .list_workspaces(principal)
+        .await
+        .map_err(refused)?
+        .into_iter()
+        .map(|(workspace, _)| (workspace.id, workspace.name))
+        .collect())
+}
+
+/// The refusal of a call that needs a workspace named, with some of those to choose from.
+pub(crate) async fn workspace_required(s: &Services, principal: &Principal) -> ToolError {
+    let named: Vec<Json> = match reached(s, principal).await {
+        Ok(reached) => reached
+            .into_iter()
+            .take(NAMED_SPAN)
+            .map(|(id, name)| json!({"id": id, "name": name}))
+            .collect(),
+        Err(error) => return error,
+    };
+    ToolError {
+        code: "workspace_required",
+        message: "this connection works in several workspaces: name one with workspace_id, as \
+                  list_workspaces gives them"
+            .to_owned(),
+        expected: true,
+        details: Some(("workspaces", Json::Array(named))),
+    }
 }
 
 /// Runs a tool for the principal.
@@ -527,11 +717,49 @@ pub(crate) async fn call(
             let identity = s.workspaces.identity(principal).await.map_err(refused)?;
             answer(WhoAmI::new(principal, identity))
         }
-        "list_members" => {
+        "list_workspaces" => {
             arguments::<NoArguments>(given)?;
+            let listed = s
+                .workspaces
+                .list_workspaces(principal)
+                .await
+                .map_err(refused)?;
+            answer(WorkspaceList {
+                workspaces: listed
+                    .iter()
+                    .map(|(workspace, role)| WorkspaceSummary::new(workspace, *role))
+                    .collect(),
+                can_create: s.workspaces.may_create_workspace(principal),
+            })
+        }
+        "create_workspace" => {
+            let CreateWorkspaceArguments {
+                name,
+                slug,
+                icon,
+                hue_override,
+            } = arguments(given)?;
+            let created = s
+                .workspaces
+                .create_workspace(
+                    principal,
+                    NewWorkspace {
+                        name,
+                        slug,
+                        icon,
+                        hue: hue_override,
+                    },
+                )
+                .await
+                .map_err(refused)?;
+            answer(Workspace::from(created))
+        }
+        "list_members" => {
+            let WorkspaceArguments { workspace_id } = arguments(given)?;
+            let workspace_id = workspace_of(s, principal, workspace_id).await?;
             let members = s
                 .workspaces
-                .list_members(principal, workspace(principal)?)
+                .list_members(principal, workspace_id)
                 .await
                 .map_err(refused)?;
             answer(MemberList {
@@ -539,24 +767,17 @@ pub(crate) async fn call(
             })
         }
         "list_teamspaces" => {
-            arguments::<NoArguments>(given)?;
+            let WorkspaceArguments { workspace_id } = arguments(given)?;
+            let workspace_id = workspace_of(s, principal, workspace_id).await?;
             let list = s
                 .workspaces
-                .list_teamspaces(principal, workspace(principal)?)
+                .list_teamspaces(principal, workspace_id)
                 .await
                 .map_err(refused)?;
             answer(TeamspaceList::from(list))
         }
         "get_page_tree" => tree(s, principal, arguments(given)?).await,
-        "search" => {
-            let params: SearchParams = arguments(given)?;
-            let results = s
-                .search
-                .search(principal, workspace(principal)?, params.input()?)
-                .await
-                .map_err(refused)?;
-            answer(SearchResults::from(results))
-        }
+        "search" => search(s, principal, arguments(given)?).await,
         "read_page" => {
             let ReadPageArguments {
                 page_id,
@@ -733,9 +954,10 @@ pub(crate) async fn call(
                 unread,
                 before,
                 limit,
+                workspace_id,
             } = arguments(given)?;
             let query = InboxQuery {
-                workspace_id: Some(workspace(principal)?),
+                workspace_id: inbox_workspace(s, principal, workspace_id).await?,
                 unread,
                 archived: false,
                 before,
@@ -749,6 +971,7 @@ pub(crate) async fn call(
                 notification_ids,
                 all,
                 read,
+                workspace_id,
             } = arguments(given)?;
             let marked = if all {
                 if !read {
@@ -757,8 +980,9 @@ pub(crate) async fn call(
                         "all marks every notification read: name the ones to mark unread",
                     ));
                 }
+                let workspace_id = inbox_workspace(s, principal, workspace_id).await?;
                 s.inbox
-                    .mark_all_read(principal, Some(workspace(principal)?))
+                    .mark_all_read(principal, workspace_id)
                     .await
                     .map_err(refused)?
             } else {
@@ -766,6 +990,13 @@ pub(crate) async fn call(
                     return Err(ToolError::invalid(
                         "invalid_arguments",
                         "name the notifications to mark, or all: true",
+                    ));
+                }
+                if workspace_id.is_some() {
+                    return Err(ToolError::invalid(
+                        "invalid_arguments",
+                        "workspace_id keeps all: true to one workspace; notifications named \
+                         by id are each of their own",
                     ));
                 }
                 s.inbox
@@ -788,6 +1019,33 @@ pub(crate) async fn call(
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NoArguments {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceArguments {
+    /// The workspace, a UUID, as list_workspaces names it: needed on a connection to
+    /// several; on a connection to one, that one when absent.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateWorkspaceArguments {
+    /// 1 to 100 characters.
+    name: String,
+    /// Lowercase letters, digits and dashes, unique on the server; made from the name when
+    /// absent, with a short suffix when another workspace has it.
+    #[serde(default)]
+    slug: Option<String>,
+    /// An emoji or up to 16 characters.
+    #[serde(default)]
+    icon: Option<String>,
+    /// 0 to 359; the id's hue when absent.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 359))]
+    hue_override: Option<i64>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -833,6 +1091,10 @@ struct TreeArguments {
     /// The teamspace whose pages to list; your private pages when absent.
     #[serde(default)]
     teamspace_id: Option<Uuid>,
+    /// The workspace whose private pages to list, without a teamspace: needed on a
+    /// connection to several; on a connection to one, that one when absent.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
     /// How many levels of pages to give, 1 to 10; 3 when absent. Pages at the last level
     /// still tell how many pages are under them.
     #[serde(default)]
@@ -865,6 +1127,10 @@ struct CreatePageArguments {
     /// Its content, as markdown.
     #[serde(default)]
     markdown: Option<String>,
+    /// The workspace, for private: true on a connection to several; the parent's or the
+    /// teamspace's when absent, or the connection's one workspace.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -956,6 +1222,10 @@ struct CreateDatabaseArguments {
     /// An emoji or up to 16 characters.
     #[serde(default)]
     icon: Option<String>,
+    /// The workspace, for private: true on a connection to several; the parent's or the
+    /// teamspace's when absent, or the connection's one workspace.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1169,6 +1439,10 @@ struct InboxArguments {
     #[serde(default)]
     #[schemars(range(min = 1, max = 200))]
     limit: Option<u8>,
+    /// Only this workspace's; every workspace of the connection when absent, or the
+    /// connection's one workspace.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1183,6 +1457,86 @@ struct MarkReadArguments {
     /// False to mark the ones named unread again; true when absent.
     #[serde(default = "yes")]
     read: bool,
+    /// With all: only this workspace's; every workspace of the connection when absent, or
+    /// the connection's one workspace.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+}
+
+/// The workspace an inbox keeps to: the one named, which the connection must reach, the
+/// connection's one workspace, or none, for every workspace a spanning connection reaches.
+async fn inbox_workspace(
+    s: &Services,
+    principal: &Principal,
+    named: Option<Uuid>,
+) -> Result<Option<Uuid>, ToolError> {
+    if named.is_none() && principal.single_workspace().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(workspace_of(s, principal, named).await?))
+}
+
+/// A search: in the workspace named; on a connection to one, in that one; else in the
+/// teamspace's when one is named, or across every workspace of the connection.
+async fn search(
+    s: &Services,
+    principal: &Principal,
+    given: SearchAcross,
+) -> Result<Json, ToolError> {
+    let (named, params) = given.split();
+    let input = params.input()?;
+    let results = if named.is_some() || principal.single_workspace().is_some() {
+        let workspace_id = workspace_of(s, principal, named).await?;
+        s.search
+            .search(principal, workspace_id, input)
+            .await
+            .map_err(refused)?
+    } else if let Some(teamspace_id) = input.teamspace_id {
+        let workspace_id = s
+            .workspaces
+            .workspace_of_teamspace(principal, teamspace_id)
+            .await
+            .map_err(refused)?;
+        s.search
+            .search(principal, workspace_id, input)
+            .await
+            .map_err(refused)?
+    } else {
+        let workspace_ids = workspaces_of(s, principal, None).await?;
+        s.search
+            .search_across(principal, &workspace_ids, input)
+            .await
+            .map_err(refused)?
+    };
+    answer(SearchResults::from(results))
+}
+
+/// The workspace a new page or database goes in: the one named; the connection's one
+/// workspace; else the parent page's or the teamspace's, or for a private one, none, which a
+/// spanning connection must name.
+async fn new_page_workspace(
+    s: &Services,
+    principal: &Principal,
+    named: Option<Uuid>,
+    parent_id: Option<Uuid>,
+    teamspace_id: Option<Uuid>,
+) -> Result<Uuid, ToolError> {
+    if named.is_some() || principal.single_workspace().is_some() {
+        return workspace_of(s, principal, named).await;
+    }
+    match (parent_id, teamspace_id) {
+        (Some(parent_id), _) => s
+            .pages
+            .workspace_of_page(principal, parent_id)
+            .await
+            .map_err(refused),
+        (None, Some(teamspace_id)) => s
+            .workspaces
+            .workspace_of_teamspace(principal, teamspace_id)
+            .await
+            .map_err(refused),
+        (None, None) => workspace_of(s, principal, None).await,
+    }
 }
 
 async fn add_comment(
@@ -1243,9 +1597,17 @@ async fn create_page(
         content,
     };
     let placement = given.placement.map(Into::into).unwrap_or_default();
+    let workspace_id = new_page_workspace(
+        s,
+        principal,
+        given.workspace_id,
+        given.parent_id,
+        given.teamspace_id,
+    )
+    .await?;
     let created = s
         .pages
-        .create_page(principal, workspace(principal)?, at, placement, new)
+        .create_page(principal, workspace_id, at, placement, new)
         .await
         .map_err(refused)?;
     answer(page_markdown(&s.sync, &s.databases, principal, created.page.id).await?)
@@ -1259,11 +1621,19 @@ async fn create_database(
     let at = location(given.parent_id, given.teamspace_id, given.private)?;
     let placement = given.placement.map(Into::into).unwrap_or_default();
     let embed = embedding(given.embed, given.inline, given.parent_id)?;
+    let workspace_id = new_page_workspace(
+        s,
+        principal,
+        given.workspace_id,
+        given.parent_id,
+        given.teamspace_id,
+    )
+    .await?;
     let created = s
         .databases
         .create_database(
             principal,
-            workspace(principal)?,
+            workspace_id,
             at,
             placement,
             NewDatabase {
@@ -1326,22 +1696,41 @@ async fn tree(
             format!("a tree is 1 to {MAX_TREE_DEPTH} levels deep"),
         ));
     }
-    let ws = workspace(principal)?;
+    // A teamspace's tree finds its workspace from the teamspace; one named besides must be
+    // the teamspace's. The private pages are a workspace's, which a spanning connection
+    // names.
+    let private = match (given.teamspace_id, given.workspace_id) {
+        (None, named) => Some(workspace_of(s, principal, named).await?),
+        (Some(teamspace), Some(named)) => {
+            let workspace_id = workspace_of(s, principal, Some(named)).await?;
+            let its = s
+                .workspaces
+                .workspace_of_teamspace(principal, teamspace)
+                .await
+                .map_err(refused)?;
+            if its != workspace_id {
+                return Err(ToolError::invalid("not_found", "no such teamspace"));
+            }
+            None
+        }
+        (Some(_), None) => None,
+    };
     let mut pages = Vec::new();
     let mut after: Option<String> = None;
     let mut truncated = false;
     loop {
-        let part = match given.teamspace_id {
-            Some(teamspace) => {
+        let part = match (given.teamspace_id, private) {
+            (Some(teamspace), _) => {
                 s.pages
                     .teamspace_tree(principal, teamspace, after.as_deref(), None)
                     .await
             }
-            None => {
+            (None, Some(workspace_id)) => {
                 s.pages
-                    .private_tree(principal, ws, after.as_deref(), None)
+                    .private_tree(principal, workspace_id, after.as_deref(), None)
                     .await
             }
+            (None, None) => return Err(ToolError::invalid("not_found", "no such workspace")),
         }
         .map_err(refused)?;
         pages.extend(part.pages.into_iter().map(TreePage::from));

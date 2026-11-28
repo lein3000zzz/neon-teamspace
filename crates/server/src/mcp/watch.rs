@@ -7,15 +7,17 @@
 //! | a page | its document's changes, in the page's room; for a row, its changes in its database's room too |
 //! | a database | its schema and views changing |
 //! | a view's rows | its database's rows, schema and that view changing |
-//! | the caller's tasks | the rows of the workspace's databases that name them, in the workspace's room |
+//! | the caller's tasks | the rows of the databases that name them, in the room of each workspace the resource covers |
 //! | the caller's inbox | their inbox's room, which hears each change to it |
 //!
 //! The first change is told at once; those that come within the interval after are told
-//! together once it ends. The workspace's room tells of every database in it, those the
-//! caller cannot see too, so a change there that may concern the caller's tasks has them
-//! read again, at most once an interval, and is told only when what the caller sees of them
-//! changed. A subscription ends when its session does, when it is dropped, and when the
-//! caller can no longer see its resource, which the session's watcher checks.
+//! together once it ends. A workspace's room tells of every database in it, those the
+//! caller cannot see too, and an inbox's room of every change to it, in every workspace, so
+//! a change there has the tasks or the inbox read again, as the connection sees them, at
+//! most once an interval, and is told only when what the connection sees of them changed. A
+//! subscription ends when its session does, when it is dropped, and when the caller can no
+//! longer see its resource, which the session's watcher checks; the watcher also follows
+//! again the tasks of a connection whose workspaces changed.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -36,8 +38,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::Services;
-use super::resources::Resource;
-use crate::http::database_rows::{Task, TaskList};
+use super::resources::{self, Resource};
 
 /// How many messages, and bytes of them, may wait for a subscription to read them. One that
 /// falls behind joins its room again, and tells of a change.
@@ -47,6 +48,10 @@ const QUEUE_BYTES: usize = 32 * 1024 * 1024;
 /// A resource subscribed to. Dropped, its task stops and leaves its rooms.
 pub(crate) struct Watch {
     pub(crate) resource: Resource,
+    /// The workspaces whose rooms it follows the caller's tasks in.
+    pub(crate) workspaces: Vec<Uuid>,
+    /// The session's peer, which it tells of changes.
+    pub(crate) peer: Peer<RoleServer>,
     task: AbortHandle,
 }
 
@@ -57,26 +62,53 @@ impl Drop for Watch {
 }
 
 /// Starts following a resource the caller sees, for its session's `peer`: its rooms are
-/// joined, and for the caller's tasks those read, before this returns, so no change made
-/// after is missed.
+/// joined, and for the caller's tasks or inbox those read, before this returns, so no change
+/// made after is missed.
 pub(crate) async fn spawn(
     services: Services,
     principal: Principal,
     resource: Resource,
     peer: Peer<RoleServer>,
 ) -> Watch {
-    let mut joined = rooms(&services, &principal, resource).await;
-    // The tasks as the caller saw them once the room was joined, which later ones are told
-    // against.
-    let shown = match resource {
-        Resource::Tasks => tasks(&services, &principal).await.unwrap_or_default(),
-        _ => Shown::default(),
-    };
+    let (mut joined, workspaces) = rooms(&services, &principal, resource).await;
+    // The tasks or inbox as the caller saw them once the room was joined, which later ones
+    // are told against.
+    let shown = read_shown(&services, &principal, resource)
+        .await
+        .unwrap_or_default();
     follow_rows(&mut joined, &shown);
-    let task = tokio::spawn(follow(services, principal, resource, peer, joined, shown));
+    let task = tokio::spawn(follow(
+        services,
+        principal,
+        resource,
+        peer.clone(),
+        joined,
+        shown,
+    ));
     Watch {
         resource,
+        workspaces,
+        peer,
         task: task.abort_handle(),
+    }
+}
+
+/// The workspaces whose rooms a subscription to the caller's tasks follows: the one it
+/// names, or those the connection covers. None for another resource.
+pub(crate) async fn task_workspaces(
+    s: &Services,
+    principal: &Principal,
+    resource: Resource,
+) -> Vec<Uuid> {
+    match resource {
+        Resource::Tasks => resources::covered(s, principal)
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "cannot read the workspaces a subscription follows tasks in");
+                Vec::new()
+            }),
+        Resource::WorkspaceTasks(id) => vec![id],
+        _ => Vec::new(),
     }
 }
 
@@ -179,8 +211,24 @@ impl Drop for Joined {
     }
 }
 
-/// The rooms that tell of the resource's changes, with what to look for in each.
-async fn rooms(s: &Services, principal: &Principal, resource: Resource) -> Vec<Joined> {
+/// The rooms that tell of the resource's changes, with what to look for in each, and the
+/// workspaces whose rooms it follows the caller's tasks in.
+async fn rooms(
+    s: &Services,
+    principal: &Principal,
+    resource: Resource,
+) -> (Vec<Joined>, Vec<Uuid>) {
+    let workspaces = task_workspaces(s, principal, resource).await;
+    let joined = joined(s, principal, resource, &workspaces).await;
+    (joined, workspaces)
+}
+
+async fn joined(
+    s: &Services,
+    principal: &Principal,
+    resource: Resource,
+    workspaces: &[Uuid],
+) -> Vec<Joined> {
     let b = &s.broadcaster;
     let database = |id| Room::Database {
         id,
@@ -201,17 +249,17 @@ async fn rooms(s: &Services, principal: &Principal, resource: Resource) -> Vec<J
         Resource::View { database: id, view } => {
             vec![Joined::new(b, database(id), Interest::View(view))]
         }
-        Resource::Tasks => match principal.workspace() {
-            Some(workspace) => {
+        Resource::Tasks | Resource::WorkspaceTasks(_) => workspaces
+            .iter()
+            .map(|workspace| {
                 let interest = Interest::Tasks {
                     user: principal.user.id.to_string(),
                     rows: HashSet::new(),
                 };
-                vec![Joined::new(b, Room::Workspace(workspace), interest)]
-            }
-            None => Vec::new(),
-        },
-        Resource::Inbox => vec![Joined::new(
+                Joined::new(b, Room::Workspace(*workspace), interest)
+            })
+            .collect(),
+        Resource::Inbox | Resource::WorkspaceInbox(_) => vec![Joined::new(
             b,
             Room::Inbox(principal.user.id),
             Interest::Inbox,
@@ -219,7 +267,8 @@ async fn rooms(s: &Services, principal: &Principal, resource: Resource) -> Vec<J
     }
 }
 
-/// The caller's tasks as the resource reads them: their rows, and a digest of what it shows.
+/// The caller's tasks or inbox as the resource reads them: the rows of the tasks, and a
+/// digest of what it shows.
 #[derive(Debug, Clone, Default)]
 struct Shown {
     rows: HashSet<Uuid>,
@@ -227,27 +276,49 @@ struct Shown {
 }
 
 impl Shown {
-    fn of(list: &TaskList) -> Self {
+    fn of(value: &impl serde::Serialize, rows: HashSet<Uuid>) -> Self {
         let mut hasher = DefaultHasher::new();
-        serde_json::to_string(list)
+        serde_json::to_string(value)
             .unwrap_or_default()
             .hash(&mut hasher);
         Self {
-            rows: list.tasks.iter().map(|task| task.row.id).collect(),
+            rows,
             digest: hasher.finish(),
         }
     }
 }
 
-/// The caller's tasks now; `None` when they cannot be read, which is logged.
-async fn tasks(s: &Services, principal: &Principal) -> Option<Shown> {
-    let workspace = principal.workspace()?;
-    match s.databases.tasks(principal, workspace).await {
-        Ok(tasks) => Some(Shown::of(&TaskList {
-            tasks: tasks.into_iter().map(Task::from).collect(),
-        })),
+/// Whether what a resource shows is read again on each change, and told only when it
+/// changed: the caller's tasks and inbox.
+fn digested(resource: Resource) -> bool {
+    matches!(
+        resource,
+        Resource::Tasks
+            | Resource::WorkspaceTasks(_)
+            | Resource::Inbox
+            | Resource::WorkspaceInbox(_)
+    )
+}
+
+/// The caller's tasks or inbox now, as the connection sees them; `None` for another
+/// resource, and when they cannot be read, which is logged.
+async fn read_shown(s: &Services, principal: &Principal, resource: Resource) -> Option<Shown> {
+    let read = match resource {
+        Resource::Tasks | Resource::WorkspaceTasks(_) => {
+            resources::tasks(s, principal, resource).await.map(|list| {
+                let rows = list.tasks.iter().map(|task| task.row.id).collect();
+                Shown::of(&list, rows)
+            })
+        }
+        Resource::Inbox | Resource::WorkspaceInbox(_) => resources::inbox(s, principal, resource)
+            .await
+            .map(|list| Shown::of(&list, HashSet::new())),
+        _ => return None,
+    };
+    match read {
+        Ok(shown) => Some(shown),
         Err(error) => {
-            warn!(%error, "cannot read the tasks a subscription follows");
+            warn!(%error, "cannot read what a subscription follows");
             None
         }
     }
@@ -313,10 +384,11 @@ async fn follow(
             Event::Due => {
                 due = None;
                 last = Some(Instant::now());
-                if let Resource::Tasks = resource {
-                    // What changed may be in a database the caller cannot see: they hear only
-                    // of a change to what they see.
-                    let Some(now) = tasks(&s, &principal).await else {
+                if digested(resource) {
+                    // What changed may be in a database the caller cannot see, or in a
+                    // workspace the connection does not reach: they hear only of a change to
+                    // what they see.
+                    let Some(now) = read_shown(&s, &principal, resource).await else {
                         continue;
                     };
                     follow_rows(&mut joined, &now);
