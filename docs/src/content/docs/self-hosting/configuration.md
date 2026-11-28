@@ -288,7 +288,7 @@ refuses the rest.
 ### `NO_PROXY`
 
 `NO_PROXY` lists the hosts the server reaches directly, separated by commas, with spaces
-around them ignored. It follows curl's rules:
+around them ignored:
 
 | Entry | Keeps direct |
 |---|---|
@@ -298,9 +298,19 @@ around them ignored. It follows curl's rules:
 | `127.0.0.1`, `::1` or `[::1]` | A host written as that address. |
 | `192.168.1.0/24` or `fd00::/8` | A host written as an address in that range. |
 
-Names match whatever their case, and with or without a dot at the end. A port after an entry,
-such as `seaweedfs:8333`, is ignored, so the entry keeps the host direct on every port. An
-entry matches the host as the URL writes it, never the addresses a name resolves to:
+These are curl's rules, with four additions. Each keeps a host direct where curl would send it
+to the proxy, so a test with curl can differ. The server's start-up line shows the entries as
+it matches them, as [Checking it](#checking-it) describes.
+
+- A port after an entry, such as `seaweedfs:8333`, is ignored, so the entry keeps the host
+  direct on every port. curl matches no host with such an entry.
+- `*` keeps every host direct wherever it is in the list. curl does so only when `*` is the
+  whole value.
+- `*.example.com` is the same as `.example.com`. curl matches no host with it.
+- An IPv6 entry may be in brackets, such as `[::1]`. curl matches no host with it.
+
+Names match whatever their case, and with or without a dot at the end. An entry matches the
+host as the URL writes it, never the addresses a name resolves to:
 `192.168.1.0/24` keeps `http://192.168.1.20:9000` direct, but not `http://nas.lan:9000`, even
 where that name resolves into the range. List names by name.
 
