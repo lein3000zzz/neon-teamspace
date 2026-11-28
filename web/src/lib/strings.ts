@@ -295,8 +295,8 @@ export const strings = {
       change: "Change access",
       changeLabel: (app: string, reach: AppReach, identity: string) =>
         reach.kind === "full"
-          ? `Change what ${app} may do, with full access, as ${identity}`
-          : `Change what ${app} may do in ${reach.kind === "all" ? "all your workspaces" : reach.names} as ${identity}`,
+          ? `Change access of ${app}, with full access, as ${identity}`
+          : `Change access of ${app} in ${reach.kind === "all" ? "all your workspaces" : reach.names} as ${identity}`,
       changeTitle: (app: string) => `Change what ${app} may do`,
       changeLede:
         "It keeps to what you choose here at once, with every token it holds. You can only give it less.",

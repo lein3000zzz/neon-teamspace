@@ -203,7 +203,7 @@ test("a client given workspace access to two of three workspaces reaches those a
     await ownerPage.goto("/account/apps");
     const card = ownerPage.getByRole("listitem", { name: app });
     await expect(card).toContainText(`${alpha.name}, ${beta.name}`);
-    await card.getByRole("button", { name: /^Change what/ }).click();
+    await card.getByRole("button", { name: /^Change access of/ }).click();
     const dialog = ownerPage.getByRole("dialog", { name: `Change what ${app} may do` });
     await expect(
       dialog.getByText("To give it more, connect it again from the app", { exact: false }),

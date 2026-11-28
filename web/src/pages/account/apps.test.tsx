@@ -182,9 +182,16 @@ describe("connected apps", () => {
     expect(accessOf(some)).toHaveTextContent(/^Design, Ops \(you left it\), Studio$/);
     expect(
       some.getByRole("button", {
-        name: "Change what Example Notes may do in Design, Ops, Studio as You",
+        name: "Change access of Example Notes in Design, Ops, Studio as You",
       }),
     ).toBeInTheDocument();
+    // Each button's name starts with the words it shows, so whoever says them hits it.
+    for (const card of [full, all, some]) {
+      for (const shown of ["Change access", "Disconnect"]) {
+        const button = card.getByRole("button", { name: new RegExp(`^${shown}`) });
+        expect(button).toHaveTextContent(shown);
+      }
+    }
   });
 
   it("narrows full access to some of the person's workspaces, offering nothing wider", async () => {
@@ -194,7 +201,7 @@ describe("connected apps", () => {
     const card = await cardOf("Example Desk");
     await user.click(
       card.getByRole("button", {
-        name: "Change what Example Desk may do, with full access, as You",
+        name: "Change access of Example Desk, with full access, as You",
       }),
     );
     const dialog = within(
@@ -231,7 +238,7 @@ describe("connected apps", () => {
     const { narrowed } = apps([withFull]);
     const { user } = renderApp("/account/apps");
 
-    await user.click(await screen.findByRole("button", { name: /^Change what Example Desk/ }));
+    await user.click(await screen.findByRole("button", { name: /^Change access of Example Desk/ }));
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("radio", { name: "All workspaces" }));
     await user.click(dialog.getByRole("button", { name: "Save" }));
@@ -248,7 +255,9 @@ describe("connected apps", () => {
     const { narrowed } = apps([inAll]);
     const { user } = renderApp("/account/apps");
 
-    await user.click(await screen.findByRole("button", { name: /^Change what Example Board/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Change access of Example Board/ }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByRole("radio", { name: "Full access" })).toBeNull();
     expect(dialog.getByRole("radio", { name: "All workspaces" })).toBeChecked();
@@ -268,7 +277,9 @@ describe("connected apps", () => {
     const { narrowed } = apps([inSome]);
     const { user } = renderApp("/account/apps");
 
-    await user.click(await screen.findByRole("button", { name: /^Change what Example Notes/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Change access of Example Notes/ }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByRole("radio")).toBeNull();
     const boxes = dialog.getAllByRole("checkbox", { name: /Design|Ops|Studio/ });
@@ -296,7 +307,7 @@ describe("connected apps", () => {
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Change what Example Editor may do in Design as Scout",
+        name: "Change access of Example Editor in Design as Scout",
       }),
     );
     const dialog = within(await screen.findByRole("dialog"));
@@ -316,7 +327,7 @@ describe("connected apps", () => {
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Change what Example CLI may do in Design as You",
+        name: "Change access of Example CLI in Design as You",
       }),
     );
     const again = within(await screen.findByRole("dialog"));
@@ -337,7 +348,9 @@ describe("connected apps", () => {
     );
     const { user } = renderApp("/account/apps");
 
-    await user.click(await screen.findByRole("button", { name: /^Change what Example Board/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Change access of Example Board/ }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
@@ -351,7 +364,9 @@ describe("connected apps", () => {
     const { narrowed } = apps([inAll]);
     const { user } = renderApp("/account/apps");
 
-    await user.click(await screen.findByRole("button", { name: /^Change what Example Board/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Change access of Example Board/ }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("button", { name: "Cancel" }));
 
