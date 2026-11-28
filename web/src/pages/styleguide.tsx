@@ -160,6 +160,7 @@ function ChipSample() {
   return (
     <ChipList>
       <Chip tone="strong">Selected</Chip>
+      <Chip tone="caution">Full access</Chip>
       <Chip>Draft</Chip>
       <Chip>In review</Chip>
       {SAMPLE_ENTITIES.map((entity) => (

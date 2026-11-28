@@ -1,6 +1,6 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
-import { CircleAlert, Info } from "lucide-react";
+import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import type { ComponentProps } from "react";
 
 const alertVariants = cva(
@@ -10,6 +10,7 @@ const alertVariants = cva(
       tone: {
         info: "border-border",
         error: "border-destructive",
+        caution: "border-destructive",
       },
     },
     defaultVariants: { tone: "info" },
@@ -27,12 +28,16 @@ type AlertProps = Omit<ComponentProps<"div">, "role"> &
     live: "assertive" | "polite" | "off";
   };
 
+const icons = { info: Info, error: CircleAlert, caution: TriangleAlert } as const;
+
 /**
  * A message in a bordered box. Errors get a red border and their own glyph,
- * so they never rely on colour alone.
+ * so they never rely on colour alone. A caution, which warns of a choice with
+ * more power than the others before it is made, shares the red border with a
+ * triangle glyph of its own.
  */
 function Alert({ className, tone, live, children, ...props }: AlertProps) {
-  const Icon = tone === "error" ? CircleAlert : Info;
+  const Icon = icons[tone ?? "info"];
   return (
     <div
       data-slot="alert"
@@ -42,7 +47,10 @@ function Alert({ className, tone, live, children, ...props }: AlertProps) {
     >
       <Icon
         aria-hidden
-        className={cn("mt-0.5 size-4", tone === "error" ? "text-bad" : "text-muted-foreground")}
+        className={cn(
+          "mt-0.5 size-4",
+          tone === "error" || tone === "caution" ? "text-bad" : "text-muted-foreground",
+        )}
       />
       <div className="grid min-w-0 gap-1">{children}</div>
     </div>

@@ -5,6 +5,9 @@
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
+/** How far a connected app reaches, as its labels name it: workspaces by name, all, or full. */
+export type AppReach = { kind: "some"; names: string } | { kind: "all" } | { kind: "full" };
+
 export const strings = {
   product: "neon teamspace",
   skipToContent: "Skip to content",
@@ -264,11 +267,12 @@ export const strings = {
     },
     apps: {
       title: "Connected apps",
-      hint: "Apps you connected over OAuth, such as MCP clients, each in one workspace, as you or as one of your agents. Disconnecting one stops its tokens at once; it asks again to connect.",
+      hint: "Apps you connected over OAuth, such as MCP clients, as you or as one of your agents: in some of your workspaces, in all of them, or with full access. Change access gives one less at once; to give one more, connect it again from the app. Disconnecting one stops its tokens at once.",
       none: "No apps are connected.",
-      workspace: "Workspace",
+      access: "Access",
       fullAccess: "Full access",
       allWorkspaces: "All workspaces",
+      leftIt: "(you left it)",
       actsAs: "Acts as",
       you: "You",
       scopes: "It may",
@@ -278,12 +282,39 @@ export const strings = {
       stopped: "Stopped",
       stoppedHint:
         "You are no longer in this workspace: its tokens are refused. They work again if you are back in it; disconnect it to stop it for good.",
+      stoppedHintSeveral:
+        "You are in none of its workspaces any more: its tokens are refused. They work again once you are back in one; disconnect it to stop it for good.",
       disconnect: "Disconnect",
-      disconnectLabel: (app: string, workspace: string, identity: string) =>
-        `Disconnect ${app} from ${workspace} as ${identity}`,
+      disconnectLabel: (app: string, reach: AppReach, identity: string) =>
+        reach.kind === "full"
+          ? `Disconnect ${app}, with full access, as ${identity}`
+          : `Disconnect ${app} from ${reach.kind === "all" ? "all your workspaces" : reach.names} as ${identity}`,
       disconnectTitle: (app: string) => `Disconnect ${app}?`,
       disconnectLede: "Its tokens stop working at once, and the connections they opened close.",
       disconnected: (app: string) => `${app} is disconnected.`,
+      change: "Change access",
+      changeLabel: (app: string, reach: AppReach, identity: string) =>
+        reach.kind === "full"
+          ? `Change what ${app} may do, with full access, as ${identity}`
+          : `Change what ${app} may do in ${reach.kind === "all" ? "all your workspaces" : reach.names} as ${identity}`,
+      changeTitle: (app: string) => `Change what ${app} may do`,
+      changeLede:
+        "It keeps to what you choose here at once, with every token it holds. You can only give it less.",
+      widenHint: "To give it more, connect it again from the app, and choose on the page it opens.",
+      keepFull: "Full access",
+      keepFullHint: "It keeps acting as you anywhere on this instance.",
+      keepAll: "All workspaces",
+      keepAllHint: "Every workspace you are in, now and later.",
+      keepSome: "Some workspaces",
+      keepSomeHint: "The workspaces you tick below, and no others.",
+      workspaces: "Workspaces",
+      onlyIn: (workspace: string) => `It works in ${workspace} alone.`,
+      noneOfYours: "You are in no workspace now, so there is none to tick.",
+      chooseOne: "Choose at least one workspace.",
+      save: "Save",
+      saving: "Saving…",
+      close: "Close",
+      changed: (app: string) => `Changed what ${app} may do.`,
     },
     invitations: {
       title: "Invitations",
@@ -2159,20 +2190,42 @@ export const strings = {
     loadingTitle: "Connect an app",
     loading: "Looking at the request…",
     lede: (app: string) =>
-      `${app} asks to connect over OAuth, as MCP clients do. Choose the workspace, whom it acts as, and what it may do.`,
+      `${app} asks to connect over OAuth, as MCP clients do. Choose whom it acts as, where it works, and what it may do.`,
     named: (app: string) =>
       `“${app}” is what the app calls itself: nobody checked it. Allow it only if you just started connecting it.`,
     goesTo: (host: string) => `Then you go back to ${host}.`,
-    workspace: "Workspace",
     actAs: "Act as",
     asMe: (name: string) => `Me, ${name}`,
-    asMeHint: "It does what you may, within the scopes below.",
-    asAgent: (name: string) => `${name}, my agent`,
-    asAgentHint: "It acts as the agent: what both it and you may, never admin.",
-    noAgents: "You have no agent here that works. Make one in the workspace's settings.",
-    agentsOff: "Acting as an agent is turned off, in this workspace or on the whole instance.",
-    agentsGuest: "Guests own no agents, so here the app can act only as you.",
-    nothingHere: "In this workspace the app can act neither as you nor as an agent of yours.",
+    asMeHint: "It does what you may, within the access and scopes below.",
+    asAgent: (name: string, workspace: string) => `${name}, my agent in ${workspace}`,
+    asAgentHint:
+      "It acts as the agent, in the agent's workspace alone: what both it and you may, never admin.",
+    noAgents: "You have no agent that works. Make one in a workspace's settings.",
+    agentsOff: "Acting as an agent is turned off, in your workspaces or on the whole instance.",
+    agentsGuest: "Guests own no agents, so the app can act only as you.",
+    access: "Access",
+    workspaceAccess: "Workspace access",
+    workspaceAccessHint: "It works inside the workspaces you tick, with the scopes below.",
+    workspaces: "Workspaces",
+    allWorkspaces: "All my workspaces, now and later",
+    allWorkspacesHint: "Every workspace you are in, and each one you join later.",
+    noWorkspaceYet: "You are in no workspace yet.",
+    chooseWorkspace: "Choose at least one workspace, or all of them.",
+    fullAccess: "Full access",
+    fullAccessHint:
+      "It acts as you anywhere on this instance: every workspace, now and later, making workspaces, your inbox, invitations and preferences.",
+    fullAccessTitle: "Full access is the powerful choice",
+    fullAccessExceptions:
+      "Full access cannot change your password or email, see or end your sessions, make or revoke API tokens or connected apps, or delete your account, and it cannot delete or hand over a workspace or change the server's secret settings: those stay with you, signed in at a browser.",
+    fullAccessAdmin:
+      "You are an instance admin: with Admin ticked, it does the instance's admin work too.",
+    adminHints: {
+      some: "Admin work in the ticked workspaces you own or administer.",
+      all: "Admin work in each workspace you own or administer, now and later.",
+      full: "Admin work in each workspace you own or administer.",
+      fullInstance:
+        "Admin work in each workspace you own or administer, and the instance's admin work.",
+    },
     scopes: "It may",
     scopeNames: { read: "Read", write: "Write", admin: "Admin" },
     scopeHints: {
@@ -2181,6 +2234,7 @@ export const strings = {
       admin: "The workspace's admin work, as one of its owners or admins.",
     },
     allow: "Allow",
+    allowFull: "Allow full access",
     allowing: "Allowing…",
     deny: "Deny",
     denying: "Denying…",
@@ -2191,7 +2245,7 @@ export const strings = {
       `Going back to ${host}. It picks up from here; you can close this tab once it does.`,
     noWorkspaceTitle: "Nowhere to connect it",
     noWorkspaceLede:
-      "None of your workspaces lets this app act as you or as one of your agents. Ask a workspace's owners or admins, or an instance admin, about the agent settings.",
+      "This instance does not let apps act as the people who connect them, and you have no agent that works. Ask a workspace's owners or admins, or an instance admin, about the agent settings.",
     problemTitle: "This connection request does not work",
     problemFooter:
       "Go back to the app and connect again. If it keeps happening, tell whoever made it.",
