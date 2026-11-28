@@ -2,7 +2,7 @@
 name: work-my-tasks
 description: Work a Neon Teamspace task assigned to you. Claim its card, do the work in this repository, write the results into the card and move it on for review. Use when asked to work on, pick up or take Neon Teamspace tasks or cards, or a card by its id, such as NW-42.
 argument-hint: "[a card such as NW-42, a database to take cards from, or how many cards]"
-allowed-tools: mcp__plugin_neon-teamspace_neon__whoami mcp__plugin_neon-teamspace_neon__list_workspaces mcp__plugin_neon-teamspace_neon__read_page mcp__plugin_neon-teamspace_neon__get_database mcp__plugin_neon-teamspace_neon__query_database
+allowed-tools: mcp__plugin_neon-teamspace_neon__whoami mcp__plugin_neon-teamspace_neon__list_workspaces mcp__plugin_neon-teamspace_neon__search mcp__plugin_neon-teamspace_neon__read_page mcp__plugin_neon-teamspace_neon__get_database mcp__plugin_neon-teamspace_neon__query_database
 ---
 
 # Work my Neon Teamspace tasks
@@ -47,18 +47,18 @@ Look in this order, and take the first card that step 3 lets you work:
   database it is in.
 - **Your tasks.** Read the resource `neon://me/tasks` from the server
   `plugin:neon-teamspace:neon`. It lists the rows whose person properties name you, the most
-  recently changed first, each `row` with its `status`, in every workspace of the connection,
-  each with its `workspace_id`. When the person named a database,
-  keep only the rows whose `row.database_id` is that database's. Leave out the rows whose
-  status is in the group `done`, and those waiting for review, whose status's name says
-  review. Take those in the group `in_progress` first, which you may have started before,
-  then those in `to_do` or without a status.
+  recently changed first, each `row` with its `status`, in every workspace of the
+  connection, each with its `workspace_id`. When the person named a database, keep only the
+  rows whose `row.database_id` is that database's. Leave out the rows whose status is in the
+  group `done`, and those waiting for review, whose status's name says review. Take those in
+  the group `in_progress` first, which you may have started before, then those in `to_do` or
+  without a status.
 - **Cards nobody holds**, when the person named a database and none of your tasks there is
   left. On a connection to several workspaces, find the database with `search`, `kind`
   `database` and its title as `query`; when more than one workspace has one by that title,
-  ask the person which. `get_database` gives its properties. Find the cards with `query_database`, whose
-  `filter` takes the assignee property that is empty and a status to do or none, by the
-  database's own names or ids:
+  ask the person which. `get_database` gives its properties. Find the cards with
+  `query_database`, whose `filter` takes the assignee property that is empty and a status to
+  do or none, by the database's own names or ids:
 
   ```json
   {"and": [

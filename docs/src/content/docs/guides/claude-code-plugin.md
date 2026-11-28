@@ -202,10 +202,10 @@ alone; a person moves them on.
 ### Permissions
 
 During the turn that runs `work-my-tasks`, the server's read tools `whoami`,
-`list_workspaces`, `read_page`, `get_database` and `query_database` run without asking. Everything that changes a card,
-`claim_task`, `edit_page` and `update_row`, asks you first, unless your
-[permission rules](https://code.claude.com/docs/en/permissions) allow it. Rules name the
-plugin's tools `mcp__plugin_neon-teamspace_neon__<tool>`, such as
+`list_workspaces`, `search`, `read_page`, `get_database` and `query_database` run without
+asking. Everything that changes a card, `claim_task`, `edit_page` and `update_row`, asks you
+first, unless your [permission rules](https://code.claude.com/docs/en/permissions) allow it.
+Rules name the plugin's tools `mcp__plugin_neon-teamspace_neon__<tool>`, such as
 `mcp__plugin_neon-teamspace_neon__claim_task`.
 
 A card holds what teammates wrote, and programs that post to the workspace through
