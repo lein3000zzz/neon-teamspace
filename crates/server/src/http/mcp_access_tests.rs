@@ -379,9 +379,13 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
     let server = Server::start(app.clone()).await;
     let t = team(&state, &app).await;
     let a = t.workspace.clone();
-    let b = workspace(&t.ada, "Ops").await;
+    // Cy's, so that Cy can take Ada out of it.
+    let b = workspace(&t.cy, "Ops").await;
+    bring_in(&t.cy, &b, &t.ada).await;
     let c = workspace(&t.ada, "Lab").await;
+    bring_in(&t.ada, &c, &t.cy).await;
     let page_a = page_in(&t.ada, &a, "In A").await;
+    let page_b = page_in(&t.ada, &b, "In B").await;
     let page_c = page_in(&t.ada, &c, "Quarterly in C").await;
     let general_c = general(&t.ada, &c).await;
     let database_c = t
@@ -423,6 +427,22 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
         .or_else(|| thread_c.body["id"].as_str())
         .expect("a thread")
         .to_owned();
+    // A notification of Ada's in A and one in C.
+    let mention = format!("@[Ada](user:{}) look", account_of(&t.ada).await);
+    comment(&t.cy, &page_a, &mention).await;
+    comment(&t.cy, &page_c, &mention).await;
+    let inbox = t.ada.get("/api/v1/inbox").await;
+    let note_on = |page: &str| {
+        inbox.body["notifications"]
+            .as_array()
+            .expect("notifications")
+            .iter()
+            .find(|note| note["page"]["id"] == page)
+            .and_then(|note| note["id"].as_str())
+            .unwrap_or_else(|| panic!("no notification on {page}: {}", inbox.body))
+            .to_owned()
+    };
+    let (note_a, note_c) = (note_on(&page_a), note_on(&page_c));
 
     let token = connect_as_person(
         &app,
@@ -499,6 +519,27 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
             same(json!({"row_id": row_c}), json!({"row_id": missing})),
         ),
         (
+            "update_row",
+            same(
+                json!({"database_id": database_c, "unique_id": "1", "values": {"Name": "x"}}),
+                json!({"database_id": missing, "unique_id": "1", "values": {"Name": "x"}}),
+            ),
+        ),
+        (
+            "claim_task",
+            same(
+                json!({"database_id": database_c, "unique_id": "1"}),
+                json!({"database_id": missing, "unique_id": "1"}),
+            ),
+        ),
+        (
+            "mark_read",
+            same(
+                json!({"notification_ids": [note_a, note_c]}),
+                json!({"notification_ids": [note_a, missing]}),
+            ),
+        ),
+        (
             "list_comments",
             same(
                 json!({"page_id": page_a, "thread_id": thread_c}),
@@ -534,6 +575,13 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
             ),
         ),
         (
+            "move_page",
+            same(
+                json!({"page_id": page_a, "parent_id": page_c}),
+                json!({"page_id": page_a, "parent_id": missing}),
+            ),
+        ),
+        (
             "get_page_tree",
             same(
                 json!({"teamspace_id": general_c}),
@@ -547,6 +595,15 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
         assert_eq!(outside, nowhere, "{tool}");
         assert_eq!(outside.0, "not_found", "{tool}: {outside:?}");
     }
+    // Under a page of B, which the grant reaches, a page of A is refused as a browser
+    // session is: a page moves within its own workspace.
+    let (code, message) = client
+        .refused("move_page", json!({"page_id": page_a, "parent_id": page_b}))
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("invalid_input", "a page moves within its workspace")
+    );
     // A workspace named that is outside the grant, or that does not exist, answers the
     // same to every tool that takes one.
     for tool in [
@@ -566,6 +623,7 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
         let outside = client.refused(tool, arguments(&c)).await;
         let nowhere = client.refused(tool, arguments(&missing)).await;
         assert_eq!(outside, nowhere, "{tool}");
+        assert_eq!(outside.0, "not_found", "{tool}");
     }
     let marked = client
         .refused("mark_read", json!({"all": true, "workspace_id": c}))
@@ -600,9 +658,43 @@ async fn every_object_outside_the_grant_answers_as_one_that_is_not_there(pool: P
     ] {
         assert_eq!(rest.get(&uri).await.status, StatusCode::NOT_FOUND, "{uri}");
     }
-    // Nothing was written in C.
+    // Nothing was written in C, nor A's page moved, nor its notification marked.
     let unchanged = t.ada.get(&format!("/api/v1/pages/{page_c}")).await;
     assert_eq!(unchanged.body["trashed_at"], Value::Null);
+    let unmoved = t.ada.get(&format!("/api/v1/pages/{page_a}")).await;
+    assert_eq!(unmoved.body["parent_id"], Value::Null, "{}", unmoved.body);
+    assert_eq!(unmoved.body["workspace_id"], json!(a), "{}", unmoved.body);
+    let inbox = t.ada.get("/api/v1/inbox").await;
+    let unread = inbox.body["notifications"]
+        .as_array()
+        .expect("notifications")
+        .iter()
+        .find(|note| note["id"] == note_a)
+        .expect("A's notification");
+    assert_eq!(unread["read_at"], Value::Null, "{unread}");
+
+    // Taken out of B, Ada's connection loses it at its next call, and keeps A.
+    client.ok("read_page", json!({"page_id": page_b})).await;
+    let removed =
+        t.cy.send(
+            Method::DELETE,
+            &format!(
+                "/api/v1/workspaces/{b}/members/{}",
+                account_of(&t.ada).await
+            ),
+            None,
+        )
+        .await;
+    assert!(removed.status.is_success(), "{}", removed.body);
+    let left = client
+        .refused("read_page", json!({"page_id": page_b}))
+        .await;
+    let nowhere = client
+        .refused("read_page", json!({"page_id": missing}))
+        .await;
+    assert_eq!(left, nowhere);
+    assert_eq!(left.0, "not_found");
+    client.ok("read_page", json!({"page_id": page_a})).await;
     client.close().await;
     finish(&state, server).await;
 }
