@@ -1,11 +1,12 @@
 ---
 title: Agents over MCP
-description: Connect an MCP client to a workspace with a token bound to it, or with OAuth, and the tools and resources it gets, claiming tasks, comments and the inbox, and how pages' blocks are named.
+description: Connect an MCP client to a workspace with a token bound to it, or with OAuth to one workspace, several, all of them or with full access, and the tools and resources it gets, choosing a workspace, claiming tasks, comments and the inbox, and how pages' blocks are named.
 ---
 
 The server speaks the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp`,
 on the same origin as the web app. An MCP client, a coding tool in an editor or an agent
-that runs on its own, reads and changes one workspace's pages and databases there. It acts
+that runs on its own, reads and changes a workspace's pages and databases there, or those of
+several workspaces when an OAuth connection reaches them. It acts
 as the identity its token acts as, a person or one of their [agents](/docs/guides/agents/),
 and sees what that identity sees and nothing more. Its changes reach everyone at once. An
 edit to a page shows in the editors that have the page open, and a row it changes moves on
@@ -16,7 +17,7 @@ server over OAuth and adds a skill that works the cards assigned to you.
 
 ## Connecting with a token
 
-The server works in one workspace per connection, so the token must be bound to one:
+A connection with an API token works in one workspace, so the token must be bound to one:
 
 - **An agent's token.** Make an [agent](/docs/workspace-settings/agents/), then a token for it
   with the `read` scope, or `read` and `write` to change things. The client acts as the
@@ -24,8 +25,8 @@ The server works in one workspace per connection, so the token must be bound to 
 - **A person's token bound to a workspace.** Under [API tokens](/docs/guides/accounts/#api-tokens),
   make a token and choose the workspace. The client acts as you.
 
-The server refuses a token across the instance, bound to no workspace, with
-`403 token_not_bound`. The setting [`mcp.identities`](/docs/reference/settings/) says whom
+The server refuses a person's API token across the instance, bound to no workspace, with
+`403 token_not_bound`; an OAuth connection reaches several workspaces instead. The setting [`mcp.identities`](/docs/reference/settings/) says whom
 clients may act as. Leave `user` out of it and the server refuses people's tokens with
 `403 identity_not_allowed`, so only agents connect.
 
@@ -55,19 +56,31 @@ WWW-Authenticate: Bearer resource_metadata="https://neon.example.com/.well-known
 
 A client that supports MCP's authorization reads that document, which names the resource,
 `<public URL>/mcp`, then the authorization server's metadata, registers itself, and opens
-the consent page in a browser. There you sign in, pick the workspace, and pick whom the
-client acts as, you or one of your agents in that workspace, and its scopes. The client gets
-an access token bound to that workspace, which works at `/mcp` as any bound token does: an
-agent's acts as the agent, within what both it and you may, and the scopes you allowed. Give
-such a client the URL alone. [Connecting apps over OAuth](/docs/guides/oauth/) has the
-whole flow, the tokens' lifetimes, and how to disconnect an app.
+the consent page in a browser. There you sign in, and pick whom the client acts as, you or
+one of your agents, how far it reaches, and its scopes:
+
+- **One of your agents**: the agent's workspace, as an agent's token works.
+- **You, with workspace access** to the workspaces you tick, one or more, or to all of
+  yours, now and later.
+- **You, with full access**: every workspace of yours, now and later, and your account,
+  where it may make workspaces and read your invitations, but never what stays at a
+  browser, as [access levels](/docs/guides/oauth/#access-levels) lists.
+
+A connection to one workspace works as a bound token does, with the tools and resources it
+always had. One that reaches more **spans** workspaces: it names the workspace a tool works
+in, as [Choosing a workspace](#choosing-a-workspace) says. Whatever it reaches, it acts in a
+workspace only while you are in it, with your role there, and an agent's within what both
+it and you may. Give such a client the URL alone. [Connecting apps over
+OAuth](/docs/guides/oauth/) has the whole flow, the tokens' lifetimes, and how to narrow or
+disconnect an app.
 
 An access token lasts an hour unless
 [`oauth.access_token_ttl`](/docs/reference/settings/) says otherwise. A client that gets a
 new one with its refresh token before the old one expires carries on with its session, as
-the new token is the same identity's; a session whose token expired ends, as below, and the
-client opens a new one. Disconnecting the app ends its sessions at once, and a consent that
-narrows its scopes narrows its next requests.
+the new token is the same grant's; a session whose token expired ends, as below, and the
+client opens a new one. Disconnecting the app ends its sessions at once, and narrowing it,
+in connected apps or by a consent to fewer scopes, narrows its next requests and drops its
+subscriptions to what it no longer reaches.
 
 ## What a connection is
 
@@ -89,11 +102,13 @@ the session.
   has it; a client gets a new token. An agent's token that works but for its agent answers
   `403` without a challenge, as a new token would not help: `agent_suspended`, `agents_off`
   or `agent_deleted`, as [Agents](/docs/guides/agents/#tokens) describes, with how the agent
-  works again. A token whose identity is no longer in the token's workspace answers
-  `403 token_unusable`.
-- **A session is its identity's.** A request on a session with another identity's token,
-  or for another workspace, gets `404`, as for a session that ended. A new token of the same
-  identity carries on with the session.
+  works again. A token of one workspace whose identity is no longer in it answers
+  `403 token_unusable`. A spanning connection whose person is in none of its workspaces
+  any more is refused as its grant is, with `401`.
+- **A session is its grant's.** A session belongs to its identity and to the OAuth grant of
+  its token, or for an API token to the workspace it is bound to. A request on a session with
+  another identity's token, another grant's or another workspace's gets `404`, as for a
+  session that ended. A new token of the same grant carries on with the session.
 - **Outside a session**, the server takes only `initialize`, and anything else gets
   `400 session_required`.
 - **Origin.** The server refuses a request whose `Origin` is not its own with `403`, so a
@@ -151,18 +166,46 @@ annotations tell a client whether it only reads, and whether it may overwrite or
 is there, as `edit_page`, `move_page`, `trash_page`, `update_row` and `claim_task` may, so a
 client that asks before such a call asks before these.
 
-The tools work in the token's workspace. An id of something in another workspace answers
-`not_found`.
+The tools work in the connection's workspace, or on a spanning connection in the workspace
+of the object they are given or the one they name. An id of something outside the
+connection's reach answers `not_found`, as one that does not exist.
+
+### Choosing a workspace
+
+A connection to one workspace needs no workspace named: every tool works in it, as it always
+did. A spanning connection, an OAuth connection to several workspaces, to all of them or
+with full access, is offered `list_workspaces`, and, with full access, `create_workspace`:
+
+- A tool given a page, database, row, teamspace or thread works in that one's workspace:
+  `read_page`, `edit_page`, `query_database`, `claim_task`, `list_comments` and the others.
+  `create_page` and `create_database` under `parent_id` or at the top of `teamspace_id` go in
+  the parent's or the teamspace's workspace.
+- `list_members`, `list_teamspaces`, `get_page_tree` without a teamspace, and `create_page`
+  or `create_database` with `private: true` take `workspace_id`, which `list_workspaces`
+  names. Without it, they answer `workspace_required`, whose structured content lists up to
+  20 workspaces to choose from, each with `id` and `name`.
+- `search`, `get_inbox`, `mark_read` with `all`, and `neon://me/tasks` cover every workspace
+  of the connection unless `workspace_id` names one. Search ranks what it finds in them
+  together; filtering by `created_by` or `edited_by` leaves out the workspaces where you are
+  a guest.
+- A workspace named that the connection does not reach, or that you are not in, answers
+  `not_found`, as one that does not exist, and so does everything in it.
+
+A connection that reaches more than 100 workspaces names one for the reads across them too.
+The server's instructions, which a client reads as it initializes, say the same, and tell a
+model to ask the person rather than guess when more than one workspace could fit.
 
 ### Orientation
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `whoami` | none | The identity, `kind` (`human` or `agent`), an agent's `owner`, the scopes, and the workspace with the role there. |
-| `list_members` | none | The members, people and agents, with roles. A guest sees only themselves. |
-| `list_teamspaces` | none | The teamspaces the caller sees, the default first, with its role in each. |
-| `get_page_tree` | `teamspace_id`, or none for the private pages; `depth`, 1 to 10, 3 unless set | The pages nested to `depth`, each with `kind`, `title`, `icon` and `child_count`. Past `depth`, `children` is left out and `child_count` still counts them. Rows are left out. |
-| `search` | `query`; `teamspace_id`, `kind`, `created_by`, `edited_by`, `edited_within`, `limit` 1 to 50, `after` | The pages, databases and rows the query finds among those the caller sees, the best first, each with its page, its `title` and a `snippet` in runs that mark the matches. Without `query`, the filters alone, the most recently changed first. `next` passed as `after` gives the next part. |
+| `whoami` | none | The identity, `kind` (`human` or `agent`), an agent's `owner`, the scopes, and the workspace with the role there; for an OAuth connection its `access`, with `workspace` null on a spanning one. |
+| `list_workspaces` | none | On a spanning connection: the workspaces it works in, by name, each with the role there as the connection may act, and `can_create`. |
+| `create_workspace` | `name`; `slug`, `icon`, `hue_override` | With full access and `write`: makes a workspace, with you its owner. |
+| `list_members` | `workspace_id` | The members, people and agents, with roles. A guest sees only themselves. |
+| `list_teamspaces` | `workspace_id` | The teamspaces the caller sees, the default first, with its role in each. |
+| `get_page_tree` | `teamspace_id`, or none for the private pages, with `workspace_id`; `depth`, 1 to 10, 3 unless set | The pages nested to `depth`, each with `kind`, `title`, `icon` and `child_count`. Past `depth`, `children` is left out and `child_count` still counts them. Rows are left out. |
+| `search` | `query`; `workspace_id`, `teamspace_id`, `kind`, `created_by`, `edited_by`, `edited_within`, `limit` 1 to 50, `after` | The pages, databases and rows the query finds among those the caller sees, the best first, each with its page, its `title` and a `snippet` in runs that mark the matches. Without `query`, the filters alone, the most recently changed first. `next` passed as `after` gives the next part. |
 
 An agent has no private pages, since its owner could not see them, so `get_page_tree`
 without a teamspace answers an agent `forbidden`.
@@ -181,7 +224,7 @@ and is answered `forbidden`.
 |---|---|---|
 | `read_page` | `page_id`; `version_id` | The page, its blocks as markdown with their ids, and the `revision` they are at; for a row, its `properties`, each with `id`, `name`, `type`, `value` as rows give it, and `text` as people read it. With `version_id`, that version of the page instead, read-only, its `markdown` and `blocks`, with no revision to edit from, for an agent that may edit the page. |
 | `list_versions` | `page_id`; `limit` 1 to 100, `after` | The page's [history](/docs/guides/history/), the latest first: each version's `id`, when its latest change was made, its `authors`, and how many blocks they `added`, `changed` and `removed`. Only for an agent that may edit the page, as its owner may; one that only views it is answered `forbidden`. |
-| `create_page` | one of `parent_id`, `teamspace_id`, `private: true`; `title`, `icon`, `markdown`, `placement` | Makes the page, its content the blocks of `markdown`, and answers as `read_page` does. |
+| `create_page` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `title`, `icon`, `markdown`, `placement` | Makes the page, its content the blocks of `markdown`, and answers as `read_page` does. |
 | `edit_page` | `page_id`, `operations`, `base` | Makes the operations, in order, all or none; see [Editing](#editing-a-page). |
 | `move_page` | `page_id`; one of `parent_id`, `teamspace_id`, `private: true`; `placement` | Moves it with the pages under it. |
 | `trash_page` | `page_id` | Moves it to the trash with the pages under it. |
@@ -210,7 +253,7 @@ with `inline` and `embed` adds that line at the end of the parent page; without 
 |---|---|---|
 | `get_database` | `database_id` | Its page, properties, each with `id`, `name`, `type` and options, and views, each with its filter, sorts and grouping. |
 | `query_database` | `database_id`; `view_id`, `filter`, `sorts`, `limit` 1 to 1000, `after`, `utc_offset_minutes` | Its rows, as a view has them or with a filter and sorts of the caller's, a part at a time. `next` passed as `after` gives the next part. |
-| `create_database` | one of `parent_id`, `teamspace_id`, `private: true`; `inline`, `embed`, `title`, `icon`, `placement` | Makes one with a `Name`, a `Status` and two views; inline under `parent_id`, with `embed` its block at the end of that page. |
+| `create_database` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `inline`, `embed`, `title`, `icon`, `placement` | Makes one with a `Name`, a `Status` and two views; inline under `parent_id`, with `embed` its block at the end of that page. |
 | `add_property` | `database_id`, `name`, `type`; `options`, `number_format`, `currency`, `prefix`, `placement` | Adds a property, as the [databases reference](/docs/reference/databases/) lists the types, such as a person property for a board an agent claims tasks on. |
 | `create_row` | `database_id`; `values`, `placement` | Adds a row with its values. |
 | `update_row` | `row_id`, or `database_id` and `unique_id`; `values` | Sets the values named; `null` clears one. |
@@ -244,8 +287,8 @@ or the number alone.
 |---|---|---|
 | `list_comments` | `page_id`; `include_resolved`, true unless set; `limit` 1 to 100, 50 unless set; `after`; `thread_id` for one thread's comments | The page's threads, oldest first, a part at a time, each with its first comment and its latest replies, their `markdown`, `content` and authors, and `comment_count`; `next` passed as `after` gives the next part. An inline thread's `anchor` names the block its text is in, `block_id`, and the text it was made on, `quote`, or says it is `detached` once that text is gone. With `thread_id`, every comment of that thread instead, in order, a part at a time, `after` then naming a comment. |
 | `add_comment` | `page_id`, `markdown`; `thread_id` to reply in a thread, or `block_id` to start one on that block's text | Starts a thread on the page or on a block, or replies, and answers with the thread, the comment's id, and `unnotified`: those it mentions who may not see the page, and were told nothing. |
-| `get_inbox` | `unread`, false unless set; `limit` 1 to 200, 50 unless set; `before` | The caller's notifications in the workspace, newest first, a part at a time; `next` passed as `before` gives the next part. |
-| `mark_read` | `notification_ids`, or `all: true`; `read`, true unless set | Marks the notifications named read, or unread with `read: false`, all or none: one not found marks nothing and answers `not_found`. Or marks every one read. |
+| `get_inbox` | `unread`, false unless set; `limit` 1 to 200, 50 unless set; `before`; `workspace_id` | The caller's notifications, newest first, a part at a time: in the workspace named, the connection's one, or every workspace of a spanning connection, with invitations to workspaces for full access; `next` passed as `before` gives the next part. |
+| `mark_read` | `notification_ids`, or `all: true` with `workspace_id`; `read`, true unless set | Marks the notifications named read, or unread with `read: false`, all or none: one not found, or outside the connection's reach, marks nothing and answers `not_found`. Or marks every one read, in the workspace named or every workspace of the connection. |
 
 A comment is markdown limited to inline content: text with its styles, links, and mentions,
 `@[Name](user:<id>)` with an id `list_members` gives, or `@[Title](page:<id>)`; at most 10000
@@ -423,8 +466,13 @@ person properties name. The caller's own webhooks hear of their own claims only 
 | `neon://page/{id}` | The page's blocks as markdown with their ids, `text/markdown`, then the page as JSON, with a row's properties. |
 | `neon://database/{id}` | The database's page, properties and views, as JSON. |
 | `neon://database/{id}/view/{view}` | The rows the view shows, in its order, as JSON, at most 1000. |
-| `neon://me/tasks` | The rows whose person properties name the caller, out of the trash, the most recently changed first, at most 100, each with its database's title and its status. |
-| `neon://me/inbox` | The caller's notifications in the workspace, the newest 50, as `get_inbox` answers them. |
+| `neon://me/tasks` | The rows whose person properties name the caller, out of the trash, the most recently changed first, at most 100, each with its workspace, its database's title and its status: in the connection's workspace, or every workspace of a spanning one. |
+| `neon://me/inbox` | The caller's notifications, the newest 50, as `get_inbox` answers them: in the connection's workspace, or every workspace of a spanning one. |
+| `neon://workspace/{id}/tasks` | The caller's tasks in one workspace the connection reaches. |
+| `neon://workspace/{id}/inbox` | The caller's notifications in one workspace the connection reaches. |
+
+A spanning connection is offered the templates of the last two too; a connection to one
+workspace reads them for its own workspace alone.
 
 A URI writes its ids lowercase and hyphenated, as the server lists them and tells of their
 changes, and a URI that writes them another way is not found.
@@ -433,7 +481,8 @@ A page's earlier versions have no resource: a version never changes, so there is
 subscribe to, and `read_page` with `version_id` reads one.
 
 `resources/list` gives `neon://me/tasks` and `neon://me/inbox`, then the caller's
-favorites, at most 50, the 20 pages changed last, and up to 50 tasks, each resource once. An agent's favorites are its
+favorites, at most 50, the 20 pages changed last, and up to 50 tasks, each resource once,
+across every workspace of a spanning connection. An agent's favorites are its
 own.
 
 `resources/subscribe` works on every one of them. The server then sends
@@ -446,9 +495,13 @@ never asks the database again to find them. A subscription hears of:
 - a database when its properties or views change;
 - a view's rows when a row of the database, its schema or that view changes;
 - the tasks when what the caller sees of them changes: a row of theirs changes, or a row
-  starts or stops naming them. A change in a database the caller cannot see is never told;
-- the inbox when a notification comes to it, or one of them is marked read, unread or
-  archived, in the app or over MCP.
+  starts or stops naming them. A change in a database the caller cannot see is never told.
+  A spanning connection's follow every workspace it reaches, and one it comes to reach,
+  such as a workspace joined with every workspace allowed, once the session is looked at
+  again;
+- the inbox when what the connection shows of it changes: a notification comes, or one is
+  marked read, unread or archived, in the app or over MCP, in a workspace the connection
+  reaches. A change in another workspace is never told.
 
 A subscription ends with its session, with `resources/unsubscribe`, and as soon as the caller
 can no longer see the resource. A session subscribes to at most 100 resources.
@@ -466,10 +519,12 @@ each tool does, with the same tokens.
 | Tool or resource | Route |
 |---|---|
 | `whoami` | `GET /api/v1/whoami` |
+| `list_workspaces` | `GET /api/v1/workspaces` |
+| `create_workspace` | `POST /api/v1/workspaces` |
 | `list_members` | `GET /api/v1/workspaces/{id}/members` |
 | `list_teamspaces` | `GET /api/v1/workspaces/{id}/teamspaces` |
 | `get_page_tree` | `GET /api/v1/teamspaces/{id}/pages`, `GET /api/v1/workspaces/{id}/private-pages` |
-| `search` | `GET /api/v1/workspaces/{id}/search` |
+| `search` | `GET /api/v1/workspaces/{id}/search`, or across workspaces `GET /api/v1/search` |
 | `read_page`, `neon://page/{id}` | `GET /api/v1/pages/{id}/markdown`; with `version_id`, `GET /api/v1/pages/{id}/versions/{version_id}` |
 | `list_versions` | `GET /api/v1/pages/{id}/versions` |
 | `create_page` | `POST /api/v1/workspaces/{id}/pages`, with `markdown` |
@@ -482,10 +537,10 @@ each tool does, with the same tokens.
 | `create_row` | `POST /api/v1/databases/{id}/rows` |
 | `update_row` | `PATCH /api/v1/rows/{id}`, `PATCH /api/v1/databases/{id}/rows/{unique_id}` |
 | `claim_task` | `POST /api/v1/rows/{id}/claim`, `POST /api/v1/databases/{id}/rows/{unique_id}/claim`, with `?person_property=` |
-| `neon://me/tasks` | `GET /api/v1/workspaces/{id}/tasks` |
+| `neon://me/tasks`, `neon://workspace/{id}/tasks` | `GET /api/v1/workspaces/{id}/tasks`, or across workspaces `GET /api/v1/tasks` |
 | `list_comments` | `GET /api/v1/pages/{id}/comments` |
 | `add_comment` | `POST /api/v1/pages/{id}/comments`, `POST /api/v1/threads/{id}/comments` |
-| `get_inbox`, `neon://me/inbox` | `GET /api/v1/inbox`, with `?workspace_id=` |
+| `get_inbox`, `neon://me/inbox`, `neon://workspace/{id}/inbox` | `GET /api/v1/inbox`, with `?workspace_id=` |
 | `mark_read` | `PATCH /api/v1/notifications/{id}`, `POST /api/v1/inbox/read` |
 | A file a page shows | `GET /api/v1/files/{id}`, and `POST /api/v1/pages/{id}/files` to upload one, with no tool beside them |
 | `resources/list` | `GET /api/v1/account/favorites`, `GET /api/v1/workspaces/{id}/recent-pages`, and the tasks |
@@ -504,7 +559,10 @@ message, each with `id` and `name`.
 ## Observability
 
 Each tool call runs in a span named `mcp <tool>`, and the RED metrics of the subsystem `mcp`
-count it with the tool's name as its operation. Listing, reading and subscribing to
+count it with the tool's name as its operation. The span records an OAuth connection's
+`oauth.grant_id` and `oauth.access`, and the workspace a tool resolved, `mcp.workspace_id`,
+or how many a read across them covered, `mcp.workspaces`; `workspace_required` counts as
+`ok`. Listing, reading and subscribing to
 resources count as `list_resources`, `read_resource` and `subscribe`. A refusal counts as
 `ok` and a failure of the server as `error`. The gauges `neon_mcp_sessions` and
 `neon_mcp_subscriptions` count what is open. No log line holds a page's content, a value or

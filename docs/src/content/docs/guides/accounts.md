@@ -195,9 +195,14 @@ in with at a browser, nor lock an admin out.
 Revoking a token with `DELETE /api/v1/account/tokens/{id}` stops it at once.
 
 Programs that connect over OAuth, such as MCP clients, need no token copied by hand: the
-person allows them on a consent page, in one workspace, as themselves or as one of their
-agents. They are listed under **Connected apps**, where each is disconnected; see
-[Connecting apps over OAuth](/docs/guides/oauth/).
+person allows them on a consent page, as themselves or as one of their agents. Acting as the
+person, an app works in the workspaces they tick, in every workspace of theirs, or with full
+access, across their account. Full access never reaches what stays at a browser: changing
+the password or email, seeing or ending sessions, making or revoking API tokens and connected
+apps, deleting the account, deleting or handing over a workspace, and the settings marked
+*browser session only*; [access levels](/docs/guides/oauth/#access-levels) lists them. Apps
+are listed under **Connected apps**, with how far each reaches, where each is narrowed or
+disconnected; see [Connecting apps over OAuth](/docs/guides/oauth/).
 
 ## Managing accounts
 

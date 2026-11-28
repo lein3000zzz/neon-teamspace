@@ -283,19 +283,37 @@ else's webhook. A webhook whose URL's setter may no longer register it turns off
 incoming webhook's integration edits its target alone, through its share, and no more than
 its owner may. See [Webhooks](/docs/guides/webhooks/#whose-events).
 
-## Tokens bound to a workspace
+## Tokens inside workspaces
 
-A token bound to one workspace, every agent's and every OAuth access token among them,
-works in that workspace alone:
-another workspace is **hidden** to it, and the account's routes, the account's mail of the
-inbox at `/api/v1/me/notifications` among them, the instance admins' routes, making a
-workspace and invite links answer `403 token_bound`. The account's favorites are
-the exception: a bound token reaches its own workspace's favorites alone, and the others
-are **hidden**. Without the `admin` scope, it acts as a member at most: a bound token of an
-owner or admin manages nothing. With it, it does the workspace's admin work its holder's
-role allows, and never an instance admin's.
+A token inside workspaces works in those workspaces alone: a token bound to one workspace,
+every agent's among them, and an OAuth access token of one workspace, of several, or of
+every workspace its person is in, now and later. Another workspace is **hidden** to it, and
+the account's routes, the account's mail of the inbox at `/api/v1/me/notifications` among
+them, the instance admins' routes, making a workspace and invite links answer `403
+token_bound`. The account's favorites are the exception: such a token reaches its own
+workspaces' favorites alone, and the others are **hidden**. Without the `admin` scope, it
+acts as a member at most: an owner's or admin's token manages nothing. With it, it does the
+workspaces' admin work its holder's role allows, and never an instance admin's.
 
-The [MCP server](/docs/guides/agents-over-mcp/) takes bound tokens alone, and its tools and
+Whatever a token names, it never passes its holder's own memberships: in a workspace it
+names, it acts only while its holder is in it, with their role there, and one they leave is
+**hidden** to it at once.
+
+## Full access
+
+An OAuth access token with full access acts as its person wherever they may: every
+workspace they are in, now and later, and their account's routes, as a person's API token
+across the instance does. Without the `admin` scope it manages nothing, in any workspace;
+with it, it does the admin work its person may, and an instance admin's on the admin pages.
+What stays at a browser is refused it with `403 forbidden`: changing the password or email,
+listing or ending sessions, making or revoking API tokens, agents' tokens and connected
+apps, deleting the account, deleting or handing over a workspace, making accounts with a
+password, changing roles or disabling accounts, the settings marked *browser session only*,
+and updating the server. [Access levels](/docs/guides/oauth/#access-levels) gives each with
+its routes and why.
+
+The [MCP server](/docs/guides/agents-over-mcp/) takes tokens inside workspaces and OAuth
+tokens with full access, and refuses a person's API token across the instance. Its tools and
 resources ask these same rules as the API's routes do, with the token's scopes. Whatever
 changes something needs `write`.
 

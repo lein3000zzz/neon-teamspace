@@ -27,7 +27,7 @@ you control, with an optional third that updates it from the admin settings. The
 - **Attachments.** Images, video, audio and other files in pages, on local disk or in an
   S3-compatible store, within each workspace's storage limit.
 - **Agents over MCP.** An agent is a workspace member owned by a person, acting within what
-  both may. The MCP server at `/mcp` has 23 tools, `claim_task` among them, and the REST API
+  both may. The MCP server at `/mcp` has 25 tools, `claim_task` among them, and the REST API
   does everything they do.
 - **OAuth and webhooks.** An OAuth 2.1 server for MCP clients and other programs, signed
   outgoing webhooks, and incoming webhooks that create rows and add to pages.

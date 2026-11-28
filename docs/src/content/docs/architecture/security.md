@@ -57,9 +57,8 @@ A request carries one of three credentials:
 - `Authorization: Bearer nw_…`, an API token. A bearer header that does not work is refused
   with `401`, without trying the cookie.
 - `Authorization: Bearer nwo_…`, an OAuth access token, read the same way. It stands for the
-  same principal as an API token bound to its grant's workspace, acting as the person who
-  consented or the agent they chose, while the grant works; see
-  [OAuth](#oauth).
+  person who consented or the agent they chose, reaching the workspaces its grant reaches,
+  or with full access their account, while the grant works; see [OAuth](#oauth).
 - The session cookie, `neon_session`, or `__Host-neon_session` when `server.public_url` is
   https. It is `HttpOnly`, `SameSite=Lax` and `Path=/`, `Secure` over https, and lasts until
   the session's absolute expiry. The `__Host-` prefix makes browsers refuse a cookie of that
@@ -91,13 +90,15 @@ revoking tokens need a browser session, so a leaked token cannot lock its owner 
 more tokens. So do deleting a workspace and transferring its ownership, so a leaked token
 cannot take a team's work away.
 
-A token bound to one workspace works on that workspace's routes and sockets alone, is never
-an instance admin's, and answers `403 token_bound` on the account's routes, the mail of the
-inbox at `/api/v1/me/notifications` among them, on the admin routes, on making a workspace
-and on invite links. On the account's favorites it reaches its own
-workspace's alone, and the others answer as pages that are no favorite. Its `admin` scope is
-the workspace's admin work, for its owners and admins. An agent's token is always bound, and
-never has `admin`.
+A token inside workspaces, bound to one or an OAuth token of some or all of its person's,
+works on those workspaces' routes and sockets alone, is never an instance admin's, and
+answers `403 token_bound` on the account's routes, the mail of the inbox at
+`/api/v1/me/notifications` among them, on the admin routes, on making a workspace and on
+invite links. On the account's favorites it reaches its own workspaces' alone, and the
+others answer as pages that are no favorite. Its `admin` scope is the workspaces' admin work,
+for their owners and admins. An agent's token is always bound, and never has `admin`. Every
+OAuth token, whatever it reaches, manages a workspace only with `admin`: without it, its
+person is a member at most there.
 
 An admin's token does less than the admin at a browser. Creating an account with a password,
 changing a role, and disabling or enabling an account need a browser session; a token
@@ -110,15 +111,18 @@ demote or disable any admin, its owner included.
 
 `/mcp` authenticates every request by its bearer token alone, as the API does for bearer
 requests, and takes no cookie, so a web page a person visits cannot use their session
-there. The token must be bound to one workspace, and the server refuses one across the
-instance with `token_not_bound`. A request without a working token answers `401` with a
+there. An API token must be bound to one workspace, and the server refuses one across the
+instance with `token_not_bound`. An OAuth token works there at every level: a connection
+that reaches several workspaces names the one each tool works in, or finds it from the
+object it is given, and whatever is outside its reach answers as missing. A request without a working token answers `401` with a
 `WWW-Authenticate` header that names the resource's metadata, as RFC 9728 has it. Against
 DNS rebinding, the server refuses with `403` a request whose `Origin` is not its own. Without
 `server.public_url`, a browser's request must also come from `localhost` or an address: a
 page that rebinds a name of its own sends it as both `Origin` and `Host`.
 
-Each session belongs to the identity and workspace that opened it, and another identity's
-request on it finds no session. The server checks the token on every request. It ends a
+Each session belongs to the identity that opened it and the OAuth grant of its token, or an
+API token's workspace, and another identity's, grant's or workspace's request on it finds no
+session. The server checks the token on every request. It ends a
 session as soon as an access change shows its token stopped working, its agent is
 suspended, or its identity left the workspace. A refused request on a session makes it look
 again at that session, so one whose token expired ends at its next request. Every five
@@ -311,15 +315,28 @@ MCP clients and other programs connect through an OAuth 2.1 server, which
   uses was a copy. Spent refresh tokens are kept until they would have expired, to catch
   that, and each grant exchanges a few at a time, so that a client refreshing in a loop
   keeps no more.
-- **Every use is checked.** An access token stands for its grant's person or agent, bound
-  to its workspace, with no more scopes than the grant has now. The grant is read again on
-  every request: it stops when it is revoked, when its person is disabled or leaves the
-  workspace, when its agent is suspended, turned off, deleted or handed to someone else, or
-  when `mcp.identities` drops its mode. Agents never get `admin`, and the account's and the
-  instance admins' routes refuse every OAuth token, but for the favorites under
-  `/api/v1/account/favorites`, which belong to each workspace and which a token bound to
-  one reaches for its own workspace alone, as
-  [tokens bound to one workspace](/docs/guides/agents/#tokens-bound-to-one-workspace) have it.
+- **Every use is checked.** An access token stands for its grant's person or agent,
+  reaching no more than what it was given that its grant still has, with no more scopes
+  than the grant has now, and in each workspace no more than its person's live role there.
+  The grant is read again on every request: it stops when it is revoked, when its person is
+  disabled or in none of its workspaces, when its agent is suspended, turned off, deleted or
+  handed to someone else, when `mcp.identities` drops its mode, or, for full access, when
+  `oauth.full_access` is off. Agents never get `admin`, and work in their own workspace
+  alone. A token of some or all workspaces is refused the account's and the instance
+  admins' routes, but for the favorites under `/api/v1/account/favorites`, which belong to
+  each workspace, as
+  [tokens bound to one workspace](/docs/guides/agents/#tokens-bound-to-one-workspace) have
+  it. A refresh never widens the access or the scopes, and narrowing a grant narrows every
+  token of it at once.
+- **Full access keeps the account at a browser.** Full access acts as the person on their
+  account and in every workspace of theirs, but what would let a leaked token take the
+  account over or keep itself alive stays with a browser session: changing the password or
+  email, listing or ending sessions, making or revoking API tokens, agents' tokens and
+  connected apps, deleting the account, deleting or handing over a workspace, the admin
+  pages' account work and browser-only settings, and updating the server. Each refuses it
+  with `403 forbidden`, and the refusal is logged with the grant's id. It is offered while
+  `oauth.full_access` is on, never by default on the consent page, and connected apps narrow
+  it at once.
 - **Bounded registration.** Registering is rate limited by source, an IPv4 address or an
   IPv6 /64, the clients nobody connected are bounded in number for each source and for all
   together, so that one source cannot take the room every other has, and those are removed

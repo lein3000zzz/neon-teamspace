@@ -1,14 +1,16 @@
 ---
 title: Connecting apps over OAuth
-description: The OAuth 2.1 server MCP clients and other programs connect through - discovery, registration, the code flow with PKCE, consent and identities, token lifetimes and rotation, revocation and connected apps.
+description: The OAuth 2.1 server MCP clients and other programs connect through - discovery, registration, the code flow with PKCE, consent, identities and access levels, token lifetimes and rotation, revocation and connected apps.
 ---
 
 MCP clients, and any other program, connect to Neon Teamspace with OAuth 2.1 instead of a
 token someone copies by hand. The program registers itself, sends the person to a consent
-page, and gets tokens that act in the one workspace the person chose, as them or as one of
-their [agents](/docs/guides/agents/), with the scopes they allowed. Everything the tokens do
-goes through the same rules as everything else: an agent may do only what both it and its
-owner may.
+page, and gets tokens that act as them or as one of their [agents](/docs/guides/agents/),
+with the scopes they allowed. Acting as the person, it works in one workspace, in several,
+in every workspace of theirs, or with full access, as they chose; acting as an agent, in the
+agent's workspace. Everything the tokens do goes through the same rules as everything else:
+a token never passes its person's own memberships and roles, and an agent may do only what
+both it and its owner may.
 
 ## How a client connects
 
@@ -24,8 +26,8 @@ owner may.
    `response_type=code`, its `client_id`, one of its `redirect_uri`s, a PKCE
    `code_challenge` with `code_challenge_method=S256`, and optionally `scope`, `state` and
    `resource`. The endpoint checks them and sends the browser on to the consent page.
-4. **Consent.** The person signs in if they have not, then chooses the workspace, whom the
-   client acts as and its scopes, and allows or denies it. The browser goes back to the
+4. **Consent.** The person signs in if they have not, then chooses whom the client acts as,
+   how far it reaches and its scopes, and allows or denies it. The browser goes back to the
    redirect URI with a `code`, or with `error=access_denied`, and with `state` and `iss`
    either way.
 5. **Tokens.** The client exchanges the code at the token endpoint, with the
@@ -121,7 +123,7 @@ section 4.11.2). Only the person's own answer, allowing or denying, sends the br
 
 The `resource` (RFC 8707) is `<public URL>/mcp`, the default, or `<public URL>/api/v1`, the
 REST API; anything else is `invalid_target`. Both are this server, which checks every token
-itself, so a token issued for either works at both, within its workspace and scopes. The
+itself, so a token issued for either works at both, within its access and scopes. The
 token endpoint takes a `resource` too: exchanging a code, it must be the one the code was
 given for; refreshing, the one the grant was last allowed for, as allowing again replaces
 it with the grant's scopes. Another is `invalid_target`, and leaves the code or refresh
@@ -136,23 +138,92 @@ back to, with letters of other alphabets written in ASCII so that a lookalike sh
 
 The person chooses:
 
-- **The workspace**, among theirs.
-- **Whom the client acts as.** *Act as me* is offered while the setting
-  [`mcp.identities`](/docs/reference/settings/) holds `user`. *Act as one of my agents*
-  lists their agents in that workspace that work, while `mcp.identities` holds `agent` and
-  the workspace has its agents on; guests own no agents. Both are on by default.
+- **Whom the client acts as.** *Me* is offered while the setting
+  [`mcp.identities`](/docs/reference/settings/) holds `user`. Each of their agents that
+  works is offered by name with its workspace's, while `mcp.identities` holds `agent` and
+  that workspace has its agents on; guests own no agents. Both are on by default.
+- **How far it reaches**, acting as the person:
+  - **Workspace access**, the default: the workspaces they tick, at least one, the one they
+    came from ticked to start with, or **All my workspaces, now and later**. A person in no
+    workspace yet may choose all of them, to connect for later.
+  - **Full access**, never the default and marked as the powerful choice: it acts as them
+    anywhere in Neon Teamspace, as the next section says. It is offered while
+    `oauth.full_access` is on.
+
+  An agent works in its own workspace alone, with workspace access, as an agent is a member
+  of one workspace.
 - **The scopes.** Every connection reads. `write` lets it change what it acts as may
-  change. `admin`, the workspace's admin work, is offered only acting as the person, and
-  only to the workspace's owners and admins; an agent never gets it. The scopes the client
-  asked for start ticked, read and write when it asked for none.
+  change. `admin` lets it do the admin work its person may do: with workspace access to
+  some, offered when they own or administer a workspace they ticked; with every workspace
+  and full access, always, as those reach the workspaces they may own later. An agent never
+  gets it. The scopes the client asked for start ticked, read and write when it asked for
+  none.
 
 **Allow** and **Deny** are sent from the session alone, and like every request that changes
 something with a cookie, only from the server's own origin; a token cannot approve
-anything. Allowing makes a **grant**: the person's consent for that client, workspace and
-identity, with those scopes. Allowing the same client, workspace and identity again
-replaces the grant's scopes, so allowing fewer narrows every token of it at once, and the
-page and database connections they hold open with them: one that edited and may now only
-read goes read-only.
+anything. Allowing makes a **grant**: the person's consent for that client and identity,
+with how far it reaches and those scopes.
+
+Allowing again replaces a grant:
+
+- For **one workspace**, an agent's or the person's with one workspace ticked, the grant of
+  the same client, identity and workspace: its scopes and resource are replaced, as they
+  always were.
+- For **several workspaces, all of them or full access**, the one wider grant of the same
+  client acting as the person: its access, workspaces, scopes and resource are replaced. A
+  wider consent leaves the same client's grants to one workspace as they are; connected apps
+  shows both, and the hourly cleanup removes a grant once none of its tokens works.
+
+Allowing fewer scopes or less access narrows every token of the grant at once, and the page
+and database connections they hold open with them: one that edited and may now only read
+goes read-only. The approval takes `workspace_id` for one workspace, as it always did,
+`workspace_ids` for several, `all_workspaces: true`, or `access: "full"`; the
+[API reference](/docs/reference/api/) has the errors, such as `invalid_access` and
+`access_unavailable`.
+
+## Access levels
+
+| Level | Reaches |
+|---|---|
+| Workspace access to one workspace | That workspace, as every grant made before access levels and every agent's. |
+| Workspace access to some | The workspaces ticked, and those alone. |
+| Workspace access to all | Every workspace the person is in, now and later. |
+| Full access | Every workspace the person is in, now and later, and their account: making workspaces, their inbox with invitations, their preferences, and an instance admin's admin pages with the `admin` scope. |
+
+Whatever the level, a token acts in a workspace only while its person is in it, with their
+role there, and without the `admin` scope it is a member at most: an owner's token with
+`read write` manages nothing. A person removed from a workspace loses it in every
+connection at once.
+
+Full access is what the person may do in Neon Teamspace but for a short list that stays with
+them, signed in at a browser, so that a token that leaked cannot take the account over or
+keep itself alive. The consent page says so in a sentence: full access cannot change their
+password or email, see or end their sessions, make or revoke API tokens or connected apps,
+or delete their account, and it cannot delete or hand over a workspace or change the
+server's secret settings.
+
+| Action | Routes | Why it stays at a browser |
+|---|---|---|
+| Change the password | `POST /api/v1/account/password` | A token that sets the password owns the account for good. |
+| Change the email | none yet | A new address takes password resets with it. |
+| List the browser sessions | `GET /api/v1/account/sessions` | Where and on what the person signs in. API tokens, which the person makes at a browser for their own scripts, read it as before. |
+| End sessions | `DELETE /api/v1/account/sessions`, `DELETE /api/v1/account/sessions/{id}` | Signing the person out lets a token act unseen. |
+| Make or revoke API tokens | `POST /api/v1/account/tokens`, `DELETE /api/v1/account/tokens/{id}` | A token that makes tokens outlives its own revocation. |
+| Make or revoke agents' tokens | `POST`, `DELETE /api/v1/workspaces/{id}/agents/{agent_id}/tokens…` | The same, through an agent. |
+| Connect apps | `POST /api/v1/oauth/consent`, `/approve`, `/deny` | A token cannot grant access to itself or another client, nor widen. |
+| Disconnect or narrow apps | `DELETE /api/v1/account/connected-apps/{id}`, `PUT …/{id}/access`, `DELETE /api/v1/workspaces/{id}/connected-apps/{app_id}` | A token cannot cut the person's other apps off. |
+| Delete the account | none yet | It cannot be undone. |
+| Delete a workspace | `DELETE /api/v1/workspaces/{id}` | It cannot be undone. |
+| Hand a workspace over | `POST /api/v1/workspaces/{id}/transfer` | It gives a team's work away. |
+| Make an account with a password | `POST /api/v1/admin/users` | An account its holder signs in to at a browser. |
+| Change a role, disable or enable an account | `PATCH /api/v1/admin/users/{id}` | Making admins, or locking admins out. |
+| Change a browser-only setting | `PATCH /api/v1/admin/settings` | Secrets, where they go, and what tokens may do, `oauth.full_access` among them. |
+| Update the server | `POST /api/v1/admin/updates/apply` | It replaces the running server. |
+| Delete any workspace as an instance admin | `DELETE /api/v1/admin/workspaces/{id}` | It cannot be undone. |
+
+Each answers a full-access token `403 forbidden`, and the server logs `OAuth token refused a
+browser-only action` with the grant's id, so a token probing them shows. No route turns a
+token into a session cookie.
 
 ## Codes and tokens
 
@@ -183,10 +254,13 @@ A grant is read again with every request, so its tokens stop at once when:
 
 - it is revoked, by the client, by the person or, for an agent, by the workspace's owners
   and admins;
-- the person is disabled or is no longer in the workspace;
+- the person is disabled, or is in none of the workspaces it names: for one workspace, out
+  of it; for some, out of every one of them. Every workspace and full access reach the
+  workspaces they join later, and stop for neither;
 - the agent it acts as is suspended, turned off or deleted, or handed to someone else, which
   revokes its grants as it does its tokens;
-- `mcp.identities` no longer holds the mode it acts in.
+- `mcp.identities` no longer holds the mode it acts in;
+- for full access, `oauth.full_access` is off. Its tokens work again once it is back on.
 
 The page and database connections opened with them close as an API token's do when it
 ends. A refresh refused for one of those reasons leaves the refresh token as it was, so a
@@ -196,10 +270,40 @@ answers `403` with `agent_suspended`, `agents_off` or `agent_deleted`, as an
 [agent's token](/docs/guides/agents/#tokens) does, rather than `401`, so the client waits
 rather than connecting again.
 
-An access token acts as a token bound to the grant's workspace: another workspace answers
-`404 not_found`, and the account's routes, `/api/v1/me/notifications` among them, and the
-instance admins' answer `403 token_bound`. See [tokens bound to one workspace](/docs/guides/agents/#tokens-bound-to-one-workspace)
-and the [permissions](/docs/reference/permissions/) page.
+## What a token reaches
+
+A token reaches what it was given that its grant still has: narrowing a grant narrows every
+token at once, and allowing more later widens no token issued before. A workspace outside
+its reach, or one its person is not in, answers as one that does not exist, `404
+not_found`, and so does every page, database, row, comment, file or notification in it.
+
+- **One workspace** acts as a token bound to that workspace: another answers `404
+  not_found`, and the account's routes, `/api/v1/me/notifications` among them, and the
+  instance admins' answer `403 token_bound`. See [tokens bound to one
+  workspace](/docs/guides/agents/#tokens-bound-to-one-workspace).
+- **Some workspaces, or all of them**, act so in each workspace they reach. The account's
+  routes answer `403 token_bound`, saying that they need full access.
+- **Full access** acts as a person's API token across the instance: the account's routes
+  take it, and an instance admin's with `admin` does the admin pages' work, but for the
+  routes of [access levels](#access-levels).
+
+| Routes | Workspace access, some or all | Full access |
+|---|---|---|
+| A workspace's routes and what is in it: pages, databases, rows, comments, files, history, teamspaces, members, agents, webhooks, `/workspaces/{id}/search`, `/ws/pages`, `/ws/databases` | the workspaces it reaches that the person is in; any other answers as missing | every workspace the person is in |
+| `GET /api/v1/workspaces` | those it reaches; `can_create` false | all; `can_create` as `workspaces.creation` says |
+| `POST /api/v1/workspaces` | `403 token_bound` | yes, with `write` |
+| `/api/v1/account/me`, preferences, invitations, `/me/notifications`, invite links, the lists of tokens and connected apps | `403 token_bound` | yes |
+| `GET /api/v1/account/sessions` | `403 token_bound` | `403 forbidden` |
+| `/api/v1/account/favorites` | those of its workspaces | all |
+| `/api/v1/inbox`, `/ws/inbox` | its workspaces, no invitations | all, with invitations |
+| `/api/v1/admin/*` | `403 token_bound` | an instance admin with `admin`, but for the browser-only routes |
+| `GET /api/v1/search`, `GET /api/v1/tasks` | its workspaces | all |
+| `GET /api/v1/whoami` | yes, with `access` | yes, with `access` |
+
+`GET /api/v1/whoami` answers an OAuth token with its `access`: its `level`, `workspaces` or
+`full`, whether it is `all_workspaces`, and the `workspace_ids` it names. Its `workspace` is
+set for a token of one workspace. The [permissions](/docs/reference/permissions/) page has
+the rules.
 
 ## Revoking and connected apps
 
@@ -208,28 +312,40 @@ grant of the token ends, with every token of it. A token that is unknown, or ano
 client's, changes nothing, and the answer is the same.
 
 People see the apps they connected under **Account**, **Connected apps**: each one's
-client, workspace, whom it acts as, scopes, and when it was connected and last used, and
-**Disconnect** for each, at a browser. An app of a workspace they are no longer in shows as
-**Stopped**, `connected_by_in_workspace` false in the API: its tokens are refused, and work
-again should they come back, unless they disconnect it. The workspace's owners and admins see the apps that act
+client, how far it reaches, Full access, All workspaces or the workspaces it names, whom it
+acts as, scopes, and when it was connected and last used, and **Disconnect** for each, at a
+browser. An app none of whose workspaces they are in any more shows as **Stopped**,
+`connected_by_in_workspace` false in the API: its tokens are refused, and work again should
+they come back, unless they disconnect it. Each workspace an app names says whether they
+are in it, `connected_by_in`.
+
+They may narrow an app at once, from a browser session: from full access to every workspace
+or some, from every workspace to some of those they are in now, from some to fewer, and to
+fewer scopes; an agent's app narrows its scopes alone. Every token of it keeps to that at
+once, and a refresh keeps it too. Giving an app more, wider access or a scope it does not
+have, is `400 invalid_access` or `invalid_scope`: connect it again from the app, and choose
+on the consent page. Narrowing leaves when it was last consented to as it was. The workspace's owners and admins see the apps that act
 as any of its agents under the workspace's [Agents](/docs/workspace-settings/agents/)
 settings, and the other members those of their own agents, with **Disconnect** too.
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/account/connected-apps` | The person's grants, as themselves or as their agents. |
+| `GET /api/v1/account/connected-apps` | The person's grants, as themselves or as their agents, each with its `access`. `workspace` is set for a grant of one workspace, every agent's and every grant made before access levels, and null for the others. |
+| `PUT /api/v1/account/connected-apps/{id}/access` | Narrows one, at a browser: the whole new state, `access`, `all_workspaces`, `workspace_ids` and `scopes`. |
 | `DELETE /api/v1/account/connected-apps/{id}` | Revokes one, at a browser. |
 | `GET /api/v1/workspaces/{id}/connected-apps` | The grants acting as the workspace's agents that the caller may see. |
 | `DELETE /api/v1/workspaces/{id}/connected-apps/{app_id}` | Revokes one, for the agent's owner and the workspace's owners and admins, at a browser. |
 
 The hourly cleanup removes codes and tokens once they expire, grants none of whose codes or
-tokens works any more, and clients nobody connected.
+tokens works any more, grants of some workspaces all of which were deleted, and clients
+nobody connected.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | `oauth.registration` | `true` | Clients may register themselves. |
+| `oauth.full_access` | `true` | The consent page offers full access. Off, it does not, and the grants with full access stop until it is back on. Changes from a browser session alone. |
 | `oauth.access_token_ttl` | `1h` | How long an access token works, 5 minutes to a day. |
 | `oauth.refresh_token_ttl` | `30d` | How long a refresh token works, an hour to 90 days, and longer than an access token. |
 | `oauth.max_unused_clients` | `1000` | The most clients nobody connected at once. |
