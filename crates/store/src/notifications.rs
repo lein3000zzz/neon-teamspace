@@ -70,13 +70,14 @@ pub struct Listed {
     pub comment_body: Option<String>,
 }
 
-/// Whose inbox, and how much of it: one workspace's notifications or every workspace's,
+/// Whose inbox, and how much of it: some workspaces' notifications or every workspace's,
 /// and whether with the person's invitations into workspaces while those wait for an
 /// answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Inbox {
+pub struct Inbox<'a> {
     pub user_id: Uuid,
-    pub workspace_id: Option<Uuid>,
+    /// These workspaces' notifications; every workspace's when unset.
+    pub workspace_ids: Option<&'a [Uuid]>,
     pub invitations: bool,
 }
 
@@ -239,7 +240,7 @@ pub async fn by_ids(
 /// of `now`, which decides which invitations still wait.
 pub async fn list(
     executor: impl PgExecutor<'_>,
-    inbox: Inbox,
+    inbox: Inbox<'_>,
     filter: Filter,
     before: Option<Uuid>,
     limit: i64,
@@ -260,14 +261,14 @@ pub async fn list(
            WHERE n.user_id = $1
              AND CASE WHEN n.kind = 'invitation'
                       THEN $3 AND i.state = 'pending' AND i.expires_at > $4
-                      ELSE $2::uuid IS NULL OR n.workspace_id = $2 END
+                      ELSE $2::uuid[] IS NULL OR n.workspace_id = ANY($2) END
              AND (NOT $5 OR n.read_at IS NULL)
              AND (n.archived_at IS NOT NULL) = $6
              AND ($7::uuid IS NULL OR n.id < $7)
            ORDER BY n.id DESC
            LIMIT $8"#,
         inbox.user_id,
-        inbox.workspace_id,
+        inbox.workspace_ids,
         inbox.invitations,
         now,
         filter.unread,
@@ -322,7 +323,7 @@ pub async fn list(
 /// count.
 pub async fn unread(
     executor: impl PgExecutor<'_>,
-    inbox: Inbox,
+    inbox: Inbox<'_>,
     limit: i64,
     now: OffsetDateTime,
 ) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)>> {
@@ -332,11 +333,11 @@ pub async fn unread(
          WHERE n.user_id = $1 AND n.read_at IS NULL AND n.archived_at IS NULL
            AND CASE WHEN n.kind = 'invitation'
                     THEN $3 AND i.state = 'pending' AND i.expires_at > $4
-                    ELSE $2::uuid IS NULL OR n.workspace_id = $2 END
+                    ELSE $2::uuid[] IS NULL OR n.workspace_id = ANY($2) END
          ORDER BY n.id DESC
          LIMIT $5",
         inbox.user_id,
-        inbox.workspace_id,
+        inbox.workspace_ids,
         inbox.invitations,
         now,
         limit,
@@ -402,7 +403,7 @@ pub async fn mark_read_by_ids(
 /// wait at `at`. Says how many.
 pub async fn mark_all_read(
     executor: impl PgExecutor<'_>,
-    inbox: Inbox,
+    inbox: Inbox<'_>,
     at: OffsetDateTime,
 ) -> sqlx::Result<u64> {
     let result = sqlx::query!(
@@ -412,9 +413,9 @@ pub async fn mark_all_read(
                     THEN $3 AND EXISTS (SELECT 1 FROM workspace_invitations i
                                         WHERE i.id = n.invitation_id AND i.state = 'pending'
                                           AND i.expires_at > $4)
-                    ELSE $2::uuid IS NULL OR n.workspace_id = $2 END",
+                    ELSE $2::uuid[] IS NULL OR n.workspace_id = ANY($2) END",
         inbox.user_id,
-        inbox.workspace_id,
+        inbox.workspace_ids,
         inbox.invitations,
         at,
     )

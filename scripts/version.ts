@@ -51,6 +51,10 @@ const DOC_FORMS: { name: string; pattern: RegExp }[] = [
     ),
   },
   { name: "a checkout", pattern: new RegExp(`git checkout v(${SEMVER})`, "g") },
+  {
+    name: "a signing identity",
+    pattern: new RegExp(`release\\.yml@refs/tags/v(${SEMVER})`, "g"),
+  },
 ];
 
 /** The files of the docs that DOC_FORMS reads, beside the docs' pages. */

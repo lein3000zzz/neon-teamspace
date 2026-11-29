@@ -14,6 +14,9 @@ pub enum InboxError {
     NotFound(&'static str),
     #[error("{0}")]
     Forbidden(&'static str),
+    /// What belongs to the account, refused to a token inside workspaces.
+    #[error("{0}")]
+    TokenBound(&'static str),
     /// An unsubscribe link that this server did not make, or whose key is gone.
     #[error("this link does not work: open your account's notifications to change your mail")]
     InvalidToken,
@@ -32,6 +35,7 @@ impl InboxError {
             Self::InvalidInput(_) => "invalid_input",
             Self::NotFound(_) => "not_found",
             Self::Forbidden(_) => "forbidden",
+            Self::TokenBound(_) => "token_bound",
             Self::InvalidToken => "invalid_token",
             Self::Database(_) | Self::Internal(_) => "internal",
         }

@@ -197,6 +197,45 @@ pub async fn list_with_membership(
     .collect()
 }
 
+/// Every teamspace of each of `workspace_ids`, by workspace, each the default one first then
+/// by name, with the user's role in each: [`list_with_membership`] for several workspaces in
+/// one statement, without the counts of members.
+pub async fn list_with_membership_in(
+    executor: impl PgExecutor<'_>,
+    workspace_ids: &[Uuid],
+    user_id: Uuid,
+) -> sqlx::Result<Vec<(Teamspace, Option<TeamspaceRole>)>> {
+    sqlx::query!(
+        r#"SELECT t.id, t.workspace_id, t.name, t.icon, t.hue, t.access, t.created_by,
+                  t.created_at, t.updated_at, mine.role AS "role?"
+           FROM teamspaces t
+           LEFT JOIN teamspace_members mine ON mine.teamspace_id = t.id AND mine.user_id = $2
+           WHERE t.workspace_id = ANY($1)
+           ORDER BY t.workspace_id, t.access <> 'default', lower(t.name), t.id"#,
+        workspace_ids,
+        user_id,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let teamspace = Teamspace::try_from(Row {
+            id: row.id,
+            workspace_id: row.workspace_id,
+            name: row.name,
+            icon: row.icon,
+            hue: row.hue,
+            access: row.access,
+            created_by: row.created_by,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })?;
+        let role = row.role.as_deref().map(parse_role).transpose()?;
+        Ok((teamspace, role))
+    })
+    .collect()
+}
+
 /// Adds a member of the workspace to one of its teamspaces. Fails on [`ALREADY_MEMBER`]
 /// when they are in it, and on the foreign key when they are not in the workspace.
 pub async fn add_member(

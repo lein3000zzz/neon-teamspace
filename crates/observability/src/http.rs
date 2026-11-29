@@ -175,6 +175,8 @@ where
             user_agent.original = Empty,
             http.response.status_code = Empty,
             request_id = request_id.to_str().unwrap_or_default(),
+            oauth.grant_id = Empty,
+            oauth.access = Empty,
         );
         if let Some(route) = &route {
             span.record("http.route", route.as_str());

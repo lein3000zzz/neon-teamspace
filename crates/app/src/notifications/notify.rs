@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use neon_domain::agents::IdentityMode;
-use neon_domain::auth::{Credential, Principal, Scope};
+use neon_domain::auth::{Credential, Principal, Reach, Scope};
 use neon_domain::notifications::DEFAULT_MAIL;
 use neon_domain::workspaces::Action;
 use neon_store::jobs::{self, NewJob};
@@ -123,7 +123,8 @@ pub(crate) async fn reader(
             id: Uuid::nil(),
             name: "inbox".to_owned(),
             scopes: vec![Scope::Read],
-            workspace_id: Some(workspace_id),
+            reach: Reach::workspace(workspace_id),
+            grant_id: None,
         },
     }))
 }

@@ -1,6 +1,6 @@
 //! Each account's favorite pages, in the order it keeps them. A favorite the account may
 //! no longer see, or one in the trash, stays saved but is left out of the list, so it
-//! comes back with the access. A token bound to one workspace keeps to that workspace's
+//! comes back with the access. A token inside workspaces keeps to those workspaces'
 //! favorites: it lists, places, moves and removes those alone, and the others are not
 //! there for it.
 
@@ -33,8 +33,11 @@ impl PageService {
                 return Ok(Vec::new());
             }
             let mut conn = self.pool().acquire().await?;
-            let scope = workspace_id.or(principal.workspace());
-            let order = repo::positions(&mut *conn, user, scope, None).await?;
+            let scope = match workspace_id {
+                Some(asked) => Some(vec![asked]),
+                None => kept_to(principal),
+            };
+            let order = repo::positions(&mut *conn, user, scope.as_deref(), None).await?;
             let ids: Vec<Uuid> = order.iter().map(|(id, _)| *id).collect();
             let mut seen: HashMap<Uuid, Option<PageView>> = Facts::read(&mut conn, principal, &ids)
                 .await?
@@ -102,7 +105,7 @@ impl PageService {
             let user = principal.user.id;
             let mut tx = self.pool().begin().await?;
             repo::lock(&mut *tx, user).await?;
-            let all = repo::positions(&mut *tx, user, principal.workspace(), None).await?;
+            let all = repo::positions(&mut *tx, user, kept_to(principal).as_deref(), None).await?;
             if !all.iter().any(|(id, _)| *id == page_id) {
                 return Err(PageError::NotFound(NOT_FAVORITE));
             }
@@ -125,7 +128,8 @@ impl PageService {
     ) -> Result<(), PageError> {
         self.observe("remove_favorite", async {
             let user = principal.user.id;
-            if !repo::delete(self.pool(), user, page_id, principal.workspace()).await? {
+            let kept = kept_to(principal);
+            if !repo::delete(self.pool(), user, page_id, kept.as_deref()).await? {
                 return Err(PageError::NotFound(NOT_FAVORITE));
             }
             info!(user_id = %user, page_id = %page_id, "favorite removed");
@@ -135,8 +139,9 @@ impl PageService {
     }
 
     /// The position for a favorite placed among the account's others but for `except`,
-    /// those of its token's workspace alone for a bound token, after fresh keys for them
-    /// all when the key would grow too long. Run it holding the account's favorites lock.
+    /// those of its token's workspaces alone for a token inside workspaces, after fresh keys
+    /// for them all when the key would grow too long. Run it holding the account's
+    /// favorites lock.
     async fn favorite_position(
         &self,
         conn: &mut PgConnection,
@@ -145,7 +150,8 @@ impl PageService {
         placement: Placement,
     ) -> Result<String, PageError> {
         let user = principal.user.id;
-        let list = repo::positions(&mut *conn, user, principal.workspace(), except).await?;
+        let kept = kept_to(principal);
+        let list = repo::positions(&mut *conn, user, kept.as_deref(), except).await?;
         if let Some(key) = key_in(&list, placement)? {
             return Ok(key);
         }
@@ -155,4 +161,10 @@ impl PageService {
         key_in(&list, placement)?
             .ok_or_else(|| PageError::Internal("fresh favorite positions are too long".to_owned()))
     }
+}
+
+/// The workspaces a token inside workspaces keeps its favorites to; `None` for every
+/// workspace.
+fn kept_to(principal: &Principal) -> Option<Vec<Uuid>> {
+    principal.workspace_scope().and_then(|scope| scope.ids())
 }

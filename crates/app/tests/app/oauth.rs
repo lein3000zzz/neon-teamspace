@@ -12,7 +12,7 @@ use neon_app::oauth::{Approval, OAuthError, OAuthService, TokenRequest};
 use neon_app::pages::AccessChange;
 use neon_app::ratelimit::Bucket;
 use neon_domain::auth::{Credential, Principal, Scope};
-use neon_domain::oauth::{AuthorizationRequest, ClientMetadata, Endpoints, Identity};
+use neon_domain::oauth::{AccessChoice, AuthorizationRequest, ClientMetadata, Endpoints, Identity};
 use sqlx::PgPool;
 use support::{Harness, IP};
 use url::Url;
@@ -81,8 +81,8 @@ async fn approve(
             person,
             request,
             &Approval {
-                workspace_id,
                 identity,
+                access: AccessChoice::one(workspace_id),
                 scopes: vec!["read".into(), "write".into()],
             },
             &endpoints(),
@@ -137,7 +137,8 @@ async fn an_access_token_stands_for_the_agent_in_its_workspace_until_its_grant_e
         .expect("works");
     assert_eq!(principal.user.id, scout.id);
     assert_eq!(principal.user.owner_id, Some(ada.user.id));
-    assert_eq!(principal.workspace(), Some(design));
+    assert_eq!(principal.single_workspace(), Some(design));
+    assert!(principal.via_grant().is_some() && !principal.account_wide());
     assert!(!principal.via_session() && !principal.is_admin());
     let Credential::Token { name, scopes, .. } = &principal.credential else {
         panic!("a token credential: {principal:?}");

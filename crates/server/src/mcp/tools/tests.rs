@@ -1,17 +1,68 @@
 //! The tools' table: each one's routes of the API, their schemas and annotations, and how
 //! their arguments are read.
 
+use neon_domain::auth::{Credential, Reach, Role, User, UserKind, WorkspaceScope};
 use serde_json::json;
+use time::OffsetDateTime;
 use utoipa::openapi::PathItem;
 
 use super::*;
 use crate::http::pages::PageAccess;
 use crate::http::pages::PageKind;
 
+/// A person's principal of a token of `reach`, from an OAuth grant or not.
+fn reaching(reach: Reach, oauth: bool) -> Principal {
+    let at = OffsetDateTime::UNIX_EPOCH;
+    Principal {
+        user: User {
+            id: Uuid::from_u128(1),
+            kind: UserKind::Human,
+            email: None,
+            display_name: "Ada".into(),
+            role: Role::User,
+            hue_override: None,
+            email_verified_at: None,
+            disabled_at: None,
+            created_at: at,
+            updated_at: at,
+            workspace_id: None,
+            owner_id: None,
+        },
+        credential: Credential::Token {
+            id: Uuid::from_u128(2),
+            name: "mcp".into(),
+            scopes: vec![Scope::Read, Scope::Write],
+            reach,
+            grant_id: oauth.then(|| Uuid::from_u128(3)),
+        },
+    }
+}
+
+/// A connection to one workspace, a grant's.
+fn one() -> Principal {
+    reaching(Reach::workspace(Uuid::from_u128(9)), true)
+}
+
+/// A connection with full access.
+fn full() -> Principal {
+    reaching(Reach::Account, true)
+}
+
+/// A connection to every workspace.
+fn all() -> Principal {
+    reaching(Reach::Workspaces(WorkspaceScope::All), true)
+}
+
+/// The tools a connection to one workspace was offered before connections spanned
+/// workspaces, in order.
+const ONE_WORKSPACE: [&str; 23] = crate::mcp::tests_support::ONE_WORKSPACE_TOOLS;
+
 /// Each tool's routes of the API, which do what it does with the same tokens: method and
 /// path below `/api/v1`.
-const REST: [(&str, &[(&str, &str)]); 23] = [
+const REST: [(&str, &[(&str, &str)]); 25] = [
     ("whoami", &[("get", "/whoami")]),
+    ("list_workspaces", &[("get", "/workspaces")]),
+    ("create_workspace", &[("post", "/workspaces")]),
     ("list_members", &[("get", "/workspaces/{id}/members")]),
     ("list_teamspaces", &[("get", "/workspaces/{id}/teamspaces")]),
     (
@@ -21,7 +72,10 @@ const REST: [(&str, &[(&str, &str)]); 23] = [
             ("get", "/workspaces/{id}/private-pages"),
         ],
     ),
-    ("search", &[("get", "/workspaces/{id}/search")]),
+    (
+        "search",
+        &[("get", "/workspaces/{id}/search"), ("get", "/search")],
+    ),
     (
         "read_page",
         &[
@@ -76,15 +130,23 @@ const REST: [(&str, &[(&str, &str)]); 23] = [
 ];
 
 /// Each resource template's routes of the API, likewise.
-const RESOURCES: [(&str, &[(&str, &str)]); 5] = [
+const RESOURCES: [(&str, &[(&str, &str)]); 7] = [
     ("neon://page/{id}", &[("get", "/pages/{id}/markdown")]),
     ("neon://database/{id}", &[("get", "/databases/{id}")]),
     (
         "neon://database/{id}/view/{view}",
         &[("post", "/databases/{id}/query")],
     ),
-    ("neon://me/tasks", &[("get", "/workspaces/{id}/tasks")]),
+    (
+        "neon://me/tasks",
+        &[("get", "/workspaces/{id}/tasks"), ("get", "/tasks")],
+    ),
     ("neon://me/inbox", &[("get", "/inbox")]),
+    (
+        "neon://workspace/{id}/tasks",
+        &[("get", "/workspaces/{id}/tasks")],
+    ),
+    ("neon://workspace/{id}/inbox", &[("get", "/inbox")]),
 ];
 
 fn has(item: &PathItem, method: &str) -> bool {
@@ -103,7 +165,7 @@ fn every_tool_and_resource_has_routes_of_the_api_and_they_are_there() {
     let names: Vec<&str> = TOOLS.iter().map(|spec| spec.name).collect();
     let mapped: Vec<&str> = REST.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, mapped, "each tool, in order, has its routes");
-    let templates: Vec<String> = super::super::resources::templates()
+    let templates: Vec<String> = super::super::resources::templates(&full())
         .into_iter()
         .map(|template| template.uri_template)
         .collect();
@@ -126,8 +188,67 @@ fn every_tool_and_resource_has_routes_of_the_api_and_they_are_there() {
 }
 
 #[test]
+fn a_connection_is_offered_the_tools_and_templates_of_its_reach() {
+    let names = |principal: &Principal| -> Vec<String> {
+        list(principal)
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect()
+    };
+    let templates = |principal: &Principal| -> Vec<String> {
+        super::super::resources::templates(principal)
+            .into_iter()
+            .map(|template| template.uri_template)
+            .collect()
+    };
+    let bound_api_token = reaching(Reach::workspace(Uuid::from_u128(9)), false);
+    for single in [one(), bound_api_token] {
+        assert!(!spans(&single));
+        assert_eq!(
+            names(&single),
+            ONE_WORKSPACE,
+            "today's tools, in today's order"
+        );
+        assert_eq!(
+            templates(&single),
+            RESOURCES[..5]
+                .iter()
+                .map(|(uri, _)| *uri)
+                .collect::<Vec<_>>()
+        );
+    }
+    // A grant narrowed to one workspace is a connection to one.
+    let narrowed = reaching(
+        Reach::Workspaces(WorkspaceScope::Only([Uuid::from_u128(9)].into())),
+        true,
+    );
+    assert_eq!(names(&narrowed), ONE_WORKSPACE);
+
+    let several = reaching(
+        Reach::Workspaces(WorkspaceScope::Only(
+            [Uuid::from_u128(8), Uuid::from_u128(9)].into(),
+        )),
+        true,
+    );
+    for spanning in [several, all()] {
+        assert!(spans(&spanning));
+        let offered = names(&spanning);
+        assert_eq!(offered[..2], ["whoami", "list_workspaces"]);
+        assert_eq!(offered.len(), 24, "{offered:?}");
+        assert!(!offered.contains(&"create_workspace".to_owned()));
+        assert_eq!(templates(&spanning).len(), 7);
+    }
+    let offered = names(&full());
+    assert_eq!(
+        offered[..3],
+        ["whoami", "list_workspaces", "create_workspace"]
+    );
+    assert_eq!(offered.len(), 25);
+}
+
+#[test]
 fn tools_publish_their_schemas_and_what_they_change() {
-    let tools = list();
+    let tools = list(&full());
     assert_eq!(tools.len(), TOOLS.len());
     let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     names.sort_unstable();
@@ -168,6 +289,7 @@ fn tools_publish_their_schemas_and_what_they_change() {
     assert_eq!(
         destructive,
         [
+            ("create_workspace", false),
             ("create_page", false),
             ("edit_page", true),
             ("move_page", true),
@@ -204,6 +326,48 @@ fn tools_publish_their_schemas_and_what_they_change() {
     assert_eq!(required("add_comment"), ["page_id", "markdown"]);
     assert!(required("get_inbox").is_empty());
     assert!(required("mark_read").is_empty());
+    assert!(required("list_workspaces").is_empty());
+    assert_eq!(required("create_workspace"), ["name"]);
+    // Each tool that works in a workspace and may be given no object takes it, none needs
+    // it.
+    for name in [
+        "list_members",
+        "list_teamspaces",
+        "get_page_tree",
+        "search",
+        "create_page",
+        "create_database",
+        "get_inbox",
+        "mark_read",
+    ] {
+        let tool = find(name).expect("a tool").tool();
+        assert!(
+            tool.input_schema["properties"]
+                .get("workspace_id")
+                .is_some(),
+            "{name} takes workspace_id"
+        );
+        assert!(
+            !required(name).contains(&"workspace_id".to_owned()),
+            "{name}"
+        );
+        if name != "get_inbox" && name != "mark_read" && name != "search" {
+            assert!(
+                tool.description
+                    .as_ref()
+                    .is_some_and(|text| text.contains("list_workspaces names")),
+                "{name} says how to pick a workspace"
+            );
+        }
+    }
+    let annotations = |name: &str| find(name).expect("a tool").tool().annotations;
+    let listing = annotations("list_workspaces").expect("annotations");
+    assert_eq!(listing.read_only_hint, Some(true));
+    assert_eq!(listing.idempotent_hint, Some(true));
+    let making = annotations("create_workspace").expect("annotations");
+    assert_eq!(making.read_only_hint, Some(false));
+    assert_eq!(making.destructive_hint, Some(false));
+    assert_eq!(making.idempotent_hint, Some(false));
     // The edit operations are told apart by `op`.
     let edit = find("edit_page").expect("a tool").tool();
     let text = serde_json::to_string(&*edit.input_schema).expect("serializes");

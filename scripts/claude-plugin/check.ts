@@ -9,7 +9,9 @@
  * code uses: a field, an argument, a value or a code. A tool the server lacks, such as one
  * planned but not built, is none of these, and fails. A full tool name, as `allowed-tools`
  * lists them, must name the plugin's own server and one of its tools, and `allowed-tools`
- * pre-approves only tools that read: the person approves each change to the workspace.
+ * pre-approves only tools that read: the person approves each change to the workspace. A
+ * skill that pre-approves tools of the server pre-approves each tool it names that reads, so
+ * no read stops it to ask.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -337,9 +339,10 @@ export function checkSkill(
       problems.push(`has a description of ${length} characters, past ${DESCRIPTION_LIMIT}`);
     }
   }
-  for (const tool of listField(fields["allowed-tools"]).filter((entry) =>
+  const preApproved = listField(fields["allowed-tools"]).filter((entry) =>
     entry.startsWith("mcp__"),
-  )) {
+  );
+  for (const tool of preApproved) {
     const problem = callableProblem(tool, plugin, server);
     if (problem) {
       problems.push(`allowed-tools: ${problem}`);
@@ -359,10 +362,24 @@ export function checkSkill(
     }
   }
   const prose = body.replace(/^ *```[\s\S]*?^ *```$/gm, "");
+  const reads = new Set<string>();
   for (const match of prose.matchAll(/(\b[Cc]all )?`([^`\n]+)`/g)) {
-    const problem = spanProblem(group(match, 2), match[1] !== undefined, plugin, server);
+    const span = group(match, 2);
+    const problem = spanProblem(span, match[1] !== undefined, plugin, server);
     if (problem) {
       problems.push(problem);
+    } else if (server.tools.has(span) && !server.writes.has(span)) {
+      reads.add(span);
+    }
+  }
+  if (preApproved.length > 0) {
+    const approved = new Set(preApproved.map((tool) => tool.slice(tool.lastIndexOf("__") + 2)));
+    for (const tool of reads) {
+      if (!approved.has(tool)) {
+        problems.push(
+          `names \`${tool}\`, which only reads, but allowed-tools does not pre-approve it: the person is asked before each read`,
+        );
+      }
     }
   }
   return problems;

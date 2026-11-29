@@ -1,5 +1,6 @@
 //! Search: a workspace's pages, databases and rows found by a query, among those the caller
-//! may see, the best first, with their matches marked; and rebuilding the text search reads.
+//! may see, the best first, with their matches marked, or those of the several workspaces a
+//! connection works in, ranked together; and rebuilding the text search reads.
 //!
 //! - **What is read.** A page's title; a row's title and the values of its text and URL
 //!   properties; the text of a page's or a row's document, which is stored with each
@@ -32,6 +33,7 @@
 
 mod error;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,7 +55,9 @@ use yrs::Transact as _;
 use crate::clock::Clock;
 use crate::pages::{Facts, PageView, hide_parents, in_workspace};
 use crate::ratelimit::{Bucket, MemoryLimiter, RateLimiter};
+use crate::standing::Standing;
 use crate::sync::assemble;
+use crate::workspaces::MAX_SPAN;
 
 pub use error::SearchError;
 
@@ -207,14 +211,52 @@ impl SearchService {
         workspace_id: Uuid,
         input: SearchInput,
     ) -> Result<SearchResults, SearchError> {
+        self.run("search", principal, Within::One(workspace_id), input)
+            .await
+    }
+
+    /// The pages of the workspaces of `workspace_ids` the caller may see that `input`
+    /// finds, ranked together, as [`search`](Self::search) finds them in one: for a
+    /// connection that works in several. Each workspace the caller's token does not reach,
+    /// or that they are not in, is left out, and so, with `created_by` or `edited_by`, is
+    /// each where they know no other member, rather than refusing the search. More than
+    /// [`MAX_SPAN`] is [`SearchError::WorkspaceRequired`], before the search takes a turn.
+    pub async fn search_across(
+        &self,
+        principal: &Principal,
+        workspace_ids: &[Uuid],
+        input: SearchInput,
+    ) -> Result<SearchResults, SearchError> {
+        self.run(
+            "search_across",
+            principal,
+            Within::Several(workspace_ids),
+            input,
+        )
+        .await
+    }
+
+    async fn run(
+        &self,
+        operation: &'static str,
+        principal: &Principal,
+        within: Within<'_>,
+        input: SearchInput,
+    ) -> Result<SearchResults, SearchError> {
         let span = info_span!(
             "search",
-            otel.name = "search search",
-            search.operation = "search",
+            otel.name = %format!("search {operation}"),
+            search.operation = operation,
             search.query_chars = input.query.chars().count(),
+            search.workspaces = field::Empty,
             search.results = field::Empty,
         );
-        self.observe("search", span.clone(), async {
+        self.observe(operation, span.clone(), async {
+            if let Within::Several(workspace_ids) = within
+                && workspace_ids.len() > MAX_SPAN
+            {
+                return Err(SearchError::WorkspaceRequired);
+            }
             let query = syntax::parse(&input.query).map_err(SearchError::Query)?;
             let limit = match input.limit {
                 None => DEFAULT_LIMIT,
@@ -251,24 +293,62 @@ impl SearchService {
             let _turn = self.turn().await?;
             let mut tx = self.inner.pool.begin().await?;
             repo::prepare(&mut tx, TIMEOUT).await?;
-            let standing = in_workspace(&mut tx, principal, workspace_id).await?;
-            if standing.members_hidden()
-                && (input.created_by.is_some() || input.edited_by.is_some())
-            {
-                return Err(SearchError::Forbidden(
-                    "guests know no other member, and cannot filter by who made or changed a page",
-                ));
+            let by_member = input.created_by.is_some() || input.edited_by.is_some();
+            let mut standings = Vec::new();
+            match within {
+                Within::One(workspace_id) => {
+                    let standing = in_workspace(&mut tx, principal, workspace_id).await?;
+                    if standing.members_hidden() && by_member {
+                        return Err(SearchError::Forbidden(
+                            "guests know no other member, and cannot filter by who made or \
+                             changed a page",
+                        ));
+                    }
+                    standings.push((workspace_id, standing));
+                }
+                Within::Several(workspace_ids) => {
+                    standings.extend(
+                        Standing::read_many(&mut tx, principal, workspace_ids)
+                            .await?
+                            .into_iter()
+                            .filter(|(_, standing)| {
+                                standing.role().is_some()
+                                    && !(standing.members_hidden() && by_member)
+                            }),
+                    );
+                }
             }
-            let mine = side(&mut tx, workspace_id, principal.user.id, standing.role()).await?;
-            let owner = match standing.owner() {
-                Some((owner, role)) => Some(side(&mut tx, workspace_id, owner, role).await?),
+            Span::current().record("search.workspaces", standings.len());
+            if standings.is_empty() {
+                return Ok(SearchResults {
+                    hits: Vec::new(),
+                    next: None,
+                });
+            }
+            let roles: Vec<(Uuid, Option<WorkspaceRole>)> = standings
+                .iter()
+                .map(|(workspace_id, standing)| (*workspace_id, standing.role()))
+                .collect();
+            let mine = side_of(&mut tx, principal.user.id, &roles).await?;
+            let owner_roles: Vec<(Uuid, Option<WorkspaceRole>)> = standings
+                .iter()
+                .filter_map(|(workspace_id, standing)| {
+                    standing.owner().map(|(_, role)| (*workspace_id, role))
+                })
+                .collect();
+            let owner = match standings
+                .iter()
+                .find_map(|(_, standing)| standing.owner_id())
+            {
+                Some(owner_id) => Some(side_of(&mut tx, owner_id, &owner_roles).await?),
                 None => None,
             };
+            let workspace_ids: Vec<Uuid> = standings.iter().map(|(id, _)| *id).collect();
             let found = repo::search(
                 &mut tx,
                 &Scope { mine, owner },
                 &Search {
-                    workspace_id,
+                    workspace_ids: &workspace_ids,
                     text_search: query.text_search.as_deref(),
                     fuzzy: query.fuzzy.as_deref(),
                     excluded: query.excluded.as_deref(),
@@ -453,20 +533,35 @@ impl SearchService {
     }
 }
 
-/// What one person sees of a workspace's pages, as the rules say: the teamspaces whose
-/// pages they see, their own private pages, and shares.
-async fn side(
+/// Where a search looks.
+#[derive(Debug, Clone, Copy)]
+enum Within<'a> {
+    /// One workspace, which the caller must be in.
+    One(Uuid),
+    /// Those of these the caller's token reaches and they are in.
+    Several(&'a [Uuid]),
+}
+
+/// What one person, `user`, sees of the pages of the workspaces of `roles`, as the rules say
+/// for their role in each: the teamspaces whose pages they see, their own private pages, and
+/// shares. Their teamspaces are read in one statement, however many workspaces there are.
+async fn side_of(
     conn: &mut PgConnection,
-    workspace_id: Uuid,
-    user_id: Uuid,
-    role: Option<WorkspaceRole>,
+    user: Uuid,
+    roles: &[(Uuid, Option<WorkspaceRole>)],
 ) -> Result<Side, SearchError> {
-    let teamspaces = teamspaces::list_with_membership(&mut *conn, workspace_id, user_id)
+    let mut side = Side {
+        user,
+        ..Side::default()
+    };
+    let workspace_ids: Vec<Uuid> = roles.iter().map(|(id, _)| *id).collect();
+    let role_in: HashMap<Uuid, Option<WorkspaceRole>> = roles.iter().copied().collect();
+    let teamspaces = teamspaces::list_with_membership_in(&mut *conn, &workspace_ids, user)
         .await?
         .into_iter()
-        .filter(|(teamspace, membership, _)| {
+        .filter(|(teamspace, membership)| {
             person_sees_page(
-                role,
+                role_in.get(&teamspace.workspace_id).copied().flatten(),
                 PageSpace::Teamspace {
                     access: teamspace.access,
                     membership: *membership,
@@ -474,19 +569,22 @@ async fn side(
                 None,
             )
         })
-        .map(|(teamspace, _, _)| teamspace.id)
-        .collect();
-    let private = person_sees_page(role, PageSpace::Private { own: true }, None);
-    let shares = person_sees_page(
-        role,
-        PageSpace::Private { own: false },
-        Some(PageAccess::View),
-    );
-    Ok(Side {
-        teamspaces,
-        private: private.then_some(user_id),
-        shares: shares.then_some(user_id),
-    })
+        .map(|(teamspace, _)| teamspace.id);
+    side.teamspaces.extend(teamspaces);
+    for (workspace_id, role) in roles {
+        if person_sees_page(*role, PageSpace::Private { own: true }, None) {
+            side.private.push(*workspace_id);
+        }
+        let shares = person_sees_page(
+            *role,
+            PageSpace::Private { own: false },
+            Some(PageAccess::View),
+        );
+        if shares {
+            side.shares.push(*workspace_id);
+        }
+    }
+    Ok(side)
 }
 
 const INVALID_CURSOR: &str =

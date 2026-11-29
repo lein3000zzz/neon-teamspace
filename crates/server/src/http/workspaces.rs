@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::AppState;
 use super::account::InvitingWorkspace;
 use super::dto::{InviteStatus, Person, TokenRequest, WorkspaceRole, nullable};
-use super::error::{ApiError, ErrorBody};
+use super::error::{ApiError, ErrorBody, WorkspaceChoice};
 use super::extract::{Json, Path};
 use super::principal::{Account, Authenticated};
 
@@ -53,7 +53,7 @@ pub struct WorkspaceSummary {
 }
 
 impl WorkspaceSummary {
-    fn new(workspace: &domain::Workspace, role: domain::WorkspaceRole) -> Self {
+    pub(crate) fn new(workspace: &domain::Workspace, role: domain::WorkspaceRole) -> Self {
         Self {
             id: workspace.id,
             name: workspace.name.clone(),
@@ -189,7 +189,8 @@ pub struct WorkspaceList {
     tag = "workspaces",
     summary = "List the caller's workspaces",
     description = "Each workspace the caller is in, with their role, slug and hue, and whether \
-                   they may create one.",
+                   they may create one. A token inside some workspaces lists those, and may \
+                   create none.",
     responses(
         (status = OK, description = "The workspaces.", body = WorkspaceList),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
@@ -210,6 +211,48 @@ pub(super) async fn list_workspaces(
             .collect(),
         can_create: state.workspaces.may_create_workspace(&principal),
     }))
+}
+
+/// The workspaces the principal is in and its token reaches, by name: what a read across
+/// workspaces covers.
+pub(crate) struct Reached(Vec<WorkspaceChoice>);
+
+/// How many of the workspaces to choose from `workspace_required` names.
+const NAMED: usize = 20;
+
+impl Reached {
+    pub(crate) async fn read(
+        state: &AppState,
+        principal: &neon_domain::auth::Principal,
+    ) -> Result<Self, ApiError> {
+        Ok(Self(
+            state
+                .workspaces
+                .list_workspaces(principal)
+                .await?
+                .into_iter()
+                .map(|(workspace, _)| WorkspaceChoice {
+                    id: workspace.id,
+                    name: workspace.name,
+                })
+                .collect(),
+        ))
+    }
+
+    pub(crate) fn ids(&self) -> Vec<Uuid> {
+        self.0.iter().map(|workspace| workspace.id).collect()
+    }
+
+    /// The refusal of a read across them, naming some of them to choose from when it needs
+    /// one named.
+    pub(crate) fn refused(&self, error: impl Into<ApiError>) -> ApiError {
+        let error = error.into();
+        if error.code() == "workspace_required" {
+            error.with_workspaces(self.0.iter().take(NAMED).cloned().collect())
+        } else {
+            error
+        }
+    }
 }
 
 #[derive(Deserialize, ToSchema)]

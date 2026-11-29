@@ -175,6 +175,19 @@ more than its owner's role allows. Tokens are random and kept as hashes, rather 
 tokens checked without a lookup, so revoking one stops it at once;
 [Connecting apps over OAuth](/docs/guides/oauth/) has the flow.
 
+**Two levels of access for OAuth.** A client acting as the person has workspace access,
+to the workspaces they tick or to all of theirs, or full access, which acts as them on their
+account too. Levels, rather than a set of scopes per workspace, keep the consent page one
+choice a person can read: the person's role still differs from workspace to workspace, which
+every request reads again, and the scopes read, write and admin hold in each. Full access
+leaves out a short list that stays at a browser, the password and email, sessions, API tokens,
+connected apps, deleting the account, deleting or handing over a workspace, and the admin
+pages' account work and secret settings: with those, a leaked token could take the account
+over, or keep itself alive past its revocation. Everything else a person does from a token
+already, an API token across the instance among them, full access does too. An agent stays in
+its one workspace, with workspace access, as an agent is a member of one workspace. A grant
+made before levels has workspace access to its one workspace, and works as it did.
+
 **Everything MCP does, the API does.** Each MCP tool has an HTTP endpoint with the same
 tokens, for scripts and bots that do not speak MCP, and a test holds the table of them.
 

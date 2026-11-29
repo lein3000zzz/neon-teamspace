@@ -1,13 +1,16 @@
 //! Registering clients, and the authorization request: checking it, the consent page's
 //! choices, and the person's answer.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use neon_domain::agents::{Agent, AgentStatus, IdentityMode};
-use neon_domain::auth::{Principal, Scope, UserKind};
+use neon_domain::auth::{Principal, Scope, UserKind, WorkspaceScope};
 use neon_domain::network::client_source;
 use neon_domain::oauth::{
-    AuthorizationRequest, CODE_TTL, CheckedRequest, Client, ClientMetadata, Endpoints, ErrorCode,
-    Identity, Modes, RequestProblem, check_registration, check_request, chosen_scopes,
-    offered_scopes, parse_client_id, redirect_host,
+    Access, AccessChoice, AuthorizationRequest, CODE_TTL, CheckedRequest, Client, ClientMetadata,
+    Endpoints, ErrorCode, Identity, InvalidAccess, Level, Modes, RequestProblem,
+    check_registration, check_request, chosen_access, chosen_scopes, offered_scopes,
+    parse_client_id, person_scopes, redirect_host,
 };
 use neon_domain::workspaces::{Action, Resource, Workspace, WorkspaceRole};
 use neon_store::agents::{self as agent_store, Stored};
@@ -28,8 +31,8 @@ const NO_WORKSPACE: &str = "no such workspace";
 const NO_AGENT: &str = "no such agent";
 
 /// What the consent page shows of a request that holds: the client, where the browser
-/// goes back to, and, for each of the person's workspaces, whom the client may act as
-/// there and with which scopes.
+/// goes back to, for each of the person's workspaces whom the client may act as there and
+/// with which scopes, and what acting as the person may reach beyond one workspace.
 #[derive(Debug, Clone)]
 pub struct Consent {
     pub client: Client,
@@ -37,6 +40,21 @@ pub struct Consent {
     /// Where the browser goes back to, as [`redirect_host`] names it.
     pub redirect_host: String,
     pub workspaces: Vec<ConsentWorkspace>,
+    /// What acting as the person may reach beyond one workspace; `None` while
+    /// `mcp.identities` leaves acting as the person out.
+    pub person_access: Option<PersonAccess>,
+}
+
+/// What acting as the person may reach beyond one workspace, and with which scopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonAccess {
+    /// The scopes for every workspace of theirs, now and later: read, write and admin.
+    pub all_workspaces_scopes: Vec<Scope>,
+    /// The scopes with full access; `None` while `oauth.full_access` is off.
+    pub full_access_scopes: Option<Vec<Scope>>,
+    /// The person is an instance admin, whose full access with the admin scope does the
+    /// instance's admin work too.
+    pub instance_admin: bool,
 }
 
 /// One of the person's workspaces, as the consent page offers it.
@@ -56,11 +74,12 @@ pub struct ConsentWorkspace {
     pub agent_scopes: Vec<Scope>,
 }
 
-/// What a person chose on the consent page.
+/// What a person chose on the consent page: whom the client acts as, how far it reaches,
+/// and its scopes. An agent's access is its one workspace.
 #[derive(Debug, Clone)]
 pub struct Approval {
-    pub workspace_id: Uuid,
     pub identity: Identity,
+    pub access: AccessChoice,
     pub scopes: Vec<String>,
 }
 
@@ -136,7 +155,7 @@ impl OAuthService {
         endpoints: &Endpoints,
     ) -> Result<Consent, OAuthError> {
         self.observe("consent", async {
-            require_session(principal)?;
+            require_session(principal, "consent")?;
             let mut conn = self.pool().acquire().await?;
             let (client, request) = self.checked(&mut conn, request, endpoints).await?;
             let identities = self.settings();
@@ -171,11 +190,24 @@ impl OAuthService {
                     role,
                 });
             }
+            let settings = self.settings();
+            let person_access = IdentityMode::User
+                .among(settings.get(mcp::IDENTITIES))
+                .then(|| PersonAccess {
+                    all_workspaces_scopes: person_scopes(
+                        &Access::Workspaces(WorkspaceScope::All),
+                        |_| false,
+                    ),
+                    full_access_scopes: (*settings.get(keys::FULL_ACCESS))
+                        .then(|| person_scopes(&Access::Full, |_| false)),
+                    instance_admin: principal.user.is_admin(),
+                });
             Ok(Consent {
                 redirect_host: redirect_host(&request.redirect_uri),
                 client,
                 request,
                 workspaces: offered,
+                person_access,
             })
         })
         .await
@@ -184,8 +216,10 @@ impl OAuthService {
     /// Grants the client what the person chose, from a browser session alone, and gives
     /// where to send the browser: the client's redirect URI with a code that works once,
     /// for a minute, with the request's PKCE verifier. Consenting again to the same client,
-    /// workspace and identity replaces the grant's scopes, and the connections its tokens
-    /// hold open look again at once, keeping to fewer if they are.
+    /// identity and one workspace replaces that grant's scopes; to the same client, as the
+    /// person, with more than one workspace, all or full access, it replaces the one wider
+    /// grant's access and scopes. Either way the connections its tokens hold open look
+    /// again at once, keeping to less if it is less.
     pub async fn approve(
         &self,
         principal: &Principal,
@@ -194,27 +228,56 @@ impl OAuthService {
         endpoints: &Endpoints,
     ) -> Result<String, OAuthError> {
         self.observe("approve", async {
-            require_session(principal)?;
+            require_session(principal, "approve")?;
             let mut tx = self.pool().begin().await?;
             let (client, request) = self.checked(&mut tx, request, endpoints).await?;
-            let workspace_id = approval.workspace_id;
-            let workspace = workspaces::get(&mut *tx, workspace_id)
-                .await?
-                .ok_or(OAuthError::NotFound(NO_WORKSPACE))?;
-            let standing = Standing::read(&mut tx, principal, workspace_id).await?;
-            let role = standing.role().ok_or(OAuthError::NotFound(NO_WORKSPACE))?;
             let settings = self.settings();
             let identities = settings.get(mcp::IDENTITIES);
-            let modes = Modes::of(identities, workspace.agents_enabled);
-            if !modes.allow(approval.identity) {
-                return Err(OAuthError::IdentityUnavailable(match approval.identity {
-                    Identity::Person => "clients do not act as the people who connect them here",
-                    Identity::Agent(_) => "clients do not act as agents in this workspace",
-                }));
-            }
-            let (user_id, offered) = match approval.identity {
-                Identity::Person => (principal.user.id, offered_scopes(IdentityMode::User, role)),
+            let (user_id, access, offered) = match approval.identity {
+                Identity::Person => {
+                    let theirs: BTreeMap<Uuid, WorkspaceRole> =
+                        workspaces::list_for_user(&mut *tx, principal.user.id)
+                            .await?
+                            .into_iter()
+                            .map(|(workspace, role)| (workspace.id, role))
+                            .collect();
+                    let ids: BTreeSet<Uuid> = theirs.keys().copied().collect();
+                    let access = chosen_access(
+                        &approval.access,
+                        Identity::Person,
+                        &ids,
+                        *settings.get(keys::FULL_ACCESS),
+                    )
+                    .map_err(chosen)?;
+                    if !IdentityMode::User.among(identities) {
+                        return Err(OAuthError::IdentityUnavailable(
+                            "clients do not act as the people who connect them here",
+                        ));
+                    }
+                    let offered = person_scopes(&access, |id| {
+                        theirs.get(&id).is_some_and(|role| role.manages())
+                    });
+                    (principal.user.id, access, offered)
+                }
                 Identity::Agent(agent_id) => {
+                    let workspace_id = match approval.access {
+                        AccessChoice {
+                            level: Level::Workspaces,
+                            all_workspaces: false,
+                            ref workspace_ids,
+                        } if workspace_ids.len() == 1 => workspace_ids[0],
+                        _ => return Err(InvalidAccess::AgentReach.into()),
+                    };
+                    let workspace = workspaces::get(&mut *tx, workspace_id)
+                        .await?
+                        .ok_or(OAuthError::NotFound(NO_WORKSPACE))?;
+                    let standing = Standing::read(&mut tx, principal, workspace_id).await?;
+                    let role = standing.role().ok_or(OAuthError::NotFound(NO_WORKSPACE))?;
+                    if !Modes::of(identities, workspace.agents_enabled).agents {
+                        return Err(OAuthError::IdentityUnavailable(
+                            "clients do not act as agents in this workspace",
+                        ));
+                    }
                     let stored = agent_store::get(&mut *tx, workspace_id, agent_id)
                         .await?
                         .ok_or(OAuthError::NotFound(NO_AGENT))?;
@@ -224,20 +287,24 @@ impl OAuthService {
                         stored,
                         IdentityMode::Agent.among(identities),
                     )?;
-                    (agent_id, offered_scopes(IdentityMode::Agent, role))
+                    (
+                        agent_id,
+                        Access::workspace(workspace_id),
+                        offered_scopes(IdentityMode::Agent, role),
+                    )
                 }
             };
             let scopes = chosen_scopes(&approval.scopes, &offered)?;
             let now = self.now();
             let new_id = Uuid::now_v7();
             let grant = repo::save_grant(
-                &mut *tx,
+                &mut tx,
                 &NewGrant {
                     id: new_id,
                     client_id: client.id,
                     person_id: principal.user.id,
                     user_id,
-                    workspace_id,
+                    access: access.clone(),
                     scopes: scopes.clone(),
                     audience: request.audience,
                     at: now,
@@ -253,6 +320,7 @@ impl OAuthService {
                     redirect_uri: request.redirect_uri.clone(),
                     challenge: request.code_challenge.clone(),
                     scopes,
+                    access: access.clone(),
                     audience: request.audience,
                     created_at: now,
                     expires_at: now + CODE_TTL,
@@ -265,11 +333,15 @@ impl OAuthService {
             if grant.id != new_id {
                 self.grant_changed(user_id);
             }
+            let (level, all_workspaces, workspace_ids) = access.parts();
             info!(
                 user_id = %principal.user.id,
                 client_id = %client.id,
                 grant_id = %grant.id,
-                workspace_id = %workspace_id,
+                access = level.as_str(),
+                all_workspaces,
+                workspaces = workspace_ids.len(),
+                workspace_ids = ?workspace_ids,
                 acts_as = %user_id,
                 scopes = ?grant.scopes,
                 "OAuth client approved"
@@ -288,7 +360,7 @@ impl OAuthService {
         endpoints: &Endpoints,
     ) -> Result<String, OAuthError> {
         self.observe("deny", async {
-            require_session(principal)?;
+            require_session(principal, "deny")?;
             let mut conn = self.pool().acquire().await?;
             let (client, request) = self.checked(&mut conn, request, endpoints).await?;
             info!(user_id = %principal.user.id, client_id = %client.id, "OAuth client denied");
@@ -367,13 +439,23 @@ fn usable_agent(
     }
 }
 
-fn require_session(principal: &Principal) -> Result<(), OAuthError> {
+fn require_session(principal: &Principal, operation: &'static str) -> Result<(), OAuthError> {
     if principal.via_session() {
         Ok(())
     } else {
+        crate::auth::note_browser_only(principal, operation);
         Err(OAuthError::Forbidden(
             "connecting a client needs a browser session: tokens cannot",
         ))
+    }
+}
+
+/// A choice of access the person may not make, as the consent page answers it: a
+/// workspace that is not theirs is not found, as one that does not exist.
+fn chosen(invalid: InvalidAccess) -> OAuthError {
+    match invalid {
+        InvalidAccess::NotTheirs(_) => OAuthError::NotFound(NO_WORKSPACE),
+        other => OAuthError::Access(other),
     }
 }
 

@@ -7,7 +7,7 @@
       "name": "PolyForm-Noncommercial-1.0.0",
       "identifier": "PolyForm-Noncommercial-1.0.0"
     },
-    "version": "0.2.1"
+    "version": "0.2.2"
   },
   "paths": {
     "/api/v1/account/connected-apps": {
@@ -16,7 +16,7 @@
           "oauth"
         ],
         "summary": "List the connected apps",
-        "description": "The clients the person connected over OAuth, as themselves or as their agents, each in one workspace with its scopes. Needs a session or an API token across the instance with the read scope.",
+        "description": "The clients the person connected over OAuth, as themselves or as their agents, each with how far it reaches and its scopes. Needs a session, an API token across the instance, or an OAuth token with full access, with the read scope.",
         "operationId": "list_connected_apps",
         "responses": {
           "200": {
@@ -116,6 +116,105 @@
           },
           "404": {
             "description": "not_found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/connected-apps/{id}/access": {
+      "put": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Narrow what an app may do",
+        "description": "Narrows one of the person's grants at once, for every token of it: from full access to every workspace or to some, from every workspace to some, from some to fewer, and to fewer scopes. Narrowing to some workspaces from every workspace or full access takes workspaces the person is in now. An agent's connection narrows its scopes alone. Giving more is the consent page's: connect it again from the app. From a browser session alone.",
+        "operationId": "narrow_app",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The connected app's id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NarrowApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The connected app as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectedAppInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_access: more than it has, or no workspace left; or invalid_scope: a scope it does not have, or none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: not a browser session; or token_bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such connected app, or a workspace the person is not in.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6547,7 +6646,7 @@
           "oauth"
         ],
         "summary": "What a client asks to be allowed",
-        "description": "Checks an authorization request again, from the consent page's address, and says what the page offers: the client, where the browser goes back to, and each of the person's workspaces with whom the client may act as there, the person or one of their agents that works, and with which scopes. Only reads. From a browser session alone.",
+        "description": "Checks an authorization request again, from the consent page's address, and says what the page offers: the client, where the browser goes back to, each of the person's workspaces with whom the client may act as there, the person or one of their agents that works, and with which scopes, and what acting as the person may reach beyond one workspace: every workspace, or full access while `oauth.full_access` is on. Only reads. From a browser session alone.",
         "operationId": "read_consent",
         "requestBody": {
           "content": {
@@ -6624,7 +6723,7 @@
           "oauth"
         ],
         "summary": "Allow a client",
-        "description": "Grants the client what the person chose, from a browser session alone: the workspace, whom it acts as, the person or one of their agents that works there, and scopes among those offered. Consenting again to the same client, workspace and identity replaces the grant's scopes. Answers where to send the browser: the client's redirect URI with a code that works once, within a minute, with the request's PKCE verifier.",
+        "description": "Grants the client what the person chose, from a browser session alone: whom it acts as, the person or one of their agents that works, how far it reaches, and scopes among those offered. An agent works in its workspace, `workspace_id`. The person gives workspace access to one workspace (`workspace_id`), to several (`workspace_ids`) or to every workspace of theirs, now and later (`all_workspaces`), or full access (`access: full`). Consenting again to the same client, identity and one workspace replaces that grant's scopes; to more than one workspace, all or full access, it replaces the access and scopes of the client's one wider grant. Answers where to send the browser: the client's redirect URI with a code that works once, within a minute, with the request's PKCE verifier.",
         "operationId": "approve_consent",
         "requestBody": {
           "content": {
@@ -6648,7 +6747,7 @@
             }
           },
           "400": {
-            "description": "The request's problem, as for /oauth/consent, or invalid_scope.",
+            "description": "The request's problem, as for /oauth/consent; invalid_scope; or invalid_access: no workspace chosen, workspace_id with workspace_ids, full access or all workspaces naming workspaces, or an agent given more than its workspace.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6668,7 +6767,7 @@
             }
           },
           "403": {
-            "description": "forbidden, or identity_unavailable: acting as that identity is off, or the agent does not work.",
+            "description": "forbidden; identity_unavailable: acting as that identity is off, or the agent does not work; or access_unavailable: full access is turned off.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9819,6 +9918,287 @@
         ]
       }
     },
+    "/api/v1/search": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Search every workspace",
+        "description": "What `/workspaces/{id}/search` finds, across every workspace the caller is in and the request reaches, ranked together, or in the one `workspace_id` names. A token inside some workspaces searches those alone. With `created_by` or `edited_by`, the workspaces where the caller is a guest are left out. Across more than 100 workspaces, the request names one.",
+        "operationId": "search_everywhere",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "query",
+            "description": "Only this workspace's pages; every workspace's the caller reaches when absent.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "Words, all of which must be there, each of two characters or more also finding the\nwords it starts; \"quoted words\" in that order; -word to leave out what holds it; OR\nbetween two terms for either. Titles also match loosely, misspelled. At most 200\ncharacters. Empty or absent, the filters alone list what they let through, the most\nrecently changed first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "teamspace_id",
+            "in": "query",
+            "description": "Only the pages of this teamspace.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only pages, databases or rows.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PageKind"
+            }
+          },
+          {
+            "name": "created_by",
+            "in": "query",
+            "description": "Only those this member made. Workspaces where the caller is a guest are left out.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "edited_by",
+            "in": "query",
+            "description": "Only those this member changed last. Workspaces where the caller is a guest are left\nout.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "edited_within",
+            "in": "query",
+            "description": "Only those changed within this long, such as `7d` or `12h`, at most ten years.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7d"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Where the part starts: the `next` of the part before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Results in the part, 1 to 50; 20 when absent. At most the best 1000 are reached.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The results, or a part of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_search, invalid_input or invalid_query, as for a workspace's search; workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: a guest filtering by member in the workspace named; or insufficient_scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such workspace, or one the caller is not in or the token does not reach.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many searches; Retry-After says when to try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "busy, or timeout, as for a workspace's search.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks": {
+      "get": {
+        "tags": [
+          "databases"
+        ],
+        "summary": "The rows assigned to the caller, in every workspace",
+        "description": "The rows of the databases of every workspace the caller is in and the request reaches, or of the one `workspace_id` names, that a person property names the caller in, out of the trash, that the caller sees: the most recently changed first, at most 100, each with its workspace and status. A token inside some workspaces reads those alone. Across more than 100 workspaces, the request names one.",
+        "operationId": "list_all_tasks",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "query",
+            "description": "Only this workspace's; every workspace the caller reaches when absent.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tasks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them; invalid_query: a parameter that does not read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such workspace, or one the caller is not in or the token does not reach.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/teamspaces/{id}/export": {
       "get": {
         "tags": [
@@ -10570,7 +10950,7 @@
           "account"
         ],
         "summary": "Whom the request acts as",
-        "description": "Its identity, a person or an agent or integration with its owner, its scopes, and the workspace its token is bound to. Unlike `/account`, it answers every credential, an agent's token too.",
+        "description": "Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.",
         "operationId": "whoami",
         "responses": {
           "200": {
@@ -10820,7 +11200,7 @@
           "workspaces"
         ],
         "summary": "List the caller's workspaces",
-        "description": "Each workspace the caller is in, with their role, slug and hue, and whether they may create one.",
+        "description": "Each workspace the caller is in, with their role, slug and hue, and whether they may create one. A token inside some workspaces lists those, and may create none.",
         "operationId": "list_workspaces",
         "responses": {
           "200": {
@@ -17351,6 +17731,14 @@
   },
   "components": {
     "schemas": {
+      "AccessLevel": {
+        "type": "string",
+        "description": "How far an OAuth connection acting as a person reaches: `workspaces`, inside the\nworkspaces chosen or every workspace of theirs, or `full`, wherever they may but for what\nonly a browser session does.",
+        "enum": [
+          "workspaces",
+          "full"
+        ]
+      },
       "AddFavorite": {
         "type": "object",
         "required": [
@@ -17836,6 +18224,31 @@
           }
         }
       },
+      "AppAccess": {
+        "type": "object",
+        "description": "How far a connected app reaches.",
+        "required": [
+          "level",
+          "all_workspaces",
+          "workspaces"
+        ],
+        "properties": {
+          "all_workspaces": {
+            "type": "boolean",
+            "description": "Every workspace whoever connected it is in, now and later."
+          },
+          "level": {
+            "$ref": "#/components/schemas/AccessLevel"
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppWorkspaceIn"
+            },
+            "description": "The workspaces it names, for workspace access to some, by name."
+          }
+        }
+      },
       "AppWorkspace": {
         "type": "object",
         "description": "A workspace a connected app acts in.",
@@ -17845,6 +18258,34 @@
           "slug"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "Design"
+          },
+          "slug": {
+            "type": "string",
+            "example": "design"
+          }
+        }
+      },
+      "AppWorkspaceIn": {
+        "type": "object",
+        "description": "A workspace a connected app names, by name.",
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "connected_by_in"
+        ],
+        "properties": {
+          "connected_by_in": {
+            "type": "boolean",
+            "description": "Whoever connected it is in it now."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -17879,17 +18320,31 @@
         "description": "The person's answer: the request, and what they chose.",
         "required": [
           "request",
-          "workspace_id",
           "scopes"
         ],
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessLevel",
+                "description": "`workspaces`, the default, or `full`: wherever the person may, but for what only a\nbrowser session does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent_id": {
             "type": [
               "string",
               "null"
             ],
             "format": "uuid",
-            "description": "One of the person's agents there that the client acts as; absent, it acts as the\nperson."
+            "description": "One of the person's agents in `workspace_id` that the client acts as; absent, it\nacts as the person."
+          },
+          "all_workspaces": {
+            "type": "boolean",
+            "description": "Workspace access to every workspace of the person's, now and later."
           },
           "request": {
             "$ref": "#/components/schemas/AuthorizationParams"
@@ -17899,12 +18354,26 @@
             "items": {
               "type": "string"
             },
-            "description": "Some of the scopes offered for that identity."
+            "description": "Some of the scopes offered for that identity and access."
           },
           "workspace_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid",
-            "description": "The workspace the client acts in."
+            "description": "One workspace, as before: the agent's, or the person's one workspace."
+          },
+          "workspace_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Workspace access to these, acting as the person: at least one. Not with\n`workspace_id`."
           }
         },
         "additionalProperties": false
@@ -18084,7 +18553,7 @@
       },
       "BoundWorkspace": {
         "type": "object",
-        "description": "The workspace a token is bound to.",
+        "description": "The one workspace a token works in.",
         "required": [
           "id",
           "name",
@@ -18563,11 +19032,11 @@
       },
       "ConnectedAppInfo": {
         "type": "object",
-        "description": "A client a person connected: one workspace, one identity, some scopes.",
+        "description": "A client a person connected: one identity, how far it reaches, some scopes.",
         "required": [
           "id",
           "client",
-          "workspace",
+          "access",
           "identity",
           "connected_by",
           "scopes",
@@ -18577,6 +19046,10 @@
           "connected_by_in_workspace"
         ],
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/AppAccess",
+            "description": "How far it reaches."
+          },
           "client": {
             "$ref": "#/components/schemas/ConsentClient"
           },
@@ -18585,7 +19058,7 @@
           },
           "connected_by_in_workspace": {
             "type": "boolean",
-            "description": "False while whoever connected it is out of its workspace: its tokens are refused\nmeanwhile, and work again once they are back."
+            "description": "False while whoever connected it is in none of the workspaces it names: its tokens\nare refused meanwhile, and work again once they are back. Always true for every\nworkspace and full access."
           },
           "created_at": {
             "type": "string",
@@ -18624,7 +19097,15 @@
             "description": "When it was last consented to."
           },
           "workspace": {
-            "$ref": "#/components/schemas/AppWorkspace"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppWorkspace",
+                "description": "Its one workspace, for a connection to one: every agent's, and every connection made\nbefore access levels. Null for one of several workspaces, all, or full access, which\n`access` describes."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -18707,6 +19188,17 @@
         "properties": {
           "client": {
             "$ref": "#/components/schemas/ConsentClient"
+          },
+          "person_access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonAccessOffer",
+                "description": "What acting as the person may reach beyond one workspace; absent while\n`mcp.identities` leaves acting as the person out."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "redirect_host": {
             "type": "string",
@@ -19989,6 +20481,13 @@
               "$ref": "#/components/schemas/ProblemDetail"
             },
             "description": "Each field that is wrong and why, when a request had several, such as settings."
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceChoice"
+            },
+            "description": "For `workspace_required`: some of the workspaces to name one of, at most 20."
           }
         }
       },
@@ -21225,7 +21724,7 @@
           "version": {
             "type": "string",
             "description": "The server's version.",
-            "example": "0.2.1"
+            "example": "0.2.2"
           }
         }
       },
@@ -21325,6 +21824,40 @@
         "properties": {
           "placement": {
             "$ref": "#/components/schemas/Placement"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NarrowApp": {
+        "type": "object",
+        "description": "What a connected app may do from now on: the whole new state of its access and scopes,\nthe same or less than it has.",
+        "required": [
+          "access",
+          "scopes"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/AccessLevel",
+            "description": "`workspaces` or `full`, as it has or less."
+          },
+          "all_workspaces": {
+            "type": "boolean",
+            "description": "Every workspace of the person's, now and later."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Some of the scopes it has."
+          },
+          "workspace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The workspaces it keeps, for workspace access to some: at least one."
           }
         },
         "additionalProperties": false
@@ -22054,6 +22587,37 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "PersonAccessOffer": {
+        "type": "object",
+        "description": "What acting as the person may reach beyond one workspace.",
+        "required": [
+          "all_workspaces_scopes",
+          "instance_admin"
+        ],
+        "properties": {
+          "all_workspaces_scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "description": "The scopes for every workspace of theirs, now and later: read, write and admin."
+          },
+          "full_access_scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "description": "The scopes with full access; absent while `oauth.full_access` is off."
+          },
+          "instance_admin": {
+            "type": "boolean",
+            "description": "The person is an instance admin, whose full access with the admin scope does the\ninstance's admin work too."
           }
         }
       },
@@ -23120,7 +23684,7 @@
         "properties": {
           "browser_only": {
             "type": "boolean",
-            "description": "Changes only from a browser session, never with an API token: a secret, or a setting\nthat says where one goes, such as the mail server."
+            "description": "Changes only from a browser session, never with a token: a secret, a setting that\nsays where one goes, such as the mail server, or one that says what tokens may do."
           },
           "default": {
             "$ref": "#/components/schemas/Value"
@@ -23482,6 +24046,7 @@
         "type": "object",
         "description": "A row assigned to the caller.",
         "required": [
+          "workspace_id",
           "row"
         ],
         "properties": {
@@ -23505,6 +24070,11 @@
                 "type": "null"
               }
             ]
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The workspace it is in."
           }
         }
       },
@@ -23914,6 +24484,32 @@
           }
         },
         "additionalProperties": false
+      },
+      "TokenAccess": {
+        "type": "object",
+        "description": "How far an OAuth token reaches, as its grant and what it was given allow now.",
+        "required": [
+          "level",
+          "all_workspaces",
+          "workspace_ids"
+        ],
+        "properties": {
+          "all_workspaces": {
+            "type": "boolean",
+            "description": "Every workspace its person is in, now and later."
+          },
+          "level": {
+            "$ref": "#/components/schemas/AccessLevel"
+          },
+          "workspace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The workspaces it names, for workspace access to some; empty for every workspace\nand for full access."
+          }
+        }
       },
       "TokenForm": {
         "type": "object",
@@ -24522,7 +25118,7 @@
           "updater_version": {
             "type": "string",
             "description": "The updater's own version.",
-            "example": "0.2.1"
+            "example": "0.2.2"
           },
           "version": {
             "type": [
@@ -24561,7 +25157,7 @@
           "current": {
             "type": "string",
             "description": "The server's version, as `GET /meta` says it.",
-            "example": "0.2.1"
+            "example": "0.2.2"
           },
           "development": {
             "type": "boolean",
@@ -25067,6 +25663,17 @@
           "scopes"
         ],
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TokenAccess",
+                "description": "How far an OAuth token reaches; absent for every other credential."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "credential": {
             "$ref": "#/components/schemas/CredentialKind"
           },
@@ -25085,7 +25692,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/BoundWorkspace",
-                "description": "The workspace a token is bound to, while its identity is in it; absent for a session\nand for a token across the instance."
+                "description": "The workspace a token works in, for a token of one workspace, while its identity is\nin it; absent for a session, a token across the instance, and an OAuth token of\nseveral workspaces, all of them or full access, which `access` describes."
               },
               {
                 "type": "null"
@@ -25170,6 +25777,24 @@
           "enabled": {
             "type": "boolean",
             "description": "Whether the workspace has its agents on. Off, none is made and their tokens are\nrefused."
+          }
+        }
+      },
+      "WorkspaceChoice": {
+        "type": "object",
+        "description": "A workspace a request may name.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "Design"
           }
         }
       },

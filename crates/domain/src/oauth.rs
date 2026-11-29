@@ -5,8 +5,11 @@
 //!   as a program on someone's machine could not keep one, and PKCE stands in for it.
 //!   What a client says of itself, its name above all, is its own word.
 //! - **Authorization** is the code flow with PKCE, S256 alone. A person signed in at a
-//!   browser chooses the workspace, whom the client acts as, themselves or one of their
-//!   agents, and its scopes. That consent is a [`Grant`].
+//!   browser chooses whom the client acts as, themselves or one of their agents, how far it
+//!   reaches, and its scopes. That consent is a [`Grant`]. Acting as the person, it has
+//!   workspace access, to the workspaces they choose or to all of theirs, or full access,
+//!   which acts as them wherever they may but for what only a browser session does. Acting
+//!   as an agent, it works in the agent's one workspace: see [`Access`].
 //! - **Tokens** are opaque: an access token of [`ACCESS_TOKEN_PREFIX`], an hour by default,
 //!   and a refresh token of [`REFRESH_TOKEN_PREFIX`], 30 days by default, which works once
 //!   and is replaced by a new one each time. A code or refresh token used twice ends its
@@ -15,6 +18,7 @@
 //! Everything here is a rule over plain values: hashing, randomness and storage belong to
 //! the use cases and the repositories.
 
+mod access;
 mod client;
 mod consent;
 mod redirect;
@@ -25,12 +29,15 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub use access::{
+    Access, AccessChoice, InvalidAccess, Level, check_narrowing, chosen_access, person_scopes,
+};
 pub use client::{
     AuthMethod, ClientMetadata, GRANT_TYPES, RESPONSE_TYPES, Registered, check_registration,
 };
 pub use consent::{
-    GrantStanding, Identity, InvalidChoice, Modes, chosen_scopes, narrowed, offered_scopes,
-    refreshed_scopes,
+    AccessSettings, GrantStanding, Identity, InvalidChoice, Modes, chosen_scopes, narrowed,
+    offered_scopes, refreshed_scopes,
 };
 pub use redirect::redirect_host;
 pub use request::{
@@ -84,7 +91,7 @@ pub const API_RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resou
 text_enum! {
     /// What a token is for (RFC 8707): the resources of this server a client may name.
     /// Both are this server, which checks every token itself, so a token for either works
-    /// at both, within its workspace and scopes.
+    /// at both, within its access and scopes.
     Audience {
         /// The MCP endpoint, `/mcp`, the default.
         Mcp => "mcp",
@@ -205,9 +212,11 @@ pub struct Client {
     pub last_used_at: Option<OffsetDateTime>,
 }
 
-/// A person's consent: one client, acting in one workspace as one identity, the person or
-/// one of their agents, with scopes. Consenting again to the same client, workspace and
-/// identity replaces its scopes. Its tokens act within it, and stop when it is revoked.
+/// A person's consent: one client, acting as one identity, the person or one of their
+/// agents, with an access and scopes. Consenting again to the same client, identity and one
+/// workspace replaces that grant's scopes; consenting again to more than one workspace
+/// replaces the one wider grant of the client, person and identity. Its tokens act within
+/// it, and stop when it is revoked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     pub id: Uuid,
@@ -216,7 +225,8 @@ pub struct Grant {
     pub person_id: Uuid,
     /// Whom the client acts as: the person, or one of their agents.
     pub user_id: Uuid,
-    pub workspace_id: Uuid,
+    /// How far it reaches: an agent's always its one workspace.
+    pub access: Access,
     pub scopes: Vec<Scope>,
     pub audience: Audience,
     pub created_at: OffsetDateTime,
@@ -228,6 +238,12 @@ impl Grant {
     /// Whether the client acts as one of the person's agents rather than as them.
     pub fn acts_as_agent(&self) -> bool {
         self.user_id != self.person_id
+    }
+
+    /// Its one workspace, for a grant that reaches exactly one: every agent's, and every
+    /// grant made before access levels.
+    pub fn single_workspace(&self) -> Option<Uuid> {
+        self.access.single_workspace()
     }
 }
 
@@ -333,7 +349,7 @@ mod tests {
             client_id: Uuid::from_u128(2),
             person_id: Uuid::from_u128(3),
             user_id: Uuid::from_u128(3),
-            workspace_id: Uuid::from_u128(4),
+            access: Access::workspace(Uuid::from_u128(4)),
             scopes: vec![Scope::Read],
             audience: Audience::Mcp,
             created_at: at,
@@ -342,6 +358,7 @@ mod tests {
         };
 
         assert!(!grant.acts_as_agent());
+        assert_eq!(grant.single_workspace(), Some(Uuid::from_u128(4)));
         grant.user_id = Uuid::from_u128(5);
         assert!(grant.acts_as_agent());
     }

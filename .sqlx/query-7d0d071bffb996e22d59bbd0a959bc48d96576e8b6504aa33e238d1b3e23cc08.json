@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, grant_id, kind, scopes, created_at, expires_at, used_at\n         FROM oauth_tokens WHERE hash = $1",
+  "query": "SELECT id, grant_id, kind, scopes, access, all_workspaces, workspace_ids, created_at,\n                expires_at, used_at\n         FROM oauth_tokens WHERE hash = $1 AND kind = 'refresh' FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,39 @@
       },
       {
         "ordinal": 4,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "all_workspaces",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "workspace_ids",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "workspace_ids"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +92,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 8,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +103,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -93,8 +126,11 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
       true
     ]
   },
-  "hash": "14bae6a3767ed33885bb9c60924849e94e14923fb56955fe0ebb6123e63fa571"
+  "hash": "7d0d071bffb996e22d59bbd0a959bc48d96576e8b6504aa33e238d1b3e23cc08"
 }

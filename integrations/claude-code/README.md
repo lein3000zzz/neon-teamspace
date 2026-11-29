@@ -5,7 +5,7 @@ signing in over OAuth as you or as one of your agents, and adds two skills:
 
 - `work-my-tasks` claims a card assigned to you, does the work in your repository, writes
   the results into the card and moves it on for review.
-- `connect` checks the connection and says whom Claude acts as.
+- `connect` checks the connection and says whom Claude acts as, and in which workspaces.
 
 ```txt
 /plugin marketplace add lein3000zzz/neon-teamspace

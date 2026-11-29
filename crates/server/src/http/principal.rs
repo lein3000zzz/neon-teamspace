@@ -1,16 +1,16 @@
 //! Who a request acts as.
 //!
 //! A request proves it with `Authorization: Bearer nw_…`, an API token, `Bearer nwo_…`, an
-//! OAuth access token, or with the session cookie. An OAuth access token stands for the same
-//! principal as an API token bound to its grant's workspace, acting as the person who
-//! consented or the agent they chose. A bearer header that does not authenticate is refused
+//! OAuth access token, or with the session cookie. An OAuth access token stands for the person
+//! who consented or the agent they chose, reaching what its grant reaches. A bearer header that does not authenticate is refused
 //! outright, without falling back to the cookie. A token's scopes decide what it may do: reading needs `read`, every
 //! other method `write`, but for the few `POST`s that only read, and the admin routes
-//! `admin`. A token bound to one workspace, every agent's among them, works on that
-//! workspace's routes alone, which the use cases check, and is refused on the account's
-//! and the instance admins' routes, which [`Account`] and [`Admin`] guard. Unauthenticated
-//! requests get 401, and those their role, scopes or binding do not allow 403, both in the
-//! error shape.
+//! `admin`. A token inside workspaces, bound to one as every agent's is, or an OAuth token
+//! of some or all of its person's workspaces, works on those workspaces' routes alone,
+//! which the use cases check, and is refused on the account's and the instance admins'
+//! routes, which [`Account`] and [`Admin`] guard. A person's API token across the instance
+//! and an OAuth token with full access pass them. Unauthenticated requests get 401, and
+//! those their role, scopes or binding do not allow 403, both in the error shape.
 
 use axum::extract::FromRequestParts;
 use axum::http::HeaderValue;
@@ -28,12 +28,13 @@ use super::error::ApiError;
 /// Any authenticated user, with the scope the request's method needs.
 pub struct Authenticated(pub Principal);
 
-/// An admin, through a session or a token across the instance with the admin scope.
+/// An admin, through a session, or a token across the instance or an OAuth token with full
+/// access, either with the admin scope.
 pub struct Admin(pub Principal);
 
 /// A person acting on their own account, or on the instance beyond any one workspace,
-/// through a session or a token across the instance, with the scope the request's method
-/// needs. A token bound to a workspace is refused.
+/// through a session, a token across the instance or an OAuth token with full access, with
+/// the scope the request's method needs. A token inside workspaces is refused.
 pub struct Account(pub Principal);
 
 impl FromRequestParts<AppState> for Account {
@@ -41,8 +42,8 @@ impl FromRequestParts<AppState> for Account {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         let Authenticated(principal) = Authenticated::from_request_parts(parts, state).await?;
-        if principal.workspace().is_some() {
-            return Err(bound_token());
+        if !principal.account_wide() {
+            return Err(bound_token(&principal));
         }
         Ok(Self(principal))
     }
@@ -94,8 +95,8 @@ impl FromRequestParts<AppState> for Admin {
             .map_err(|refusal| refusal.into_response(state))?;
         if principal.is_admin() {
             Ok(Self(principal))
-        } else if principal.workspace().is_some() {
-            Err(bound_token())
+        } else if !principal.account_wide() {
+            Err(bound_token(&principal))
         } else if principal.user.is_admin() {
             Err(missing_scope(Scope::Admin))
         } else {
@@ -136,6 +137,11 @@ async fn authenticate(parts: &Parts, state: &AppState) -> Result<Principal, Refu
     let principal = principal_of(parts, state).await?;
     if let Some(answered_for) = parts.extensions.get::<AnsweredFor>() {
         answered_for.note(principal.user.owner_id.unwrap_or(principal.user.id));
+    }
+    if let Some(grant_id) = principal.via_grant() {
+        let span = tracing::Span::current();
+        span.record("oauth.grant_id", tracing::field::display(grant_id));
+        span.record("oauth.access", crate::mcp::access_label(&principal));
     }
     Ok(principal)
 }
@@ -185,11 +191,11 @@ pub(crate) fn bearer_token(value: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
-fn bound_token() -> Response {
+fn bound_token(principal: &Principal) -> Response {
     ApiError::new(
         StatusCode::FORBIDDEN,
         "token_bound",
-        "this API token is bound to one workspace, and works on its routes alone",
+        principal.bound_refusal(),
     )
     .into_response()
 }

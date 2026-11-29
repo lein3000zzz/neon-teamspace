@@ -45,6 +45,25 @@ describe("groupSettings", () => {
     ]);
   });
 
+  it("starts the OAuth page with who may connect and how far, then the lifetimes", () => {
+    const groups = groupSettings(
+      [
+        "oauth.max_unused_clients",
+        "oauth.access_token_ttl",
+        "oauth.full_access",
+        "oauth.registration",
+      ].map((key) => setting(key)),
+    );
+
+    expect(groups.map((group) => [group.slug, group.title])).toEqual([["oauth", "OAuth"]]);
+    expect(groups[0]?.settings.map((entry) => entry.key)).toEqual([
+      "oauth.registration",
+      "oauth.full_access",
+      "oauth.access_token_ttl",
+      "oauth.max_unused_clients",
+    ]);
+  });
+
   it("gives a setting under a prefix no group holds a group of its own, last", () => {
     const groups = groupSettings([setting("zebra.stripes"), setting("instance.name")]);
 

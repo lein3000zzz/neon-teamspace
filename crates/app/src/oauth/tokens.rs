@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use neon_domain::auth::Scope;
 use neon_domain::oauth::{
-    ACCESS_TOKEN_PREFIX, Audience, Client, Endpoints, ErrorCode, Grant, REFRESH_TOKEN_PREFIX,
-    TokenKind, check_verifier, narrowed, refreshed_scopes,
+    ACCESS_TOKEN_PREFIX, Access, Audience, Client, Endpoints, ErrorCode, Grant,
+    REFRESH_TOKEN_PREFIX, TokenKind, check_verifier, narrowed, refreshed_scopes,
 };
 use neon_domain::settings::Secret;
 use neon_store::oauth::{self as repo, FoundGrant, Token};
@@ -13,13 +13,17 @@ use sqlx::PgConnection;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use super::access::access_settings;
 use super::{OAuthError, OAuthService};
 use crate::crypto::{hash_secret, new_secret, pkce_matches};
 use crate::ratelimit::Bucket;
-use crate::settings::mcp;
 
 /// The longest code or token read. Longer text matches nothing.
 const MAX_SECRET: usize = 128;
+
+/// Why a code or refresh token of workspace access gives no tokens once each of its
+/// workspaces left the grant.
+const NO_WORKSPACE_LEFT: &str = "none of its workspaces is granted any more";
 
 /// A request to the token endpoint, as its form has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,7 +98,11 @@ impl OAuthService {
                 ))),
                 None => Err(Refused(invalid_request("the request names no grant_type"))),
             };
-            let (grant, scopes) = match issued {
+            let Issue {
+                grant,
+                scopes,
+                access,
+            } = match issued {
                 Ok(issued) => issued,
                 Err(Reused(grant_id, what)) => {
                     let revoked = repo::delete_grant(&mut *tx, grant_id).await?;
@@ -109,21 +117,23 @@ impl OAuthService {
                 }
                 Err(Refused(error)) => return Err(error),
             };
-            let tokens = self.issue(&mut tx, &grant, scopes).await?;
+            let tokens = self.issue(&mut tx, &grant, scopes, &access).await?;
             tx.commit().await?;
+            let level = access.level().as_str();
             if exchanging {
-                info!(grant_id = %grant.id, client_id = %grant.client_id, scopes = ?tokens.scopes, "OAuth code exchanged for tokens");
+                info!(grant_id = %grant.id, client_id = %grant.client_id, access = level, scopes = ?tokens.scopes, "OAuth code exchanged for tokens");
             } else {
-                debug!(grant_id = %grant.id, client_id = %grant.client_id, scopes = ?tokens.scopes, "OAuth tokens refreshed");
+                debug!(grant_id = %grant.id, client_id = %grant.client_id, access = level, scopes = ?tokens.scopes, "OAuth tokens refreshed");
             }
             Ok(tokens)
         })
         .await
     }
 
-    /// The code's grant and scopes, the code marked used. Refused, the code stays as it
-    /// was, so a client that sent a wrong parameter may try again within its minute. A
-    /// resource named must be the one the code was given for.
+    /// The code's grant, and the scopes and access of its tokens: what the code was given
+    /// that the grant still has. The code is marked used. Refused, the code stays as it was,
+    /// so a client that sent a wrong parameter may try again within its minute. A resource
+    /// named must be the one the code was given for.
     ///
     /// It locks the grant, then the code, the order in which revoking a grant locks them,
     /// so that an exchange and a revocation or a second exchange take turns.
@@ -133,7 +143,7 @@ impl OAuthService {
         client: &Client,
         request: &TokenRequest,
         audience: Option<Audience>,
-    ) -> Result<(Grant, Vec<Scope>), Outcome> {
+    ) -> Result<Issue, Outcome> {
         let (Some(code), Some(redirect_uri), Some(verifier)) = (
             request.code.as_deref(),
             request.redirect_uri.as_deref(),
@@ -179,17 +189,26 @@ impl OAuthService {
                 "the resource is not the one the code was given for",
             )));
         }
-        repo::use_code(&mut *tx, &hash, now).await.map_err(failed)?;
         let scopes = narrowed(&found.scopes, &grant.scopes);
         if scopes.is_empty() {
             return Err(Refused(invalid_grant(
                 "none of the scopes is granted any more",
             )));
         }
-        Ok((grant, scopes))
+        let access = found.access.intersect(&grant.access);
+        if access.reaches_nothing() {
+            return Err(Refused(invalid_grant(NO_WORKSPACE_LEFT)));
+        }
+        repo::use_code(&mut *tx, &hash, now).await.map_err(failed)?;
+        Ok(Issue {
+            grant,
+            scopes,
+            access,
+        })
     }
 
-    /// The refresh token's grant and the scopes of its successor, the token marked used.
+    /// The refresh token's grant, and the scopes and access of its successor: what the
+    /// refresh token had that the grant still has, never more. The token is marked used.
     /// Refused, it stays as it was, so a client whose agent is suspended for now may
     /// refresh once it resumes. A resource named must be the one the grant was last
     /// allowed for, as its scopes are those last allowed.
@@ -201,7 +220,7 @@ impl OAuthService {
         client: &Client,
         request: &TokenRequest,
         audience: Option<Audience>,
-    ) -> Result<(Grant, Vec<Scope>), Outcome> {
+    ) -> Result<Issue, Outcome> {
         let Some(secret) = request.refresh_token.as_deref() else {
             return Err(Refused(invalid_request(
                 "the request names no refresh_token",
@@ -237,10 +256,18 @@ impl OAuthService {
         }
         let scopes = refreshed_scopes(request.scope.as_deref(), &old.scopes, &grant.scopes)
             .map_err(|problem| Refused(OAuthError::Protocol(problem)))?;
+        let access = old.access.intersect(&grant.access);
+        if access.reaches_nothing() {
+            return Err(Refused(invalid_grant(NO_WORKSPACE_LEFT)));
+        }
         repo::use_token(&mut *tx, old.id, now)
             .await
             .map_err(failed)?;
-        Ok((grant, scopes))
+        Ok(Issue {
+            grant,
+            scopes,
+            access,
+        })
     }
 
     /// Takes an exchange from the grant's rate limit. A refresh token spent stays until it
@@ -270,21 +297,23 @@ impl OAuthService {
         if grant.client_id != client.id {
             return Err(Refused(invalid_grant("the grant is another client's")));
         }
-        if !standing.works(&grant, self.settings().get(mcp::IDENTITIES)) {
+        if !standing.works(&grant, &access_settings(&self.settings())) {
             return Err(Refused(invalid_grant(
-                "the grant does not work now: its person cannot sign in or is out of the \
-                 workspace, or the agent it acts as is suspended or switched off",
+                "the grant does not work now: its person cannot sign in or is out of its \
+                 workspaces, the agent it acts as is suspended or switched off, or full \
+                 access is turned off",
             )));
         }
         Ok(grant)
     }
 
-    /// A new access token and refresh token of `grant`.
+    /// A new access token and refresh token of `grant`, with `scopes` and `access`.
     async fn issue(
         &self,
         conn: &mut PgConnection,
         grant: &Grant,
         scopes: Vec<Scope>,
+        reach: &Access,
     ) -> Result<IssuedTokens, OAuthError> {
         let now = self.now();
         let access = new_secret(ACCESS_TOKEN_PREFIX);
@@ -299,6 +328,7 @@ impl OAuthService {
                 grant_id: grant.id,
                 kind,
                 scopes: scopes.clone(),
+                access: reach.clone(),
                 created_at: now,
                 expires_at: now + ttl,
                 used_at: None,
@@ -360,6 +390,13 @@ impl OAuthService {
         let id = Uuid::try_parse(client_id).map_err(|_| unknown())?;
         repo::client(self.pool(), id).await?.ok_or_else(unknown)
     }
+}
+
+/// What an exchange gives tokens of: the grant, and their scopes and access.
+struct Issue {
+    grant: Grant,
+    scopes: Vec<Scope>,
+    access: Access,
 }
 
 /// Why an exchange gave no tokens.

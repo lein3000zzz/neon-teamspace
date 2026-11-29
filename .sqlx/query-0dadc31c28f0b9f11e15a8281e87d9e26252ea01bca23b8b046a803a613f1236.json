@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM oauth_grant_workspaces WHERE grant_id = $1 AND NOT (workspace_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0dadc31c28f0b9f11e15a8281e87d9e26252ea01bca23b8b046a803a613f1236"
+}

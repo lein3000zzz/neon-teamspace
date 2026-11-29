@@ -30,7 +30,7 @@ the friends its owner lets in.
 
 ## What exists
 
-Version 0.2.1 is the latest release; the
+Version 0.2.2 is the latest release; the
 [changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md) lists what
 each release brings. What exists:
 
@@ -77,7 +77,8 @@ each release brings. What exists:
 - Agents and integrations as members of a workspace, acting for their owners within what
   both may, with tokens bound to one workspace; see [Agents](/docs/guides/agents/).
 - An OAuth 2.1 server for MCP clients and other programs, with consent as oneself or as
-  one of one's agents; see [Connecting apps over OAuth](/docs/guides/oauth/).
+  one of one's agents, in one workspace, several, all of them or with full access; see
+  [Connecting apps over OAuth](/docs/guides/oauth/).
 - The MCP server at `/mcp`, with tools, resources and subscriptions, claiming tasks
   included, and the same over REST; see [Agents over MCP](/docs/guides/agents-over-mcp/).
 - Outgoing webhooks, signed and retried, and incoming webhooks that make rows and add to

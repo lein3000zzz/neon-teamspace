@@ -84,6 +84,7 @@ use crate::ratelimit::{MemoryLimiter, RateLimiter};
 use document::{Command, Joining, Presence};
 pub(crate) use limits::Bucket;
 
+pub(crate) use access::tokens_follow_settings;
 pub use access::{AccessFeed, AccessListener, access_feed};
 pub use broadcast::{Broadcaster, ClientId, LocalBroadcaster, Next, Outbox, OutboxReceiver, Room};
 pub use close::CloseReason;

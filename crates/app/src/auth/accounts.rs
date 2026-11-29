@@ -13,7 +13,10 @@ use tracing::info;
 use uuid::Uuid;
 
 use super::verification::recipient;
-use super::{AuthError, AuthService, registration, require_admin, require_session};
+use super::{
+    AuthError, AuthService, note_browser_only, registration, require_account, require_admin,
+    require_session,
+};
 use crate::crypto::hash_secret;
 use crate::mail::{Mail, Message};
 use crate::ratelimit::Bucket;
@@ -157,6 +160,7 @@ impl AuthService {
         self.observe("create_user", async {
             require_admin(actor)?;
             if !actor.via_session() {
+                note_browser_only(actor, "create_user");
                 return Err(AuthError::Forbidden(
                     "API tokens invite people rather than set their passwords: make an \
                      invite, or create the account signed in at a browser",
@@ -246,7 +250,7 @@ impl AuthService {
         next: &Secret,
     ) -> Result<(), AuthError> {
         self.observe("change_password", async {
-            require_session(principal)?;
+            require_session(principal, "change_password")?;
             let user = &principal.user;
             self.limit(Bucket::PasswordChange, &user.id.to_string())
                 .await?;
@@ -331,6 +335,7 @@ impl AuthService {
     /// The principal's preferences; defaults for what they never set.
     pub async fn preferences(&self, principal: &Principal) -> Result<Preferences, AuthError> {
         self.observe("preferences", async {
+            require_account(principal)?;
             let stored = users::preferences(self.pool(), principal.user.id)
                 .await?
                 .ok_or(AuthError::Unauthenticated)?;
@@ -345,6 +350,7 @@ impl AuthService {
         preferences: Preferences,
     ) -> Result<Preferences, AuthError> {
         self.observe("set_preferences", async {
+            require_account(principal)?;
             users::set_preferences(
                 self.pool(),
                 principal.user.id,

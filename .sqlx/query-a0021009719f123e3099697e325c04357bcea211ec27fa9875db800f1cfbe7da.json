@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, client_id, person_id, user_id, workspace_id, scopes, audience, created_at,\n                updated_at, last_used_at\n         FROM oauth_grants WHERE id = $1",
+  "query": "SELECT t.id, t.workspace_id, t.name, t.icon, t.hue, t.access, t.created_by,\n                  t.created_at, t.updated_at, mine.role AS \"role?\"\n           FROM teamspaces t\n           LEFT JOIN teamspace_members mine ON mine.teamspace_id = t.id AND mine.user_id = $2\n           WHERE t.workspace_id = ANY($1)\n           ORDER BY t.workspace_id, t.access <> 'default', lower(t.name), t.id",
   "describe": {
     "columns": [
       {
@@ -9,74 +9,74 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
+            "table": "teamspaces",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "client_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "oauth_grants",
-            "name": "client_id"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
-        "name": "person_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "oauth_grants",
-            "name": "person_id"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
-        "name": "user_id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "oauth_grants",
-            "name": "user_id"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
         "name": "workspace_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
+            "table": "teamspaces",
             "name": "workspace_id"
           }
         }
       },
       {
-        "ordinal": 5,
-        "name": "scopes",
-        "type_info": "TextArray",
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
-            "name": "scopes"
+            "table": "teamspaces",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "icon",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "teamspaces",
+            "name": "icon"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "hue",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "teamspaces",
+            "name": "hue"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "teamspaces",
+            "name": "access"
           }
         }
       },
       {
         "ordinal": 6,
-        "name": "audience",
-        "type_info": "Text",
+        "name": "created_by",
+        "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
-            "name": "audience"
+            "table": "teamspaces",
+            "name": "created_by"
           }
         }
       },
@@ -86,7 +86,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
+            "table": "teamspaces",
             "name": "created_at"
           }
         }
@@ -97,25 +97,26 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
+            "table": "teamspaces",
             "name": "updated_at"
           }
         }
       },
       {
         "ordinal": 9,
-        "name": "last_used_at",
-        "type_info": "Timestamptz",
+        "name": "role?",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "oauth_grants",
-            "name": "last_used_at"
+            "table": "teamspace_members",
+            "name": "role"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
+        "UuidArray",
         "Uuid"
       ]
     },
@@ -123,14 +124,14 @@
       false,
       false,
       false,
+      true,
+      true,
+      false,
+      true,
       false,
       false,
-      false,
-      false,
-      false,
-      false,
-      true
+      false
     ]
   },
-  "hash": "da4a1c749f1a0460dc667dcf2a447266a71df46d6ea560185aacdc64f244e613"
+  "hash": "a0021009719f123e3099697e325c04357bcea211ec27fa9875db800f1cfbe7da"
 }

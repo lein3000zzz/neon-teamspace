@@ -152,6 +152,19 @@ describe("checkSkill", () => {
     ]);
   });
 
+  it("fails a tool that only reads that a skill pre-approving tools names but leaves out", () => {
+    const reading: Server = { ...server, tools: new Set(["whoami", "search", "claim_task"]) };
+    const frontmatter =
+      "name: work\ndescription: Works.\nallowed-tools: mcp__plugin_neon-teamspace_neon__whoami";
+    const body = "Call `whoami`, find it with `search`, then `claim_task`.";
+
+    expect(checkSkill("work", skill(body, frontmatter), plugin, reading)).toEqual([
+      "names `search`, which only reads, but allowed-tools does not pre-approve it: the person is asked before each read",
+    ]);
+    // A skill that pre-approves nothing asks before each tool, as the person set it up.
+    expect(checkSkill("work", skill(body), plugin, reading)).toEqual([]);
+  });
+
   it("fails a resource the server does not have", () => {
     expect(checkSkill("work", skill("Read `neon://me/inbox`."), plugin, server)).toEqual([
       "neon://me/inbox is no resource of the MCP server, whose templates are neon://page/{id}, neon://me/tasks",

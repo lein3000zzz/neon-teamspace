@@ -2,14 +2,16 @@
 //! auth service's bearer authentication gives as it gives an API token's.
 //!
 //! The principal is the grant's identity, the person or their agent, with a token
-//! credential bound to the grant's workspace whose scopes are those the access token was
-//! issued with that the grant still has. So the rules treat it as they treat an API token
-//! bound to that workspace: an agent's access meets its owner's, a token without the admin
-//! scope manages nothing, and the account's and instance admins' routes refuse it.
+//! credential whose reach is the access the token was issued with that the grant still has,
+//! and whose scopes are likewise those it was issued with that the grant still has. So the
+//! rules treat a token of one workspace as they treat an API token bound to it, one of
+//! several or all workspaces as kept to those, and one with full access as a person's API
+//! token across the instance, which the account's routes take. An agent's access meets its
+//! owner's, and at every level a token without the admin scope manages nothing.
 
 use neon_domain::auth::session::TOUCH_INTERVAL;
 use neon_domain::auth::{Credential, Principal};
-use neon_domain::oauth::narrowed;
+use neon_domain::oauth::{AccessSettings, narrowed};
 use neon_domain::settings::Snapshot;
 use neon_store::oauth::{self as repo, FoundAccess};
 use sqlx::PgPool;
@@ -19,7 +21,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthError;
 use crate::crypto::hash_secret;
-use crate::settings::mcp;
+use crate::settings::{mcp, oauth as keys};
 
 /// The principal of an access token that works now, noting the grant's use at most once
 /// a minute. One that is unknown, expired or whose grant does not work is unauthenticated,
@@ -57,9 +59,17 @@ pub(crate) async fn recheck(
         .and_then(|found| principal(&found, settings, now).ok()))
 }
 
+/// The settings a grant's standing depends on, as `settings` has them.
+pub(crate) fn access_settings(settings: &Snapshot) -> AccessSettings<'_, String> {
+    AccessSettings {
+        identities: settings.get(mcp::IDENTITIES),
+        full_access: *settings.get(keys::FULL_ACCESS),
+    }
+}
+
 /// The principal of a token while it works: unexpired, its grant working, and some scope
-/// left to it. An unexpired token whose grant stopped for its agent's status alone names
-/// that status.
+/// and some workspace left to it. An unexpired token whose grant stopped for its agent's
+/// status alone names that status.
 fn principal(
     found: &FoundAccess,
     settings: &Snapshot,
@@ -70,7 +80,10 @@ fn principal(
     if now >= token.expires_at {
         return Err(AuthError::Unauthenticated);
     }
-    if !found.standing.works(&found.grant, identities) {
+    if !found
+        .standing
+        .works(&found.grant, &access_settings(settings))
+    {
         return Err(found
             .standing
             .stopped_agent(&found.grant, identities)
@@ -78,7 +91,8 @@ fn principal(
             .unwrap_or(AuthError::Unauthenticated));
     }
     let scopes = narrowed(&token.scopes, &found.grant.scopes);
-    if scopes.is_empty() {
+    let access = token.access.intersect(&found.grant.access);
+    if scopes.is_empty() || access.reaches_nothing() {
         return Err(AuthError::Unauthenticated);
     }
     Ok(Principal {
@@ -87,7 +101,8 @@ fn principal(
             id: token.id,
             name: found.client_name.clone(),
             scopes,
-            workspace_id: Some(found.grant.workspace_id),
+            reach: access.reach(),
+            grant_id: Some(found.grant.id),
         },
     })
 }

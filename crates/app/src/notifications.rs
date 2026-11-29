@@ -9,7 +9,7 @@
 //!   who may see its page then.
 //! - **Reading them.** An inbox holds a person's notifications from every workspace they
 //!   are in, and their invitations into others while those wait for an answer; a token
-//!   bound to a workspace reads that workspace's alone, and no invitation. Each is asked
+//!   inside workspaces reads those workspaces' alone, and no invitation. Each is asked
 //!   again whether its person may see what it is about whenever it is shown or counted:
 //!   one about a page they lost is left out, not deleted, and shows again should they get
 //!   the page back.
@@ -95,8 +95,7 @@ const NO_NOTIFICATION: &str = "no such notification";
 /// Which part of an inbox to read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InboxQuery {
-    /// One workspace's notifications; every workspace's when unset, but for a token bound
-    /// to one.
+    /// One workspace's notifications; when unset, every workspace's the principal reaches.
     pub workspace_id: Option<Uuid>,
     pub unread: bool,
     pub archived: bool,
@@ -212,7 +211,8 @@ impl InboxService {
     ) -> Result<InboxPage, InboxError> {
         self.observe("list", async {
             let mut conn = self.pool().acquire().await?;
-            let inbox = scope(&mut conn, principal, query.workspace_id).await?;
+            let scope = scope(&mut conn, principal, query.workspace_id).await?;
+            let inbox = scope.inbox();
             let limit = query.limit.unwrap_or(DEFAULT_LIST).clamp(1, MAX_LIST);
             let filter = Filter {
                 unread: query.unread,
@@ -248,7 +248,8 @@ impl InboxService {
     ) -> Result<usize, InboxError> {
         self.observe("count", async {
             let mut conn = self.pool().acquire().await?;
-            let inbox = scope(&mut conn, principal, workspace_id).await?;
+            let scope = scope(&mut conn, principal, workspace_id).await?;
+            let inbox = scope.inbox();
             let unread = repo::unread(
                 &mut *conn,
                 inbox,
@@ -341,8 +342,8 @@ impl InboxService {
     ) -> Result<u64, InboxError> {
         self.observe("mark_all_read", async {
             let mut conn = self.pool().acquire().await?;
-            let inbox = scope(&mut conn, principal, workspace_id).await?;
-            let marked = repo::mark_all_read(&mut *conn, inbox, self.now()).await?;
+            let scope = scope(&mut conn, principal, workspace_id).await?;
+            let marked = repo::mark_all_read(&mut *conn, scope.inbox(), self.now()).await?;
             if marked > 0 {
                 self.changed(principal.user.id);
             }
@@ -354,6 +355,7 @@ impl InboxService {
     /// How the principal wants mail of their inbox.
     pub async fn mail_settings(&self, principal: &Principal) -> Result<MailSettings, InboxError> {
         self.observe("mail_settings", async {
+            account_wide(principal)?;
             let preference = repo::preference(self.pool(), principal.user.id)
                 .await?
                 .map_or(neon_domain::notifications::DEFAULT_MAIL, |(mail, _)| mail);
@@ -375,6 +377,7 @@ impl InboxService {
                     "agents and integrations get no mail: their inbox is read over MCP and the API",
                 ));
             }
+            account_wide(principal)?;
             repo::set_preference(self.pool(), principal.user.id, preference, self.now()).await?;
             info!(user_id = %principal.user.id, mail = preference.as_str(), "mail preference set");
             Ok(self.settings_with(preference))
@@ -518,43 +521,65 @@ pub(crate) fn comment_excerpt(body: &str) -> String {
     excerpt(&Inline::plain_text(&inline_from_markdown(body)))
 }
 
-/// Whether a notification is in the principal's reach: of the workspace its token is bound
-/// to, if it is bound, and an invitation only for a person signed in at a browser or with a
-/// token across the instance.
-fn reaches(principal: &Principal, notification: &Notification) -> bool {
-    match principal.workspace() {
-        Some(bound) => {
-            notification.kind != NotificationKind::Invitation && notification.workspace_id == bound
-        }
-        None => true,
+/// Refuses a token inside workspaces what belongs to the account.
+fn account_wide(principal: &Principal) -> Result<(), InboxError> {
+    if principal.account_wide() {
+        Ok(())
+    } else {
+        Err(InboxError::TokenBound(principal.bound_refusal()))
     }
 }
 
-/// The inbox the principal reads: of the workspace asked for, which they must be in, or of
-/// every workspace, the one its token is bound to for a bound token; with invitations for
-/// a person reading across the instance.
+/// Whether a notification is in the principal's reach: of a workspace its token reaches,
+/// and an invitation only for a person signed in at a browser or with a token across the
+/// account.
+fn reaches(principal: &Principal, notification: &Notification) -> bool {
+    principal.reaches(notification.workspace_id)
+        && (notification.kind != NotificationKind::Invitation || principal.account_wide())
+}
+
+/// The part of a person's inbox a principal reads.
+struct Scope {
+    user_id: Uuid,
+    /// These workspaces' notifications; every workspace's when unset.
+    workspace_ids: Option<Vec<Uuid>>,
+    invitations: bool,
+}
+
+impl Scope {
+    fn inbox(&self) -> Inbox<'_> {
+        Inbox {
+            user_id: self.user_id,
+            workspace_ids: self.workspace_ids.as_deref(),
+            invitations: self.invitations,
+        }
+    }
+}
+
+/// The inbox the principal reads: of the workspace asked for, or the one its token reaches
+/// if it reaches one, which it must reach and they must be in; or of every workspace its
+/// token reaches; with invitations for a person reading across the account.
 async fn scope(
     conn: &mut PgConnection,
     principal: &Principal,
     workspace_id: Option<Uuid>,
-) -> Result<Inbox, InboxError> {
-    let bound = principal.workspace();
-    let workspace_id = match (workspace_id, bound) {
-        (Some(asked), Some(bound)) if asked != bound => {
-            return Err(InboxError::NotFound(NO_WORKSPACE));
+) -> Result<Scope, InboxError> {
+    let workspace_ids = match workspace_id.or_else(|| principal.single_workspace()) {
+        Some(asked) => {
+            let theirs = principal.reaches(asked)
+                && workspaces::member_role(&mut *conn, asked, principal.user.id)
+                    .await?
+                    .is_some();
+            if !theirs {
+                return Err(InboxError::NotFound(NO_WORKSPACE));
+            }
+            Some(vec![asked])
         }
-        (asked, bound) => asked.or(bound),
+        None => principal.workspace_scope().and_then(|scope| scope.ids()),
     };
-    if let Some(workspace_id) = workspace_id
-        && workspaces::member_role(&mut *conn, workspace_id, principal.user.id)
-            .await?
-            .is_none()
-    {
-        return Err(InboxError::NotFound(NO_WORKSPACE));
-    }
-    Ok(Inbox {
+    Ok(Scope {
         user_id: principal.user.id,
-        workspace_id,
-        invitations: bound.is_none() && principal.user.kind.is_human(),
+        workspace_ids,
+        invitations: principal.account_wide() && principal.user.kind.is_human(),
     })
 }

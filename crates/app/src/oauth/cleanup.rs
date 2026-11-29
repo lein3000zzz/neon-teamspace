@@ -22,6 +22,8 @@ pub struct CleanupReport {
     pub codes: u64,
     pub tokens: u64,
     pub grants: u64,
+    /// Grants of workspace access to some whose workspaces are all gone.
+    pub empty_grants: u64,
     pub clients: u64,
 }
 
@@ -32,6 +34,8 @@ impl OAuthService {
     ///   detection no longer needs once they would not work anyway,
     /// - grants none of whose codes and tokens works any more, an hour after they were
     ///   last consented to: the client has to be connected again either way,
+    /// - grants of workspace access to some whose workspaces were all deleted, which reach
+    ///   nothing,
     /// - clients no grant uses that were neither registered nor used within
     ///   `oauth.unused_client_ttl`.
     pub async fn cleanup(&self) -> Result<CleanupReport, OAuthError> {
@@ -43,6 +47,7 @@ impl OAuthService {
                 codes: repo::delete_expired_codes(pool, now).await?,
                 tokens: repo::delete_expired_tokens(pool, now).await?,
                 grants: repo::delete_spent_grants(pool, now, now - SPENT_GRANT_GRACE).await?,
+                empty_grants: repo::delete_grants_reaching_nothing(pool).await?,
                 clients: repo::delete_unused_clients(pool, now - unused).await?,
             };
             if report != CleanupReport::default() {
@@ -50,6 +55,7 @@ impl OAuthService {
                     codes = report.codes,
                     tokens = report.tokens,
                     grants = report.grants,
+                    empty_grants = report.empty_grants,
                     clients = report.clients,
                     "expired OAuth records removed"
                 );

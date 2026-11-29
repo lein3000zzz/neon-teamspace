@@ -1,11 +1,11 @@
 ---
 title: Upgrading
-description: How releases are numbered and tagged, their notes, moving a Compose install to a new release from its Compose archive, a clone or the admin settings, the moves from 0.2.0 to 0.2.1 and from 0.1.0 to 0.2.0, the server's release checks and what they send GitHub, how the server migrates the database as it starts and what a failed migration leaves, rolling back with a backup, one-click updates with the updater, and checking the images.
+description: How releases are numbered and tagged, their notes, moving a Compose install to a new release from its Compose archive, a clone or the admin settings, the moves from 0.2.1 to 0.2.2, from 0.2.0 to 0.2.1 and from 0.1.0 to 0.2.0, the server's release checks and what they send GitHub, how the server migrates the database as it starts and what a failed migration leaves, rolling back with a backup, one-click updates with the updater, and checking the images.
 ---
 
 ## Releases
 
-A release is a Git tag, `v` and a version such as `v0.2.1`, and the images built from it. It
+A release is a Git tag, `v` and a version such as `v0.2.2`, and the images built from it. It
 has one version for the server image, the web image, the updater image, the Compose file and
 the [Claude Code plugin](/docs/guides/claude-code-plugin/). The server says its version in
 `GET /api/v1/meta` and in `neon --version`.
@@ -24,7 +24,7 @@ three tags:
 
 | Tag | Moves |
 |---|---|
-| `0.2.1`, the version | Never: it names one release. |
+| `0.2.2`, the version | Never: it names one release. |
 | `0.2`, the minor version | To each patch release of 0.2 as it is published. |
 | `latest` | To each release as it is published. |
 
@@ -80,13 +80,13 @@ In the directory the [install](/docs/self-hosting/install/#starting-it) unpacked
 in, unpack the new release's over it, then pull and start its images:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.1/neon-teamspace-compose-0.2.1.tar.gz | tar -xz --strip-components=1
+curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.2/neon-teamspace-compose-0.2.2.tar.gz | tar -xz --strip-components=1
 docker compose -f deployments/docker-compose.yml pull
 docker compose -f deployments/docker-compose.yml up -d --wait
 ```
 
-With the GitHub CLI, signed in, `gh release download v0.2.1 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
-fetches the archive instead, for `tar -xzf neon-teamspace-compose-0.2.1.tar.gz --strip-components=1`
+With the GitHub CLI, signed in, `gh release download v0.2.2 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
+fetches the archive instead, for `tar -xzf neon-teamspace-compose-0.2.2.tar.gz --strip-components=1`
 to unpack.
 
 Unpacking replaces the Compose file and the two example files, and keeps `deployments/.env`
@@ -107,9 +107,64 @@ Check out the release's tag, then build and start both images from it:
 
 ```sh
 git fetch --tags
-git checkout v0.2.1
+git checkout v0.2.2
 docker compose -f deployments/docker-compose.yml -f deployments/docker-compose.build.yml up -d --build --wait
 ```
+
+### From 0.2.1 to 0.2.2
+
+The Compose file of 0.2.2 differs from 0.2.1's only in the release its images default to,
+and the example files are the same. So the Compose file that a one-click update keeps runs
+0.2.2 as it is, and neither `deployments/.env` nor `deployments/server.env` needs a new
+variable. Take a [backup](/docs/self-hosting/backups/) first, as 0.2.2 adds a migration that
+only the backup undoes. With the updater, **Update to** 0.2.2 is then all it takes. Without
+it, the panel's commands do the same by hand, as
+[Updating from the admin settings](#updating-from-the-admin-settings) shows. Then check that
+`GET /api/v1/meta` says 0.2.2.
+
+Either way, `deployments/.env` then names the release, `NEON_VERSION='0.2.2'` as the update
+writes it. Keep that line. While it is blank, the 0.2.1 Compose file runs the 0.2.1 images,
+and a 0.2.1 server does not start on the database 0.2.2 migrated. Unpacking the 0.2.2
+[Compose archive](#with-the-compose-archive) brings its own default, and is optional.
+
+The new server applies the [migration](#migrations) as it starts, and `/readyz` answers
+`503` until it is done. It changes only the OAuth tables, which nothing but the server reads.
+`oauth_grants` gets each grant's access, and its `workspace_id` may now be null;
+`oauth_codes` and `oauth_tokens` record what each code and token was given; and
+`oauth_grant_workspaces` is new. It rewrites every row of `oauth_codes` and `oauth_tokens`,
+which hold the codes and tokens that have not expired, spent refresh tokens among them. A
+few thousand rows take well under a second, and hundreds of thousands a few seconds. Once it
+has run, going back to 0.2.1 is a restore of the backup, as [Rolling back](#rolling-back)
+describes, and loses everything changed since, the apps connected on 0.2.2 among them.
+
+Two changes may need something of you. The first is full access. While `oauth.full_access`
+is on, as it is by default, the consent page offers it beside workspace access. An app given
+it acts as the person anywhere on the instance, as their API token across the instance
+would, and for an instance admin who gives it the `admin` scope, on the admin routes too, but
+for what only a browser session may do.
+[Access levels](/docs/guides/oauth/#access-levels) lists what it reaches and what stays
+with a browser. No app has it until someone chooses it on the consent page, which never
+picks it for them. To keep it off from the start, put this in `deployments/server.env`
+before upgrading:
+
+```sh
+NEON_SETTINGS__OAUTH__FULL_ACCESS=false
+```
+
+Set there, it shows as **Set in the environment** under **Admin > Settings > OAuth**, and
+nobody can turn it on from the page. Otherwise, turn **Full access** off there once 0.2.2
+runs. A 0.2.1 or 0.2.0 server does not start while the variable is set, as it knows no such
+setting, so take the line out again before [going back](#rolling-back).
+
+The second is for a program that reads `GET /api/v1/account/connected-apps`. It answers
+`workspace: null` for an app connected to several workspaces, to all of them or with full
+access, which only 0.2.2 makes, and `access` for each app says how far it reaches. Apps
+connected before, and every agent's, still name their one workspace there.
+
+An instance on 0.2.0 is offered 0.2.2 directly, and its updater installs it as it installs
+0.2.1. [From 0.2.0 to 0.2.1](#from-020-to-021) then applies too: check the proxy variables
+before the update, and the mail greeting after it. Keep `NEON_VERSION` set afterwards there
+as well, as the 0.2.0 Compose file runs the 0.2.0 images while it is blank.
 
 ### From 0.2.0 to 0.2.1
 
@@ -172,12 +227,14 @@ greeting`, or holds `Helo command rejected`,
 
 0.1.0 has neither the release check nor the updater, so the move to 0.2.0 is by hand, once,
 from a [Compose archive](#with-the-compose-archive). The commands below take the newest one,
-0.2.1's, which makes the same move and goes on to 0.2.1 at once. Setting `NEON_VERSION` alone
+0.2.2's, which makes the same move and goes on to 0.2.2 at once. Setting `NEON_VERSION` alone
 would run the newer images with the 0.1.0 Compose file, which lacks what 0.2.0 adds to it:
 the `updater` service and its profile, and a network of their own that the server joins.
 0.2.0 has no breaking changes. 0.2.1 has two: one for a server that proxy variables reach,
 and one for a mail relay that refuses address literals, as
-[From 0.2.0 to 0.2.1](#from-020-to-021) describes.
+[From 0.2.0 to 0.2.1](#from-020-to-021) describes. 0.2.2 has two more: full access, which
+the consent page offers unless `oauth.full_access` is off, and the connected apps' list,
+whose `workspace` may be null, as [From 0.2.1 to 0.2.2](#from-021-to-022) describes.
 
 From 0.2.0 on, the server asks GitHub for new releases as soon as it starts, as
 [Release checks](#release-checks) describes. To keep the server from ever asking, put
@@ -188,7 +245,7 @@ Take a [backup](/docs/self-hosting/backups/) first, then, in the directory the i
 unpacked the 0.1.0 archive in, unpack the new one and compare the examples:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.1/neon-teamspace-compose-0.2.1.tar.gz | tar -xz --strip-components=1
+curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.2/neon-teamspace-compose-0.2.2.tar.gz | tar -xz --strip-components=1
 diff deployments/.env.example deployments/.env
 ```
 
@@ -196,11 +253,11 @@ The new `deployments/.env.example` has three variables more, `COMPOSE_PROFILES`,
 `NEON_UPDATER_TOKEN` and `NEON_UPDATER_VERIFY`. Missing or blank, they leave the updater off,
 so `deployments/.env` needs none of them for the upgrade. `deployments/server.env.example`
 changes only in its comments. If `NEON_VERSION` in `deployments/.env` names `0.1.0` or `0.1`,
-set it to `0.2.1` or `0.2`, or leave it blank to run the archive's own release; `latest`
+set it to `0.2.2` or `0.2`, or leave it blank to run the archive's own release; `latest`
 needs no change. Left at `0.1.0` or `0.1`, it keeps the stack on the 0.1.0 images, and on the
 crash 0.2.0 fixes.
 
-Then pull and start the images, and check that the server says 0.2.1, as
+Then pull and start the images, and check that the server says 0.2.2, as
 [What happens](#what-happens) shows:
 
 ```sh
@@ -295,7 +352,7 @@ pre-release only while `updates.prereleases` is on.
 A check is one request, without credentials, to GitHub's API:
 `GET https://api.github.com/repos/lein3000zzz/neon-teamspace/releases?per_page=30`, the 30
 latest releases, with the `User-Agent` `NeonTeamspace/` and the server's version, such as
-`NeonTeamspace/0.2.1`, and the `Accept` and `X-GitHub-Api-Version` headers GitHub asks for.
+`NeonTeamspace/0.2.2`, and the `Accept` and `X-GitHub-Api-Version` headers GitHub asks for.
 It sends nothing else: no account, no instance name, no address of the instance, no token.
 GitHub sees the request come from the server's address, with that version. The server reads
 at most 4 MiB of the answer, and gives up after 20 seconds. GitHub allows an address 60 such
@@ -333,7 +390,7 @@ curl -s http://127.0.0.1:3000/api/v1/meta
 ```
 
 ```json
-{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.1"}
+{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.2"}
 ```
 
 The foot of the app's sidebar shows the same version.
@@ -606,8 +663,8 @@ the `neon` binary links among them in the server image, and the provenance of it
 which records the commit and the workflow that built it:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.2 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/lein3000zzz/neon-teamspace-server:0.2.2 --format '{{ json .Provenance }}'
 ```
 
 Each release's images are signed with [cosign](https://docs.sigstore.dev/cosign/)'s keyless
@@ -616,10 +673,14 @@ own GitHub identity, which the signature's certificate and Sigstore's public tra
 record with the repository and the commit. To check one:
 
 ```sh
-cosign verify ghcr.io/lein3000zzz/neon-teamspace-server:0.2.1 \
+cosign verify ghcr.io/lein3000zzz/neon-teamspace-server:0.2.2 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/lein3000zzz/neon-teamspace/\.github/workflows/release\.yml@refs/tags/v'
+  --certificate-identity https://github.com/lein3000zzz/neon-teamspace/.github/workflows/release.yml@refs/tags/v0.2.2
 ```
+
+The identity names the release's own tag, as the updater's check does, so a signature the
+workflow made for another release does not pass. To check another release, change the
+version in both the image and the identity.
 
 The command needs cosign 3, or cosign 2.6 or later with `--new-bundle-format`. The workflow
 writes each signature as a Sigstore bundle, and as GHCR has no OCI referrers API, cosign

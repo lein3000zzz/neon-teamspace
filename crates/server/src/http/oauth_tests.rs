@@ -1861,6 +1861,7 @@ async fn the_cleanup_removes_what_expired_and_clients_nobody_connected(pool: PgP
             codes: 1,
             tokens: 2,
             grants: 1,
+            empty_grants: 0,
             clients: 0,
         }
     );

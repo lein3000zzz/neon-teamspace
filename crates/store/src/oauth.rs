@@ -1,18 +1,17 @@
-//! OAuth: the clients that registered themselves, people's grants to them, and the codes
-//! and tokens of each grant, found by the SHA-256 of their secret.
+//! OAuth: the clients that registered themselves, people's grants to them with how far each
+//! reaches, and the codes and tokens of each grant, found by the SHA-256 of their secret.
 
 use neon_domain::agents::Standing;
 use neon_domain::auth::{Scope, User};
-use neon_domain::oauth::{Audience, Client, Grant, GrantStanding, TokenKind};
+use neon_domain::oauth::{Access, Audience, Client, Grant, GrantStanding, Level, TokenKind};
 use neon_domain::workspaces::Person;
-use sqlx::PgExecutor;
+use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::api_tokens::parse_scopes;
-use crate::decode;
 use crate::users::{PersonColumns, Row as UserRow};
-use crate::workspaces::parse_role;
+use crate::{decode, decode_error};
 
 fn scope_texts(scopes: &[Scope]) -> Vec<String> {
     scopes
@@ -117,45 +116,171 @@ pub async fn delete_unused_clients(
     Ok(result.rows_affected())
 }
 
-/// A grant to keep: a new one, or the scopes and audience that replace those of the
-/// person's grant to the same client, workspace and identity.
+/// A grant to keep: a new one, or what replaces the access, scopes and audience of the
+/// person's grant to the same client and identity that reaches the same: the one
+/// workspace, or more.
 #[derive(Debug, Clone)]
 pub struct NewGrant {
     pub id: Uuid,
     pub client_id: Uuid,
     pub person_id: Uuid,
     pub user_id: Uuid,
-    pub workspace_id: Uuid,
+    pub access: Access,
     pub scopes: Vec<Scope>,
     pub audience: Audience,
     pub at: OffsetDateTime,
 }
 
-/// Keeps the grant, replacing the scopes and audience of the person's grant to the same
-/// client, workspace and identity if there is one, and gives it as kept.
-pub async fn save_grant(executor: impl PgExecutor<'_>, new: &NewGrant) -> sqlx::Result<Grant> {
-    let row = sqlx::query_as!(
-        GrantRow,
-        "INSERT INTO oauth_grants (id, client_id, person_id, user_id, workspace_id, scopes,
-                                   audience, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
-         ON CONFLICT ON CONSTRAINT oauth_grants_consent DO UPDATE
-         SET scopes = EXCLUDED.scopes, audience = EXCLUDED.audience,
-             updated_at = EXCLUDED.updated_at
-         RETURNING id, client_id, person_id, user_id, workspace_id, scopes, audience,
-                   created_at, updated_at, last_used_at",
-        new.id,
-        new.client_id,
-        new.person_id,
-        new.user_id,
-        new.workspace_id,
-        &scope_texts(&new.scopes),
-        new.audience.as_str(),
-        new.at,
-    )
-    .fetch_one(executor)
-    .await?;
+/// The access of a row: its level, whether it is every workspace, and its workspaces, the
+/// one it names or else those `oauth_grant_workspaces` names.
+fn access_of(
+    level: &str,
+    all: bool,
+    workspace_id: Option<Uuid>,
+    set_ids: &[Uuid],
+) -> sqlx::Result<Access> {
+    let level = decode("access level", level, Level::parse)?;
+    let ids = match workspace_id {
+        Some(id) => vec![id],
+        None => set_ids.to_vec(),
+    };
+    Access::from_parts(level, all, &ids).ok_or_else(|| {
+        decode_error(format!(
+            "an inconsistent access: {level}, all workspaces {all}, {} workspaces",
+            ids.len()
+        ))
+    })
+}
+
+/// The access a code or token was given, from its columns.
+fn given_access(level: &str, all: bool, ids: &[Uuid]) -> sqlx::Result<Access> {
+    access_of(level, all, None, ids)
+}
+
+/// Keeps the grant, and gives it as kept. A grant to one workspace replaces the scopes and
+/// audience of the person's grant to the same client, identity and workspace, if there is
+/// one; a grant to several, to all or with full access replaces the access, workspaces,
+/// scopes and audience of the person's one wider grant to the same client and identity.
+pub async fn save_grant(conn: &mut PgConnection, new: &NewGrant) -> sqlx::Result<Grant> {
+    let scopes = scope_texts(&new.scopes);
+    let row = match new.access.single_workspace() {
+        Some(workspace_id) => {
+            sqlx::query_as!(
+                GrantRow,
+                r#"INSERT INTO oauth_grants (id, client_id, person_id, user_id, workspace_id,
+                                          access, all_workspaces, scopes, audience,
+                                          created_at, updated_at)
+                   VALUES ($1, $2, $3, $4, $5, 'workspaces', false, $6, $7, $8, $8)
+                   ON CONFLICT ON CONSTRAINT oauth_grants_consent DO UPDATE
+                   SET scopes = EXCLUDED.scopes, audience = EXCLUDED.audience,
+                       updated_at = EXCLUDED.updated_at
+                   RETURNING id, client_id, person_id, user_id, workspace_id, access,
+                             all_workspaces, ARRAY[]::uuid[] AS "set_ids!", scopes, audience,
+                             created_at, updated_at, last_used_at"#,
+                new.id,
+                new.client_id,
+                new.person_id,
+                new.user_id,
+                workspace_id,
+                &scopes,
+                new.audience.as_str(),
+                new.at,
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        }
+        None => {
+            let (level, all, ids) = new.access.parts();
+            let mut row = sqlx::query_as!(
+                GrantRow,
+                r#"INSERT INTO oauth_grants (id, client_id, person_id, user_id, workspace_id,
+                                          access, all_workspaces, scopes, audience,
+                                          created_at, updated_at)
+                   VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $9)
+                   ON CONFLICT (client_id, person_id, user_id) WHERE workspace_id IS NULL
+                   DO UPDATE
+                   SET access = EXCLUDED.access, all_workspaces = EXCLUDED.all_workspaces,
+                       scopes = EXCLUDED.scopes, audience = EXCLUDED.audience,
+                       updated_at = EXCLUDED.updated_at
+                   RETURNING id, client_id, person_id, user_id, workspace_id, access,
+                             all_workspaces, ARRAY[]::uuid[] AS "set_ids!", scopes, audience,
+                             created_at, updated_at, last_used_at"#,
+                new.id,
+                new.client_id,
+                new.person_id,
+                new.user_id,
+                level.as_str(),
+                all,
+                &scopes,
+                new.audience.as_str(),
+                new.at,
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            set_grant_workspaces(&mut *conn, row.id, &ids).await?;
+            row.set_ids = ids;
+            row
+        }
+    };
     Grant::try_from(row)
+}
+
+/// Makes `ids` the workspaces `oauth_grant_workspaces` names for a grant.
+async fn set_grant_workspaces(
+    conn: &mut PgConnection,
+    grant_id: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "DELETE FROM oauth_grant_workspaces WHERE grant_id = $1 AND NOT (workspace_id = ANY($2))",
+        grant_id,
+        ids,
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO oauth_grant_workspaces (grant_id, workspace_id)
+         SELECT $1, id FROM unnest($2::uuid[]) AS id
+         ON CONFLICT DO NOTHING",
+        grant_id,
+        ids,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Narrows a grant to `access` and `scopes`, which the caller checked are within what it
+/// has, leaving when it was last consented to as it was. A grant that names its one
+/// workspace keeps it; a wider one names its workspaces in `oauth_grant_workspaces`, one
+/// alone included, so that it never takes the key of a grant to one workspace. Says
+/// whether there was such a grant.
+pub async fn narrow_grant(
+    conn: &mut PgConnection,
+    id: Uuid,
+    access: &Access,
+    scopes: &[Scope],
+) -> sqlx::Result<bool> {
+    let (level, all, ids) = access.parts();
+    let named = sqlx::query_scalar!(
+        "UPDATE oauth_grants SET access = $2, all_workspaces = $3, scopes = $4
+         WHERE id = $1
+         RETURNING workspace_id",
+        id,
+        level.as_str(),
+        all,
+        &scope_texts(scopes),
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    match named {
+        None => Ok(false),
+        Some(Some(_)) => Ok(true),
+        Some(None) => {
+            set_grant_workspaces(&mut *conn, id, &ids).await?;
+            Ok(true)
+        }
+    }
 }
 
 struct GrantRow {
@@ -163,7 +288,10 @@ struct GrantRow {
     client_id: Uuid,
     person_id: Uuid,
     user_id: Uuid,
-    workspace_id: Uuid,
+    workspace_id: Option<Uuid>,
+    access: String,
+    all_workspaces: bool,
+    set_ids: Vec<Uuid>,
     scopes: Vec<String>,
     audience: String,
     created_at: OffsetDateTime,
@@ -180,7 +308,12 @@ impl TryFrom<GrantRow> for Grant {
             client_id: row.client_id,
             person_id: row.person_id,
             user_id: row.user_id,
-            workspace_id: row.workspace_id,
+            access: access_of(
+                &row.access,
+                row.all_workspaces,
+                row.workspace_id,
+                &row.set_ids,
+            )?,
             scopes: parse_scopes(&row.scopes)?,
             audience: parse_audience(&row.audience)?,
             created_at: row.created_at,
@@ -206,14 +339,40 @@ pub async fn touch_grant(
     Ok(())
 }
 
-/// Deletes a grant, its codes and tokens with it, and gives it as it was: `None` when
-/// there was none.
-pub async fn delete_grant(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Grant>> {
+/// A grant deleted: what its callers tell of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Revoked {
+    pub id: Uuid,
+    /// Whom it acted as.
+    pub user_id: Uuid,
+    /// Who consented to it.
+    pub person_id: Uuid,
+}
+
+/// Deletes a grant, its codes and tokens with it: `None` when there was none.
+pub async fn delete_grant(
+    executor: impl PgExecutor<'_>,
+    id: Uuid,
+) -> sqlx::Result<Option<Revoked>> {
+    sqlx::query_as!(
+        Revoked,
+        "DELETE FROM oauth_grants WHERE id = $1 RETURNING id, user_id, person_id",
+        id,
+    )
+    .fetch_optional(executor)
+    .await
+}
+
+/// A grant by its id, unchanged.
+pub async fn grant(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Grant>> {
     sqlx::query_as!(
         GrantRow,
-        "DELETE FROM oauth_grants WHERE id = $1
-         RETURNING id, client_id, person_id, user_id, workspace_id, scopes, audience,
-                   created_at, updated_at, last_used_at",
+        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at
+           FROM oauth_grants g WHERE g.id = $1"#,
         id,
     )
     .fetch_optional(executor)
@@ -222,16 +381,19 @@ pub async fn delete_grant(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Resu
     .transpose()
 }
 
-/// A grant by its id, unchanged.
-pub async fn grant(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Grant>> {
+/// A grant by its id, locked until the transaction ends, as narrowing it needs.
+pub async fn lock_grant(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Grant>> {
     sqlx::query_as!(
         GrantRow,
-        "SELECT id, client_id, person_id, user_id, workspace_id, scopes, audience, created_at,
-                updated_at, last_used_at
-         FROM oauth_grants WHERE id = $1",
+        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at
+           FROM oauth_grants g WHERE g.id = $1 FOR UPDATE"#,
         id,
     )
-    .fetch_optional(executor)
+    .fetch_optional(&mut *conn)
     .await?
     .map(Grant::try_from)
     .transpose()
@@ -285,40 +447,75 @@ pub async fn delete_spent_grants(
     Ok(result.rows_affected())
 }
 
-/// A grant as the lists of connected apps show it: its client's name, its workspace's,
-/// whom it acts as, and who consented.
+/// Removes the grants of workspace access to some whose workspaces are all gone, which
+/// reach nothing, and says how many.
+pub async fn delete_grants_reaching_nothing(executor: impl PgExecutor<'_>) -> sqlx::Result<u64> {
+    let result = sqlx::query!(
+        "DELETE FROM oauth_grants g
+         WHERE g.access = 'workspaces' AND NOT g.all_workspaces AND g.workspace_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM oauth_grant_workspaces gw WHERE gw.grant_id = g.id)",
+    )
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// A workspace a listed grant names, and whether the person who consented is in it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedWorkspace {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub person_in: bool,
+}
+
+/// A grant as the lists of connected apps show it: its client's name, the workspaces it
+/// names, whom it acts as, and who consented.
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub grant: Grant,
     pub client_name: String,
-    pub workspace_name: String,
-    pub workspace_slug: String,
+    /// The one workspace of a grant made for one: every agent's, and every grant made
+    /// before access levels. `None` for one of several, all or full access.
+    pub workspace: Option<NamedWorkspace>,
+    /// Every workspace it names, by name: none for all or full access.
+    pub workspaces: Vec<NamedWorkspace>,
     pub identity: Person,
     pub person_name: String,
-    /// The person who consented is still in the grant's workspace. While they are not,
-    /// its tokens are refused; they work again once the person is back.
-    pub person_in_workspace: bool,
+    /// The person who consented is in a workspace it names, or it reaches every workspace.
+    /// While they are not, its tokens are refused; they work again once the person is back.
+    pub person_in_reach: bool,
 }
 
 /// The grants a person consented to, as themselves or as their agents, last used first.
 pub async fn grants_of_person(
-    executor: impl PgExecutor<'_>,
+    conn: &mut PgConnection,
     person_id: Uuid,
 ) -> sqlx::Result<Vec<Listed>> {
-    sqlx::query_as!(
+    let rows = sqlx::query_as!(
         ListedRow,
-        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,
-                  g.audience, g.created_at, g.updated_at, g.last_used_at,
-                  c.name AS client_name, w.name AS workspace_name, w.slug AS workspace_slug,
+        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,
+                  c.name AS client_name,
                   u.kind, u.display_name, u.email, u.hue,
                   o.id AS "owner_id?", o.display_name AS "owner_name?", o.hue AS owner_hue,
                   p.display_name AS person_name,
-                  EXISTS (SELECT 1 FROM workspace_members m
+                  CASE
+                      WHEN g.access = 'full' OR g.all_workspaces THEN true
+                      WHEN g.workspace_id IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM workspace_members m
                           WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)
-                      AS "person_in_workspace!"
+                      ELSE EXISTS (
+                          SELECT 1 FROM oauth_grant_workspaces gw
+                          JOIN workspace_members m
+                            ON m.workspace_id = gw.workspace_id AND m.user_id = g.person_id
+                          WHERE gw.grant_id = g.id)
+                  END AS "person_in_reach!"
            FROM oauth_grants g
            JOIN oauth_clients c ON c.id = g.client_id
-           JOIN workspaces w ON w.id = g.workspace_id
            JOIN users u ON u.id = g.user_id
            LEFT JOIN users o ON o.id = u.owner_id
            JOIN users p ON p.id = g.person_id
@@ -326,32 +523,77 @@ pub async fn grants_of_person(
            ORDER BY COALESCE(g.last_used_at, g.updated_at) DESC, g.id"#,
         person_id,
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *conn)
+    .await?;
+    listed(conn, rows).await
+}
+
+/// Each grant of `rows` as listed, with the workspaces it names.
+async fn listed(conn: &mut PgConnection, rows: Vec<ListedRow>) -> sqlx::Result<Vec<Listed>> {
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let named = named_workspaces(&mut *conn, &ids).await?;
+    rows.into_iter()
+        .map(|row| ListedRow::split(row, &named))
+        .collect()
+}
+
+/// The workspaces each of the grants of `ids` names, by name, with whether its person is in
+/// each now: the one of a grant made for one, else those `oauth_grant_workspaces` names.
+async fn named_workspaces(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, NamedWorkspace)>> {
+    Ok(sqlx::query!(
+        r#"SELECT g.id AS grant_id, w.id, w.name, w.slug,
+                  EXISTS (SELECT 1 FROM workspace_members m
+                          WHERE m.workspace_id = w.id AND m.user_id = g.person_id)
+                      AS "person_in!"
+           FROM oauth_grants g
+           JOIN workspaces w
+             ON w.id = g.workspace_id
+             OR (g.workspace_id IS NULL AND w.id IN (SELECT gw.workspace_id
+                                                     FROM oauth_grant_workspaces gw
+                                                     WHERE gw.grant_id = g.id))
+           WHERE g.id = ANY($1)
+           ORDER BY g.id, lower(w.name), w.id"#,
+        ids,
+    )
+    .fetch_all(&mut *conn)
     .await?
     .into_iter()
-    .map(Listed::try_from)
-    .collect()
+    .map(|row| {
+        (
+            row.grant_id,
+            NamedWorkspace {
+                id: row.id,
+                name: row.name,
+                slug: row.slug,
+                person_in: row.person_in,
+            },
+        )
+    })
+    .collect())
 }
 
 /// The grants that act as agents of a workspace, last used first.
 pub async fn agent_grants_of_workspace(
-    executor: impl PgExecutor<'_>,
+    conn: &mut PgConnection,
     workspace_id: Uuid,
 ) -> sqlx::Result<Vec<Listed>> {
-    sqlx::query_as!(
+    let rows = sqlx::query_as!(
         ListedRow,
-        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,
-                  g.audience, g.created_at, g.updated_at, g.last_used_at,
-                  c.name AS client_name, w.name AS workspace_name, w.slug AS workspace_slug,
+        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces, ARRAY[]::uuid[] AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,
+                  c.name AS client_name,
                   u.kind, u.display_name, u.email, u.hue,
                   o.id AS "owner_id?", o.display_name AS "owner_name?", o.hue AS owner_hue,
                   p.display_name AS person_name,
                   EXISTS (SELECT 1 FROM workspace_members m
                           WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)
-                      AS "person_in_workspace!"
+                      AS "person_in_reach!"
            FROM oauth_grants g
            JOIN oauth_clients c ON c.id = g.client_id
-           JOIN workspaces w ON w.id = g.workspace_id
            JOIN users u ON u.id = g.user_id
            LEFT JOIN users o ON o.id = u.owner_id
            JOIN users p ON p.id = g.person_id
@@ -359,11 +601,9 @@ pub async fn agent_grants_of_workspace(
            ORDER BY COALESCE(g.last_used_at, g.updated_at) DESC, g.id"#,
         workspace_id,
     )
-    .fetch_all(executor)
-    .await?
-    .into_iter()
-    .map(Listed::try_from)
-    .collect()
+    .fetch_all(&mut *conn)
+    .await?;
+    listed(conn, rows).await
 }
 
 struct ListedRow {
@@ -371,15 +611,16 @@ struct ListedRow {
     client_id: Uuid,
     person_id: Uuid,
     user_id: Uuid,
-    workspace_id: Uuid,
+    workspace_id: Option<Uuid>,
+    access: String,
+    all_workspaces: bool,
+    set_ids: Vec<Uuid>,
     scopes: Vec<String>,
     audience: String,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
     last_used_at: Option<OffsetDateTime>,
     client_name: String,
-    workspace_name: String,
-    workspace_slug: String,
     kind: String,
     display_name: String,
     email: Option<String>,
@@ -388,43 +629,53 @@ struct ListedRow {
     owner_name: Option<String>,
     owner_hue: Option<i16>,
     person_name: String,
-    person_in_workspace: bool,
+    person_in_reach: bool,
 }
 
-impl TryFrom<ListedRow> for Listed {
-    type Error = sqlx::Error;
-
-    fn try_from(row: ListedRow) -> sqlx::Result<Self> {
+impl ListedRow {
+    /// The grant as listed, with the workspaces `named` gives for it.
+    fn split(self, named: &[(Uuid, NamedWorkspace)]) -> sqlx::Result<Listed> {
         let identity = Person::try_from(PersonColumns {
-            id: row.user_id,
-            kind: row.kind,
-            display_name: row.display_name,
-            email: row.email,
-            hue: row.hue,
-            owner_id: row.owner_id,
-            owner_name: row.owner_name,
-            owner_hue: row.owner_hue,
+            id: self.user_id,
+            kind: self.kind,
+            display_name: self.display_name,
+            email: self.email,
+            hue: self.hue,
+            owner_id: self.owner_id,
+            owner_name: self.owner_name,
+            owner_hue: self.owner_hue,
         })?;
         let grant = Grant::try_from(GrantRow {
-            id: row.id,
-            client_id: row.client_id,
-            person_id: row.person_id,
-            user_id: row.user_id,
-            workspace_id: row.workspace_id,
-            scopes: row.scopes,
-            audience: row.audience,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            last_used_at: row.last_used_at,
+            id: self.id,
+            client_id: self.client_id,
+            person_id: self.person_id,
+            user_id: self.user_id,
+            workspace_id: self.workspace_id,
+            access: self.access,
+            all_workspaces: self.all_workspaces,
+            set_ids: self.set_ids,
+            scopes: self.scopes,
+            audience: self.audience,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            last_used_at: self.last_used_at,
         })?;
-        Ok(Self {
+        let workspaces: Vec<NamedWorkspace> = named
+            .iter()
+            .filter(|(grant_id, _)| *grant_id == grant.id)
+            .map(|(_, workspace)| workspace.clone())
+            .collect();
+        let workspace = self
+            .workspace_id
+            .and_then(|id| workspaces.iter().find(|named| named.id == id).cloned());
+        Ok(Listed {
             grant,
-            client_name: row.client_name,
-            workspace_name: row.workspace_name,
-            workspace_slug: row.workspace_slug,
+            client_name: self.client_name,
+            workspace,
+            workspaces,
             identity,
-            person_name: row.person_name,
-            person_in_workspace: row.person_in_workspace,
+            person_name: self.person_name,
+            person_in_reach: self.person_in_reach,
         })
     }
 }
@@ -436,6 +687,8 @@ pub struct Code {
     pub redirect_uri: String,
     pub challenge: String,
     pub scopes: Vec<Scope>,
+    /// The access consented to: its tokens get what of it the grant still has.
+    pub access: Access,
     pub audience: Audience,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
@@ -448,10 +701,12 @@ pub async fn insert_code(
     hash: &[u8],
     code: &Code,
 ) -> sqlx::Result<()> {
+    let (level, all, ids) = code.access.parts();
     sqlx::query!(
         "INSERT INTO oauth_codes (hash, grant_id, redirect_uri, challenge, scopes, audience,
-                                  created_at, expires_at, used_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                                  created_at, expires_at, used_at, access, all_workspaces,
+                                  workspace_ids)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         hash,
         code.grant_id,
         code.redirect_uri,
@@ -461,6 +716,9 @@ pub async fn insert_code(
         code.created_at,
         code.expires_at,
         code.used_at,
+        level.as_str(),
+        all,
+        &ids,
     )
     .execute(executor)
     .await?;
@@ -511,7 +769,7 @@ pub async fn lock_grant_of_refresh(
 pub async fn lock_code(executor: impl PgExecutor<'_>, hash: &[u8]) -> sqlx::Result<Option<Code>> {
     sqlx::query!(
         "SELECT grant_id, redirect_uri, challenge, scopes, audience, created_at, expires_at,
-                used_at
+                used_at, access, all_workspaces, workspace_ids
          FROM oauth_codes WHERE hash = $1 FOR UPDATE",
         hash,
     )
@@ -523,6 +781,7 @@ pub async fn lock_code(executor: impl PgExecutor<'_>, hash: &[u8]) -> sqlx::Resu
             redirect_uri: row.redirect_uri,
             challenge: row.challenge,
             scopes: parse_scopes(&row.scopes)?,
+            access: given_access(&row.access, row.all_workspaces, &row.workspace_ids)?,
             audience: parse_audience(&row.audience)?,
             created_at: row.created_at,
             expires_at: row.expires_at,
@@ -555,6 +814,8 @@ pub struct Token {
     pub grant_id: Uuid,
     pub kind: TokenKind,
     pub scopes: Vec<Scope>,
+    /// The access it was given: it works within what of it the grant still has.
+    pub access: Access,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
     /// Set once a refresh token was exchanged.
@@ -566,10 +827,11 @@ pub async fn insert_token(
     hash: &[u8],
     token: &Token,
 ) -> sqlx::Result<()> {
+    let (level, all, ids) = token.access.parts();
     sqlx::query!(
         "INSERT INTO oauth_tokens (id, hash, grant_id, kind, scopes, created_at, expires_at,
-                                   used_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                                   used_at, access, all_workspaces, workspace_ids)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         token.id,
         hash,
         token.grant_id,
@@ -578,6 +840,9 @@ pub async fn insert_token(
         token.created_at,
         token.expires_at,
         token.used_at,
+        level.as_str(),
+        all,
+        &ids,
     )
     .execute(executor)
     .await?;
@@ -589,6 +854,9 @@ struct TokenRow {
     grant_id: Uuid,
     kind: String,
     scopes: Vec<String>,
+    access: String,
+    all_workspaces: bool,
+    workspace_ids: Vec<Uuid>,
     created_at: OffsetDateTime,
     expires_at: OffsetDateTime,
     used_at: Option<OffsetDateTime>,
@@ -603,6 +871,7 @@ impl TryFrom<TokenRow> for Token {
             grant_id: row.grant_id,
             kind: decode("token kind", &row.kind, TokenKind::parse)?,
             scopes: parse_scopes(&row.scopes)?,
+            access: given_access(&row.access, row.all_workspaces, &row.workspace_ids)?,
             created_at: row.created_at,
             expires_at: row.expires_at,
             used_at: row.used_at,
@@ -618,7 +887,8 @@ pub async fn lock_refresh(
 ) -> sqlx::Result<Option<Token>> {
     sqlx::query_as!(
         TokenRow,
-        "SELECT id, grant_id, kind, scopes, created_at, expires_at, used_at
+        "SELECT id, grant_id, kind, scopes, access, all_workspaces, workspace_ids, created_at,
+                expires_at, used_at
          FROM oauth_tokens WHERE hash = $1 AND kind = 'refresh' FOR UPDATE",
         hash,
     )
@@ -645,7 +915,8 @@ pub async fn use_token(
 pub async fn token(executor: impl PgExecutor<'_>, hash: &[u8]) -> sqlx::Result<Option<Token>> {
     sqlx::query_as!(
         TokenRow,
-        "SELECT id, grant_id, kind, scopes, created_at, expires_at, used_at
+        "SELECT id, grant_id, kind, scopes, access, all_workspaces, workspace_ids, created_at,
+                expires_at, used_at
          FROM oauth_tokens WHERE hash = $1",
         hash,
     )
@@ -702,10 +973,15 @@ pub async fn access_by_hash(
     sqlx::query_as!(
         AccessRow,
         r#"SELECT t.id AS token_id, t.kind AS token_kind, t.scopes AS token_scopes,
+                  t.access AS token_access, t.all_workspaces AS token_all_workspaces,
+                  t.workspace_ids AS token_workspace_ids,
                   t.created_at AS token_created_at, t.expires_at AS token_expires_at,
                   t.used_at AS token_used_at,
-                  g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,
-                  g.audience, g.created_at, g.updated_at, g.last_used_at,
+                  g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,
                   c.name AS client_name,
                   u.kind, u.email, u.display_name, u.role, u.hue, u.email_verified_at,
                   u.disabled_at, u.created_at AS user_created_at,
@@ -718,15 +994,23 @@ pub async fn access_by_hash(
                   ) AS "owner_active!",
                   COALESCE(w.agents_enabled, false) AS "workspace_agents_on!",
                   p.disabled_at IS NOT NULL AS "person_disabled!",
-                  pm.role AS "person_role?"
+                  CASE
+                      WHEN g.access = 'full' OR g.all_workspaces THEN true
+                      WHEN g.workspace_id IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM workspace_members m
+                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)
+                      ELSE EXISTS (
+                          SELECT 1 FROM oauth_grant_workspaces gw
+                          JOIN workspace_members m
+                            ON m.workspace_id = gw.workspace_id AND m.user_id = g.person_id
+                          WHERE gw.grant_id = g.id)
+                  END AS "person_in_reach!"
            FROM oauth_tokens t
            JOIN oauth_grants g ON g.id = t.grant_id
            JOIN oauth_clients c ON c.id = g.client_id
            JOIN users u ON u.id = g.user_id
            JOIN users p ON p.id = g.person_id
            LEFT JOIN workspaces w ON w.id = u.workspace_id
-           LEFT JOIN workspace_members pm
-                  ON pm.workspace_id = g.workspace_id AND pm.user_id = g.person_id
            WHERE t.hash = $1 AND t.kind = 'access'"#,
         hash,
     )
@@ -744,10 +1028,15 @@ pub async fn access_by_id(
     sqlx::query_as!(
         AccessRow,
         r#"SELECT t.id AS token_id, t.kind AS token_kind, t.scopes AS token_scopes,
+                  t.access AS token_access, t.all_workspaces AS token_all_workspaces,
+                  t.workspace_ids AS token_workspace_ids,
                   t.created_at AS token_created_at, t.expires_at AS token_expires_at,
                   t.used_at AS token_used_at,
-                  g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,
-                  g.audience, g.created_at, g.updated_at, g.last_used_at,
+                  g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,
                   c.name AS client_name,
                   u.kind, u.email, u.display_name, u.role, u.hue, u.email_verified_at,
                   u.disabled_at, u.created_at AS user_created_at,
@@ -760,15 +1049,23 @@ pub async fn access_by_id(
                   ) AS "owner_active!",
                   COALESCE(w.agents_enabled, false) AS "workspace_agents_on!",
                   p.disabled_at IS NOT NULL AS "person_disabled!",
-                  pm.role AS "person_role?"
+                  CASE
+                      WHEN g.access = 'full' OR g.all_workspaces THEN true
+                      WHEN g.workspace_id IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM workspace_members m
+                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)
+                      ELSE EXISTS (
+                          SELECT 1 FROM oauth_grant_workspaces gw
+                          JOIN workspace_members m
+                            ON m.workspace_id = gw.workspace_id AND m.user_id = g.person_id
+                          WHERE gw.grant_id = g.id)
+                  END AS "person_in_reach!"
            FROM oauth_tokens t
            JOIN oauth_grants g ON g.id = t.grant_id
            JOIN oauth_clients c ON c.id = g.client_id
            JOIN users u ON u.id = g.user_id
            JOIN users p ON p.id = g.person_id
            LEFT JOIN workspaces w ON w.id = u.workspace_id
-           LEFT JOIN workspace_members pm
-                  ON pm.workspace_id = g.workspace_id AND pm.user_id = g.person_id
            WHERE t.id = $1 AND t.kind = 'access'"#,
         id,
     )
@@ -786,8 +1083,11 @@ pub async fn found_grant(
 ) -> sqlx::Result<Option<FoundGrant>> {
     sqlx::query_as!(
         GrantStandingRow,
-        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.scopes,
-                  g.audience, g.created_at, g.updated_at, g.last_used_at,
+        r#"SELECT g.id, g.client_id, g.person_id, g.user_id, g.workspace_id, g.access,
+                  g.all_workspaces,
+                  ARRAY(SELECT gw.workspace_id FROM oauth_grant_workspaces gw
+                        WHERE gw.grant_id = g.id ORDER BY 1) AS "set_ids!",
+                  g.scopes, g.audience, g.created_at, g.updated_at, g.last_used_at,
                   c.name AS client_name,
                   u.kind, u.email, u.display_name, u.role, u.hue, u.email_verified_at,
                   u.disabled_at, u.created_at AS user_created_at,
@@ -800,14 +1100,22 @@ pub async fn found_grant(
                   ) AS "owner_active!",
                   COALESCE(w.agents_enabled, false) AS "workspace_agents_on!",
                   p.disabled_at IS NOT NULL AS "person_disabled!",
-                  pm.role AS "person_role?"
+                  CASE
+                      WHEN g.access = 'full' OR g.all_workspaces THEN true
+                      WHEN g.workspace_id IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM workspace_members m
+                          WHERE m.workspace_id = g.workspace_id AND m.user_id = g.person_id)
+                      ELSE EXISTS (
+                          SELECT 1 FROM oauth_grant_workspaces gw
+                          JOIN workspace_members m
+                            ON m.workspace_id = gw.workspace_id AND m.user_id = g.person_id
+                          WHERE gw.grant_id = g.id)
+                  END AS "person_in_reach!"
            FROM oauth_grants g
            JOIN oauth_clients c ON c.id = g.client_id
            JOIN users u ON u.id = g.user_id
            JOIN users p ON p.id = g.person_id
            LEFT JOIN workspaces w ON w.id = u.workspace_id
-           LEFT JOIN workspace_members pm
-                  ON pm.workspace_id = g.workspace_id AND pm.user_id = g.person_id
            WHERE g.id = $1"#,
         id,
     )
@@ -823,7 +1131,10 @@ struct GrantStandingRow {
     client_id: Uuid,
     person_id: Uuid,
     user_id: Uuid,
-    workspace_id: Uuid,
+    workspace_id: Option<Uuid>,
+    access: String,
+    all_workspaces: bool,
+    set_ids: Vec<Uuid>,
     scopes: Vec<String>,
     audience: String,
     created_at: OffsetDateTime,
@@ -845,7 +1156,7 @@ struct GrantStandingRow {
     owner_active: bool,
     workspace_agents_on: bool,
     person_disabled: bool,
-    person_role: Option<String>,
+    person_in_reach: bool,
 }
 
 impl GrantStandingRow {
@@ -870,6 +1181,9 @@ impl GrantStandingRow {
             person_id: self.person_id,
             user_id: self.user_id,
             workspace_id: self.workspace_id,
+            access: self.access,
+            all_workspaces: self.all_workspaces,
+            set_ids: self.set_ids,
             scopes: self.scopes,
             audience: self.audience,
             created_at: self.created_at,
@@ -878,7 +1192,7 @@ impl GrantStandingRow {
         })?;
         let standing = GrantStanding {
             person_disabled: self.person_disabled,
-            person_role: self.person_role.as_deref().map(parse_role).transpose()?,
+            person_in_reach: self.person_in_reach,
             kind: user.kind,
             owner_id: user.owner_id,
             identity_workspace_id: user.workspace_id,
@@ -902,6 +1216,9 @@ struct AccessRow {
     token_id: Uuid,
     token_kind: String,
     token_scopes: Vec<String>,
+    token_access: String,
+    token_all_workspaces: bool,
+    token_workspace_ids: Vec<Uuid>,
     token_created_at: OffsetDateTime,
     token_expires_at: OffsetDateTime,
     token_used_at: Option<OffsetDateTime>,
@@ -909,7 +1226,10 @@ struct AccessRow {
     client_id: Uuid,
     person_id: Uuid,
     user_id: Uuid,
-    workspace_id: Uuid,
+    workspace_id: Option<Uuid>,
+    access: String,
+    all_workspaces: bool,
+    set_ids: Vec<Uuid>,
     scopes: Vec<String>,
     audience: String,
     created_at: OffsetDateTime,
@@ -931,7 +1251,7 @@ struct AccessRow {
     owner_active: bool,
     workspace_agents_on: bool,
     person_disabled: bool,
-    person_role: Option<String>,
+    person_in_reach: bool,
 }
 
 impl AccessRow {
@@ -941,6 +1261,9 @@ impl AccessRow {
             grant_id: self.id,
             kind: self.token_kind,
             scopes: self.token_scopes,
+            access: self.token_access,
+            all_workspaces: self.token_all_workspaces,
+            workspace_ids: self.token_workspace_ids,
             created_at: self.token_created_at,
             expires_at: self.token_expires_at,
             used_at: self.token_used_at,
@@ -951,6 +1274,9 @@ impl AccessRow {
             person_id: self.person_id,
             user_id: self.user_id,
             workspace_id: self.workspace_id,
+            access: self.access,
+            all_workspaces: self.all_workspaces,
+            set_ids: self.set_ids,
             scopes: self.scopes,
             audience: self.audience,
             created_at: self.created_at,
@@ -972,7 +1298,7 @@ impl AccessRow {
             owner_active: self.owner_active,
             workspace_agents_on: self.workspace_agents_on,
             person_disabled: self.person_disabled,
-            person_role: self.person_role,
+            person_in_reach: self.person_in_reach,
         }
         .split()?;
         Ok(FoundAccess { token, found })

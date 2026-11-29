@@ -1,16 +1,16 @@
-//! Consent: whom a client may act as, in which workspace, and with which scopes, and how
-//! its tokens' scopes follow the grant afterwards.
+//! Consent: whom a client may act as, how far, and with which scopes, and how its tokens'
+//! scopes follow the grant afterwards.
 //!
-//! A person connects a client as themselves, or as one of their agents in the workspace,
-//! as the setting `mcp.identities` and the workspace's agent switch allow. Acting as
-//! themselves it may read and write, and administer the workspace when they own or
-//! administer it; acting as an agent it reads and writes, never more. The scopes a token
-//! has are the ones it was given that the grant still has: consenting to fewer narrows
-//! every token at once, and refreshing never widens them.
+//! A person connects a client as themselves, or as one of their agents in a workspace, as
+//! the setting `mcp.identities` and the workspace's agent switch allow. Acting as
+//! themselves it may read and write, and administer the workspaces they own or administer;
+//! acting as an agent it reads and writes, never more. The scopes a token has are the ones
+//! it was given that the grant still has: consenting to fewer narrows every token at once,
+//! and refreshing never widens them.
 
 use uuid::Uuid;
 
-use super::{ErrorCode, Grant, Problem};
+use super::{Access, ErrorCode, Grant, Problem};
 use crate::agents::{AgentStatus, IdentityMode, Standing};
 use crate::auth::{Scope, UserKind};
 use crate::workspaces::WorkspaceRole;
@@ -145,8 +145,10 @@ pub fn refreshed_scopes(
 pub struct GrantStanding {
     /// The person who consented cannot sign in.
     pub person_disabled: bool,
-    /// Their role in the grant's workspace; `None` once they are out of it.
-    pub person_role: Option<WorkspaceRole>,
+    /// Whether the person is in a workspace the grant names: one of its own, for workspace
+    /// access to some. Always, for every workspace and for full access, which reach the
+    /// workspaces they join later.
+    pub person_in_reach: bool,
     /// What the client acts as.
     pub kind: UserKind,
     /// The owner of the identity, for an agent.
@@ -157,24 +159,35 @@ pub struct GrantStanding {
     pub agent: Standing,
 }
 
+/// The settings a grant's standing depends on.
+#[derive(Debug, Clone, Copy)]
+pub struct AccessSettings<'a, S> {
+    /// `mcp.identities`, as its texts.
+    pub identities: &'a [S],
+    /// `oauth.full_access`.
+    pub full_access: bool,
+}
+
 impl GrantStanding {
-    /// Whether `grant` works now, with `mcp.identities` as its texts: its person can sign
-    /// in, and the identity it acts as is still one the setting allows. As the person, they
-    /// are in its workspace. As an agent, the agent is still theirs, of that workspace, and
-    /// works: not deleted, nor suspended, nor switched off.
-    pub fn works<S: AsRef<str>>(&self, grant: &Grant, identities: &[S]) -> bool {
+    /// Whether `grant` works now, with `settings`: its person can sign in, and the identity
+    /// it acts as is still one `mcp.identities` allows. As the person, they are in a
+    /// workspace it names, and for full access, `oauth.full_access` is on. As an agent, the
+    /// agent is still theirs, of the grant's workspace, and works: not deleted, nor
+    /// suspended, nor switched off.
+    pub fn works<S: AsRef<str>>(&self, grant: &Grant, settings: &AccessSettings<'_, S>) -> bool {
         if self.person_disabled {
             return false;
         }
         if !grant.acts_as_agent() {
             return self.kind == UserKind::Human
-                && IdentityMode::User.among(identities)
-                && self.person_role.is_some();
+                && IdentityMode::User.among(settings.identities)
+                && self.person_in_reach
+                && (grant.access != Access::Full || settings.full_access);
         }
         self.agent_of(grant)
             && self
                 .agent
-                .status(self.kind, IdentityMode::Agent.among(identities))
+                .status(self.kind, IdentityMode::Agent.among(settings.identities))
                 .works()
     }
 
@@ -196,11 +209,12 @@ impl GrantStanding {
         (!status.works()).then_some(status)
     }
 
-    /// Whether the identity is an agent of the grant's person, in the grant's workspace.
+    /// Whether the identity is an agent of the grant's person, in the grant's one workspace.
     fn agent_of(&self, grant: &Grant) -> bool {
         self.kind == UserKind::Agent
             && self.owner_id == Some(grant.person_id)
-            && self.identity_workspace_id == Some(grant.workspace_id)
+            && self.identity_workspace_id.is_some()
+            && self.identity_workspace_id == grant.single_workspace()
     }
 }
 
@@ -212,6 +226,14 @@ mod tests {
     use super::*;
 
     const BOTH: &[&str] = &["user", "agent"];
+
+    /// The settings with `identities` and full access on.
+    fn on<'a>(identities: &'a [&'a str]) -> AccessSettings<'a, &'a str> {
+        AccessSettings {
+            identities,
+            full_access: true,
+        }
+    }
 
     #[test]
     fn the_setting_and_the_workspace_switch_decide_the_identities() {
@@ -342,7 +364,7 @@ mod tests {
             client_id: Uuid::from_u128(2),
             person_id: Uuid::from_u128(3),
             user_id: Uuid::from_u128(if as_agent { 4 } else { 3 }),
-            workspace_id: Uuid::from_u128(5),
+            access: Access::workspace(Uuid::from_u128(5)),
             scopes: vec![Scope::Read],
             audience: Audience::Mcp,
             created_at: at,
@@ -360,7 +382,7 @@ mod tests {
     fn person() -> GrantStanding {
         GrantStanding {
             person_disabled: false,
-            person_role: Some(WorkspaceRole::Member),
+            person_in_reach: true,
             kind: UserKind::Human,
             owner_id: None,
             identity_workspace_id: None,
@@ -381,18 +403,11 @@ mod tests {
     fn a_persons_grant_works_while_they_are_in_the_workspace() {
         let mine = grant(false);
 
-        assert!(person().works(&mine, BOTH));
-        for role in WorkspaceRole::ALL {
-            let standing = GrantStanding {
-                person_role: Some(*role),
-                ..person()
-            };
-            assert!(standing.works(&mine, BOTH), "{role}");
-        }
+        assert!(person().works(&mine, &on(BOTH)));
         for (standing, why) in [
             (
                 GrantStanding {
-                    person_role: None,
+                    person_in_reach: false,
                     ..person()
                 },
                 "out of the workspace",
@@ -412,10 +427,10 @@ mod tests {
                 "not a person",
             ),
         ] {
-            assert!(!standing.works(&mine, BOTH), "{why}");
+            assert!(!standing.works(&mine, &on(BOTH)), "{why}");
         }
         assert!(
-            !person().works(&mine, &["agent"]),
+            !person().works(&mine, &on(&["agent"])),
             "acting as the person is switched off"
         );
     }
@@ -424,9 +439,9 @@ mod tests {
     fn an_agents_grant_works_while_the_agent_does_and_is_theirs() {
         let theirs = grant(true);
 
-        assert!(agent().works(&theirs, BOTH));
+        assert!(agent().works(&theirs, &on(BOTH)));
         assert!(
-            agent().works(&theirs, &["agent"]),
+            agent().works(&theirs, &on(&["agent"])),
             "acting as a person may be off"
         );
         for (standing, why) in [
@@ -503,12 +518,103 @@ mod tests {
                 "a person",
             ),
         ] {
-            assert!(!standing.works(&theirs, BOTH), "{why}");
+            assert!(!standing.works(&theirs, &on(BOTH)), "{why}");
         }
         assert!(
-            !agent().works(&theirs, &["user"]),
+            !agent().works(&theirs, &on(&["user"])),
             "agents are switched off on the instance"
         );
+    }
+
+    fn reaching(access: Access) -> Grant {
+        Grant {
+            access,
+            ..grant(false)
+        }
+    }
+
+    #[test]
+    fn a_grant_of_some_workspaces_works_while_the_person_is_in_one_of_them() {
+        let some = reaching(Access::Workspaces(crate::auth::WorkspaceScope::Only(
+            [Uuid::from_u128(5), Uuid::from_u128(6)].into(),
+        )));
+
+        assert!(person().works(&some, &on(BOTH)));
+        let out = GrantStanding {
+            person_in_reach: false,
+            ..person()
+        };
+        assert!(!out.works(&some, &on(BOTH)), "in none of them");
+    }
+
+    #[test]
+    fn every_workspace_and_full_access_work_whatever_the_memberships() {
+        for access in [
+            Access::Workspaces(crate::auth::WorkspaceScope::All),
+            Access::Full,
+        ] {
+            assert!(
+                person().works(&reaching(access.clone()), &on(BOTH)),
+                "{access:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_access_stops_while_turned_off_and_works_again_after() {
+        let full = reaching(Access::Full);
+        let off = AccessSettings {
+            identities: BOTH,
+            full_access: false,
+        };
+
+        assert!(!person().works(&full, &off));
+        assert!(person().works(&full, &on(BOTH)));
+        assert!(
+            person().works(&grant(false), &off),
+            "workspace access does not need it"
+        );
+    }
+
+    #[test]
+    fn acting_as_the_person_stops_at_every_level_without_user_in_mcp_identities() {
+        for access in [
+            Access::workspace(Uuid::from_u128(5)),
+            Access::Workspaces(crate::auth::WorkspaceScope::All),
+            Access::Full,
+        ] {
+            assert!(
+                !person().works(&reaching(access.clone()), &on(&["agent"])),
+                "{access:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agents_grant_works_only_in_its_agents_workspace() {
+        let elsewhere = Grant {
+            access: Access::workspace(Uuid::from_u128(9)),
+            ..grant(true)
+        };
+        let several = Grant {
+            access: Access::Workspaces(crate::auth::WorkspaceScope::Only(
+                [Uuid::from_u128(5), Uuid::from_u128(9)].into(),
+            )),
+            ..grant(true)
+        };
+        let everywhere = Grant {
+            access: Access::Full,
+            ..grant(true)
+        };
+
+        assert!(agent().works(&grant(true), &on(BOTH)));
+        for (wrong, why) in [
+            (elsewhere, "another workspace"),
+            (several, "several"),
+            (everywhere, "full access"),
+        ] {
+            assert!(!agent().works(&wrong, &on(BOTH)), "{why}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * List the connected apps
-         * @description The clients the person connected over OAuth, as themselves or as their agents, each in one workspace with its scopes. Needs a session or an API token across the instance with the read scope.
+         * @description The clients the person connected over OAuth, as themselves or as their agents, each with how far it reaches and its scopes. Needs a session, an API token across the instance, or an OAuth token with full access, with the read scope.
          */
         get: operations["list_connected_apps"];
         put?: never;
@@ -39,6 +39,26 @@ export interface paths {
          * @description Revokes one of the person's grants: every token of it stops working at once. From a browser session alone.
          */
         delete: operations["disconnect_app"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/connected-apps/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Narrow what an app may do
+         * @description Narrows one of the person's grants at once, for every token of it: from full access to every workspace or to some, from every workspace to some, from some to fewer, and to fewer scopes. Narrowing to some workspaces from every workspace or full access takes workspaces the person is in now. An agent's connection narrows its scopes alone. Giving more is the consent page's: connect it again from the app. From a browser session alone.
+         */
+        put: operations["narrow_app"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1366,7 +1386,7 @@ export interface paths {
         put?: never;
         /**
          * What a client asks to be allowed
-         * @description Checks an authorization request again, from the consent page's address, and says what the page offers: the client, where the browser goes back to, and each of the person's workspaces with whom the client may act as there, the person or one of their agents that works, and with which scopes. Only reads. From a browser session alone.
+         * @description Checks an authorization request again, from the consent page's address, and says what the page offers: the client, where the browser goes back to, each of the person's workspaces with whom the client may act as there, the person or one of their agents that works, and with which scopes, and what acting as the person may reach beyond one workspace: every workspace, or full access while `oauth.full_access` is on. Only reads. From a browser session alone.
          */
         post: operations["read_consent"];
         delete?: never;
@@ -1386,7 +1406,7 @@ export interface paths {
         put?: never;
         /**
          * Allow a client
-         * @description Grants the client what the person chose, from a browser session alone: the workspace, whom it acts as, the person or one of their agents that works there, and scopes among those offered. Consenting again to the same client, workspace and identity replaces the grant's scopes. Answers where to send the browser: the client's redirect URI with a code that works once, within a minute, with the request's PKCE verifier.
+         * @description Grants the client what the person chose, from a browser session alone: whom it acts as, the person or one of their agents that works, how far it reaches, and scopes among those offered. An agent works in its workspace, `workspace_id`. The person gives workspace access to one workspace (`workspace_id`), to several (`workspace_ids`) or to every workspace of theirs, now and later (`all_workspaces`), or full access (`access: full`). Consenting again to the same client, identity and one workspace replaces that grant's scopes; to more than one workspace, all or full access, it replaces the access and scopes of the client's one wider grant. Answers where to send the browser: the client's redirect URI with a code that works once, within a minute, with the request's PKCE verifier.
          */
         post: operations["approve_consent"];
         delete?: never;
@@ -1903,6 +1923,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search every workspace
+         * @description What `/workspaces/{id}/search` finds, across every workspace the caller is in and the request reaches, ranked together, or in the one `workspace_id` names. A token inside some workspaces searches those alone. With `created_by` or `edited_by`, the workspaces where the caller is a guest are left out. Across more than 100 workspaces, the request names one.
+         */
+        get: operations["search_everywhere"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The rows assigned to the caller, in every workspace
+         * @description The rows of the databases of every workspace the caller is in and the request reaches, or of the one `workspace_id` names, that a person property names the caller in, out of the trash, that the caller sees: the most recently changed first, at most 100, each with its workspace and status. A token inside some workspaces reads those alone. Across more than 100 workspaces, the request names one.
+         */
+        get: operations["list_all_tasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/teamspaces/{id}/export": {
         parameters: {
             query?: never;
@@ -2024,7 +2084,7 @@ export interface paths {
         };
         /**
          * Whom the request acts as
-         * @description Its identity, a person or an agent or integration with its owner, its scopes, and the workspace its token is bound to. Unlike `/account`, it answers every credential, an agent's token too.
+         * @description Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.
          */
         get: operations["whoami"];
         put?: never;
@@ -2084,7 +2144,7 @@ export interface paths {
         };
         /**
          * List the caller's workspaces
-         * @description Each workspace the caller is in, with their role, slug and hue, and whether they may create one.
+         * @description Each workspace the caller is in, with their role, slug and hue, and whether they may create one. A token inside some workspaces lists those, and may create none.
          */
         get: operations["list_workspaces"];
         put?: never;
@@ -3035,6 +3095,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description How far an OAuth connection acting as a person reaches: `workspaces`, inside the
+         *     workspaces chosen or every workspace of theirs, or `full`, wherever they may but for what
+         *     only a browser session does.
+         * @enum {string}
+         */
+        AccessLevel: "workspaces" | "full";
         AddFavorite: {
             /** Format: uuid */
             page_id: string;
@@ -3206,8 +3273,27 @@ export interface components {
             /** @description Oldest first. */
             tokens: components["schemas"]["ApiToken"][];
         };
+        /** @description How far a connected app reaches. */
+        AppAccess: {
+            /** @description Every workspace whoever connected it is in, now and later. */
+            all_workspaces: boolean;
+            level: components["schemas"]["AccessLevel"];
+            /** @description The workspaces it names, for workspace access to some, by name. */
+            workspaces: components["schemas"]["AppWorkspaceIn"][];
+        };
         /** @description A workspace a connected app acts in. */
         AppWorkspace: {
+            /** Format: uuid */
+            id: string;
+            /** @example Design */
+            name: string;
+            /** @example design */
+            slug: string;
+        };
+        /** @description A workspace a connected app names, by name. */
+        AppWorkspaceIn: {
+            /** @description Whoever connected it is in it now. */
+            connected_by_in: boolean;
             /** Format: uuid */
             id: string;
             /** @example Design */
@@ -3225,20 +3311,28 @@ export interface components {
         };
         /** @description The person's answer: the request, and what they chose. */
         ApproveConsent: {
+            access?: components["schemas"]["AccessLevel"] | null;
             /**
              * Format: uuid
-             * @description One of the person's agents there that the client acts as; absent, it acts as the
-             *     person.
+             * @description One of the person's agents in `workspace_id` that the client acts as; absent, it
+             *     acts as the person.
              */
             agent_id?: string | null;
+            /** @description Workspace access to every workspace of the person's, now and later. */
+            all_workspaces?: boolean;
             request: components["schemas"]["AuthorizationParams"];
-            /** @description Some of the scopes offered for that identity. */
+            /** @description Some of the scopes offered for that identity and access. */
             scopes: string[];
             /**
              * Format: uuid
-             * @description The workspace the client acts in.
+             * @description One workspace, as before: the agent's, or the person's one workspace.
              */
-            workspace_id: string;
+            workspace_id?: string | null;
+            /**
+             * @description Workspace access to these, acting as the person: at least one. Not with
+             *     `workspace_id`.
+             */
+            workspace_ids?: string[] | null;
         };
         /**
          * @description How an attempt went.
@@ -3311,7 +3405,7 @@ export interface components {
          * @enum {string}
          */
         BlockChangeKind: "same" | "changed" | "added" | "removed";
-        /** @description The workspace a token is bound to. */
+        /** @description The one workspace a token works in. */
         BoundWorkspace: {
             /** Format: uuid */
             id: string;
@@ -3475,13 +3569,16 @@ export interface components {
             property: string;
             value?: components["schemas"]["Value"] | null;
         };
-        /** @description A client a person connected: one workspace, one identity, some scopes. */
+        /** @description A client a person connected: one identity, how far it reaches, some scopes. */
         ConnectedAppInfo: {
+            /** @description How far it reaches. */
+            access: components["schemas"]["AppAccess"];
             client: components["schemas"]["ConsentClient"];
             connected_by: components["schemas"]["ConnectedBy"];
             /**
-             * @description False while whoever connected it is out of its workspace: its tokens are refused
-             *     meanwhile, and work again once they are back.
+             * @description False while whoever connected it is in none of the workspaces it names: its tokens
+             *     are refused meanwhile, and work again once they are back. Always true for every
+             *     workspace and full access.
              */
             connected_by_in_workspace: boolean;
             /**
@@ -3508,7 +3605,7 @@ export interface components {
              * @description When it was last consented to.
              */
             updated_at: string;
-            workspace: components["schemas"]["AppWorkspace"];
+            workspace?: components["schemas"]["AppWorkspace"] | null;
         };
         ConnectedAppList: {
             /** @description Last used first. */
@@ -3539,6 +3636,7 @@ export interface components {
         /** @description What the consent page shows. */
         ConsentInfo: {
             client: components["schemas"]["ConsentClient"];
+            person_access?: components["schemas"]["PersonAccessOffer"] | null;
             /**
              * @description Its scheme, host and port, a host in other alphabets written in ASCII.
              * @example http://127.0.0.1:51004
@@ -4088,6 +4186,8 @@ export interface components {
             message: string;
             /** @description Each field that is wrong and why, when a request had several, such as settings. */
             problems?: components["schemas"]["ProblemDetail"][];
+            /** @description For `workspace_required`: some of the workspaces to name one of, at most 20. */
+            workspaces?: components["schemas"]["WorkspaceChoice"][];
         };
         FavoriteList: {
             /** @description In the caller's order. */
@@ -4593,7 +4693,7 @@ export interface components {
             product: string;
             /**
              * @description The server's version.
-             * @example 0.2.1
+             * @example 0.2.2
              */
             version: string;
         };
@@ -4629,6 +4729,20 @@ export interface components {
         /** @description Where something goes among its siblings. */
         MoveTo: {
             placement: components["schemas"]["Placement"];
+        };
+        /**
+         * @description What a connected app may do from now on: the whole new state of its access and scopes,
+         *     the same or less than it has.
+         */
+        NarrowApp: {
+            /** @description `workspaces` or `full`, as it has or less. */
+            access: components["schemas"]["AccessLevel"];
+            /** @description Every workspace of the person's, now and later. */
+            all_workspaces?: boolean;
+            /** @description Some of the scopes it has. */
+            scopes: string[];
+            /** @description The workspaces it keeps, for workspace access to some: at least one. */
+            workspace_ids?: string[];
         };
         NewComment: {
             /** @description Markdown limited to inline content, at most 10000 characters. */
@@ -4942,6 +5056,18 @@ export interface components {
             id: string;
             kind: components["schemas"]["UserKind"];
             owner?: components["schemas"]["Owner"] | null;
+        };
+        /** @description What acting as the person may reach beyond one workspace. */
+        PersonAccessOffer: {
+            /** @description The scopes for every workspace of theirs, now and later: read, write and admin. */
+            all_workspaces_scopes: components["schemas"]["Scope"][];
+            /** @description The scopes with full access; absent while `oauth.full_access` is off. */
+            full_access_scopes?: components["schemas"]["Scope"][] | null;
+            /**
+             * @description The person is an instance admin, whose full access with the admin scope does the
+             *     instance's admin work too.
+             */
+            instance_admin: boolean;
         };
         /**
          * @description Where a page goes among its siblings: `"first"`, `"last"`, `{"after": id}` or
@@ -5377,8 +5503,8 @@ export interface components {
         /** @description A runtime setting as admins see it, with secrets redacted. */
         Setting: {
             /**
-             * @description Changes only from a browser session, never with an API token: a secret, or a setting
-             *     that says where one goes, such as the mail server.
+             * @description Changes only from a browser session, never with a token: a secret, a setting that
+             *     says where one goes, such as the mail server, or one that says what tokens may do.
              */
             browser_only: boolean;
             default: components["schemas"]["Value"];
@@ -5549,6 +5675,11 @@ export interface components {
             database_title?: string | null;
             row: components["schemas"]["Row"];
             status?: components["schemas"]["TaskStatus"] | null;
+            /**
+             * Format: uuid
+             * @description The workspace it is in.
+             */
+            workspace_id: string;
         };
         /** @description The rows assigned to the caller. */
         TaskList: {
@@ -5703,6 +5834,17 @@ export interface components {
             to?: string | null;
             /** Format: uuid */
             view_id: string;
+        };
+        /** @description How far an OAuth token reaches, as its grant and what it was given allow now. */
+        TokenAccess: {
+            /** @description Every workspace its person is in, now and later. */
+            all_workspaces: boolean;
+            level: components["schemas"]["AccessLevel"];
+            /**
+             * @description The workspaces it names, for workspace access to some; empty for every workspace
+             *     and for full access.
+             */
+            workspace_ids: string[];
         };
         /** @description A request to the token endpoint, a form. */
         TokenForm: {
@@ -5928,7 +6070,7 @@ export interface components {
             state: components["schemas"]["UpdateState"];
             /**
              * @description The updater's own version.
-             * @example 0.2.1
+             * @example 0.2.2
              */
             updater_version: string;
             /**
@@ -5948,7 +6090,7 @@ export interface components {
             checked_at?: string | null;
             /**
              * @description The server's version, as `GET /meta` says it.
-             * @example 0.2.1
+             * @example 0.2.2
              */
             current: string;
             /**
@@ -6159,6 +6301,7 @@ export interface components {
         };
         /** @description Whom a request acts as, and what it may do. */
         WhoAmI: {
+            access?: components["schemas"]["TokenAccess"] | null;
             credential: components["schemas"]["CredentialKind"];
             /** @description A person, or an agent or integration with the person it acts for. */
             identity: components["schemas"]["Person"];
@@ -6206,6 +6349,13 @@ export interface components {
              *     refused.
              */
             enabled: boolean;
+        };
+        /** @description A workspace a request may name. */
+        WorkspaceChoice: {
+            /** Format: uuid */
+            id: string;
+            /** @example Design */
+            name: string;
         };
         WorkspaceLimits: {
             agents: components["schemas"]["Limit"];
@@ -6366,6 +6516,78 @@ export interface operations {
                 };
             };
             /** @description not_found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    narrow_app: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The connected app's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NarrowApp"];
+            };
+        };
+        responses: {
+            /** @description The connected app as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectedAppInfo"];
+                };
+            };
+            /** @description invalid_access: more than it has, or no workspace left; or invalid_scope: a scope it does not have, or none. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden: not a browser session; or token_bound. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: no such connected app, or a workspace the person is not in. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -11255,7 +11477,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConsentDecision"];
                 };
             };
-            /** @description The request's problem, as for /oauth/consent, or invalid_scope. */
+            /** @description The request's problem, as for /oauth/consent; invalid_scope; or invalid_access: no workspace chosen, workspace_id with workspace_ids, full access or all workspaces naming workspaces, or an agent given more than its workspace. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11273,7 +11495,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description forbidden, or identity_unavailable: acting as that identity is off, or the agent does not work. */
+            /** @description forbidden; identity_unavailable: acting as that identity is off, or the agent does not work; or access_unavailable: full access is turned off. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13553,6 +13775,188 @@ export interface operations {
             };
             /** @description limit_reached: the row's values would take more than 64 KiB. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    search_everywhere: {
+        parameters: {
+            query?: {
+                /** @description Only this workspace's pages; every workspace's the caller reaches when absent. */
+                workspace_id?: string;
+                /**
+                 * @description Words, all of which must be there, each of two characters or more also finding the
+                 *     words it starts; "quoted words" in that order; -word to leave out what holds it; OR
+                 *     between two terms for either. Titles also match loosely, misspelled. At most 200
+                 *     characters. Empty or absent, the filters alone list what they let through, the most
+                 *     recently changed first.
+                 */
+                query?: string;
+                /** @description Only the pages of this teamspace. */
+                teamspace_id?: string;
+                /** @description Only pages, databases or rows. */
+                kind?: components["schemas"]["PageKind"];
+                /** @description Only those this member made. Workspaces where the caller is a guest are left out. */
+                created_by?: string;
+                /**
+                 * @description Only those this member changed last. Workspaces where the caller is a guest are left
+                 *     out.
+                 */
+                edited_by?: string;
+                /**
+                 * @description Only those changed within this long, such as `7d` or `12h`, at most ten years.
+                 * @example 7d
+                 */
+                edited_within?: string;
+                /** @description Where the part starts: the `next` of the part before. */
+                after?: string;
+                /** @description Results in the part, 1 to 50; 20 when absent. At most the best 1000 are reached. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The results, or a part of them. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResults"];
+                };
+            };
+            /** @description invalid_search, invalid_input or invalid_query, as for a workspace's search; workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden: a guest filtering by member in the workspace named; or insufficient_scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: no such workspace, or one the caller is not in or the token does not reach. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description rate_limited: too many searches; Retry-After says when to try again. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy, or timeout, as for a workspace's search. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_all_tasks: {
+        parameters: {
+            query?: {
+                /** @description Only this workspace's; every workspace the caller reaches when absent. */
+                workspace_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tasks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            /** @description workspace_required: the caller reaches more than 100 workspaces and names none, and the error's workspaces name up to 20 of them; invalid_query: a parameter that does not read. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description insufficient_scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: no such workspace, or one the caller is not in or the token does not reach. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

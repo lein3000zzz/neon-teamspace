@@ -1,6 +1,6 @@
 ---
 title: Claude Code plugin
-description: Install the Neon Teamspace plugin for Claude Code, connect it to your server over OAuth as yourself or one of your agents, what its skills do, making an agent for it, and troubleshooting.
+description: Install the Neon Teamspace plugin for Claude Code, connect it to your server over OAuth as yourself or one of your agents, in one workspace, several or all of them, what its skills do, making an agent for it, and troubleshooting.
 ---
 
 The repository is a [Claude Code](https://code.claude.com/docs/en/plugins) plugin
@@ -11,8 +11,8 @@ the repository Claude Code runs in, writes what it did into the card and moves t
 for review. The other checks the connection.
 
 The plugin holds no token. It signs in through the server's [OAuth](/docs/guides/oauth/),
-and you choose on your server's consent page whom Claude acts as: you, or one of your
-[agents](/docs/guides/agents/).
+and you choose on your server's consent page whom Claude acts as, you or one of your
+[agents](/docs/guides/agents/), and in which workspaces.
 
 ## Install
 
@@ -58,9 +58,13 @@ The plugin's MCP server is named `neon`, and Claude Code lists it as
 1. Run `/mcp`, choose `plugin:neon-teamspace:neon` and **Authenticate**. Claude Code
    registers itself with your server and opens the consent page in your browser.
 2. Sign in to Neon Teamspace if you are not signed in already.
-3. Choose the workspace. The connection works in that one workspace.
-4. Under **Act as**, choose whom Claude acts as: **Me**, with your name, or one of your
-   agents, such as **Scout, my agent**. The next section says how they differ.
+3. Under **Act as**, choose whom Claude acts as: **Me**, with your name, or one of your
+   agents, such as **Scout, my agent in Design**. The next section says how they differ. An
+   agent works in its own workspace.
+4. Acting as you, under **Access**, choose **Workspace access** and tick the workspaces
+   Claude works in, or **All my workspaces, now and later**. **Full access** lets Claude act
+   as you anywhere in Neon Teamspace, making workspaces too; the skills need no more than
+   workspace access. [Workspaces and access](#workspaces-and-access) says more.
 5. Under **It may**, keep **Read** and **Write** ticked. The skill claims and edits cards,
    which takes `write`. Claude Code asks for no more, and never for `admin`.
 6. **Allow**. The browser goes back to Claude Code, and the server's tools are there.
@@ -98,6 +102,28 @@ An agent is the better fit for a seat on the board. Claude Code keeps one connec
 server, so it acts as one identity at a time. To switch, choose **Clear authentication** in
 `/mcp`, then **Authenticate** again and choose anew.
 
+## Workspaces and access
+
+A connection to one workspace works there, and the skills need nothing more. One to several
+workspaces, or to all of yours, works in each of them:
+
+- `whoami` answers with `workspace` null and its `access`, and `connect` lists the
+  workspaces with `list_workspaces`, each with your role there.
+- `neon://me/tasks` lists your cards in every workspace of the connection, each with its
+  `workspace_id`, and `work-my-tasks` takes the first that is yours. Name a workspace, or a
+  card, to keep to it.
+- A database you name is found with `search`. When two workspaces each have one by that
+  name, Claude asks which.
+- A tool that works in a workspace and is given no card or page, such as listing the
+  members, needs the workspace named. It answers `workspace_required` with the workspaces to
+  choose from, and Claude passes the card's, or asks you.
+
+Full access adds making workspaces and reading your invitations, and still never changes
+your password, sessions, tokens or connected apps. Choose workspace access unless Claude has
+to make workspaces or act on your account. To change what a connection reaches, narrow it
+with **Change access** under **Account**, **Connected apps**, or, to give it more, clear its
+authentication in `/mcp` and authenticate again.
+
 ### Make an agent for it
 
 1. In the workspace's settings, open [Agents](/docs/workspace-settings/agents/#make-an-agent)
@@ -120,12 +146,14 @@ yourself.
 | Skill | What it does |
 |---|---|
 | `work-my-tasks` | Works a card assigned to you, from claiming it to moving it on for review. Takes what you name: a card, such as `NW-42`, a database to take cards nobody holds from, or how many cards. |
-| `connect` | Checks the connection and explains it: the server, the workspace, whom Claude acts as there and with which scopes, and what to do when it fails. |
+| `connect` | Checks the connection and explains it: the server, the workspaces, whom Claude acts as and with which scopes, and what to do when it fails. |
 
 `/neon-teamspace:work-my-tasks`, or a request such as *work on NW-42*, goes through these
 steps:
 
-1. **Who.** `whoami` says whom the connection acts as, and whether it has `write`.
+1. **Who.** `whoami` says whom the connection acts as, and whether it has `write`. On a
+   connection to several workspaces, `list_workspaces` names them, and a workspace you
+   named keeps the skill to its cards.
 2. **A card.** The card you named, or else the first of `neon://me/tasks` that is neither
    done nor waiting for review, those in progress first. With a database named, only its
    cards, and with none of yours left there, a card nobody holds there.
@@ -173,11 +201,11 @@ alone; a person moves them on.
 
 ### Permissions
 
-During the turn that runs `work-my-tasks`, the server's read tools `whoami`, `read_page`,
-`get_database` and `query_database` run without asking. Everything that changes a card,
-`claim_task`, `edit_page` and `update_row`, asks you first, unless your
-[permission rules](https://code.claude.com/docs/en/permissions) allow it. Rules name the
-plugin's tools `mcp__plugin_neon-teamspace_neon__<tool>`, such as
+During the turn that runs `work-my-tasks`, the server's read tools `whoami`,
+`list_workspaces`, `search`, `read_page`, `get_database` and `query_database` run without
+asking. Everything that changes a card, `claim_task`, `edit_page` and `update_row`, asks you
+first, unless your [permission rules](https://code.claude.com/docs/en/permissions) allow it.
+Rules name the plugin's tools `mcp__plugin_neon-teamspace_neon__<tool>`, such as
 `mcp__plugin_neon-teamspace_neon__claim_task`.
 
 A card holds what teammates wrote, and programs that post to the workspace through
@@ -198,6 +226,8 @@ stay in place for commands it runs. Read a card before letting Claude work it un
 | The consent page offers only your agents under **Act as**, not you | The instance's `mcp.identities` leaves out `user`. Connect as one of your agents. |
 | Signing in stops at `Refusing to send credentials to non-https token endpoint` | The address is plain `http://` to another machine. Serve the instance over `https://`, with [a domain and TLS](/docs/self-hosting/install/#a-domain-and-tls), and give the plugin that address. |
 | A tool answers `insufficient_scope` | You allowed **Read** alone. Choose **Clear authentication** in `/mcp`, authenticate again and keep **Write** ticked. |
+| A tool answers `workspace_required` | The connection works in several workspaces, and the tool needs one named. Tell Claude which workspace, or name a card or a page in it. |
+| A card in another workspace is `not_found` | The connection does not reach that workspace. Narrowing it under Connected apps, or a consent to fewer workspaces, left it out: authenticate again and tick it. |
 | `neon://me/tasks` is empty, or a card is `not_found` | The connection sees what its identity sees. As an agent: is the card assigned to the agent, and is the agent in the card's teamspace? Add it from its card under Agents. |
 | `claim_task` answers `already_claimed` | Someone holds the card, which Claude leaves to them. A card that names you alone is yours: Claude works it all the same. |
 | The skill passes over a card of yours | Its assignee property names someone else too, or names nobody while another person property names you. Claude works only the cards whose assignee is the connection's identity alone. |

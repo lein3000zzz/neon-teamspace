@@ -47,20 +47,20 @@ pub async fn insert(
     Ok(())
 }
 
-/// Takes a page off an account's favorites, if it is among those of `workspace_id` when
+/// Takes a page off an account's favorites, if it is among those of `workspace_ids` when
 /// that is set, and says whether it was.
 pub async fn delete(
     executor: impl PgExecutor<'_>,
     user_id: Uuid,
     page_id: Uuid,
-    workspace_id: Option<Uuid>,
+    workspace_ids: Option<&[Uuid]>,
 ) -> sqlx::Result<bool> {
     let result = sqlx::query!(
         "DELETE FROM favorites
-         WHERE user_id = $1 AND page_id = $2 AND ($3::uuid IS NULL OR workspace_id = $3)",
+         WHERE user_id = $1 AND page_id = $2 AND ($3::uuid[] IS NULL OR workspace_id = ANY($3))",
         user_id,
         page_id,
-        workspace_id,
+        workspace_ids,
     )
     .execute(executor)
     .await?;
@@ -68,20 +68,20 @@ pub async fn delete(
 }
 
 /// The pages an account keeps as favorites and their positions, in order, in every
-/// workspace or in one, but for `except`.
+/// workspace or in those of `workspace_ids`, but for `except`.
 pub async fn positions(
     executor: impl PgExecutor<'_>,
     user_id: Uuid,
-    workspace_id: Option<Uuid>,
+    workspace_ids: Option<&[Uuid]>,
     except: Option<Uuid>,
 ) -> sqlx::Result<Vec<(Uuid, String)>> {
     Ok(sqlx::query!(
         "SELECT page_id, position FROM favorites
-         WHERE user_id = $1 AND ($2::uuid IS NULL OR workspace_id = $2)
+         WHERE user_id = $1 AND ($2::uuid[] IS NULL OR workspace_id = ANY($2))
            AND ($3::uuid IS NULL OR page_id <> $3)
          ORDER BY position, page_id",
         user_id,
-        workspace_id,
+        workspace_ids,
         except,
     )
     .fetch_all(executor)

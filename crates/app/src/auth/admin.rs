@@ -94,6 +94,7 @@ impl AuthService {
                     .disabled
                     .is_some_and(|disabled| disabled != user.is_disabled());
             if changes_access && !actor.via_session() {
+                super::note_browser_only(actor, "update_user");
                 return Err(AuthError::Forbidden(
                     "changing a role, or disabling or enabling an account, needs a browser \
                      session: API tokens may only verify addresses here",
@@ -160,6 +161,7 @@ impl AuthService {
                 .transpose()?
                 .filter(|email| !email.same_as(actor.user.address()));
             if other.is_some() && !actor.via_session() {
+                super::note_browser_only(actor, "send_test_mail");
                 return Err(AuthError::Forbidden(
                     "a test mail to another address than your own needs a browser session: \
                      an API token sends one only to its admin",

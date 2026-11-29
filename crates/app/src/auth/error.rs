@@ -56,6 +56,9 @@ pub enum AuthError {
     RegistrationClosed,
     #[error("{0}")]
     Forbidden(&'static str),
+    /// What belongs to the account, refused to a token inside workspaces.
+    #[error("{0}")]
+    TokenBound(&'static str),
     #[error("this link does not work any more: it was used already, or it is too old")]
     InvalidLink,
     #[error("passwords cannot be reset by email here: ask an admin")]
@@ -113,6 +116,7 @@ impl AuthError {
             Self::EmailNotVerified => "email_not_verified",
             Self::RegistrationClosed => "registration_closed",
             Self::Forbidden(_) => "forbidden",
+            Self::TokenBound(_) => "token_bound",
             Self::InvalidLink => "invalid_link",
             Self::PasswordResetOff => "password_reset_off",
             Self::InviteEmailOff => "invite_email_off",

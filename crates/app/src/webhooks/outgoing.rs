@@ -1,7 +1,7 @@
 //! Registering outgoing webhooks, changing, rotating and deleting them, their logs, and
 //! test events.
 
-use neon_domain::auth::{Credential, Principal, Scope};
+use neon_domain::auth::{Credential, Principal, Reach, Scope};
 use neon_domain::settings::Secret;
 use neon_domain::webhooks::{AttemptOutcome, EventType, check_events, check_url};
 use neon_domain::workspaces::{Action, Person};
@@ -157,7 +157,8 @@ pub(super) async fn url_setter(
             id: webhook.id,
             name: "webhook".to_owned(),
             scopes: Scope::ALL.to_vec(),
-            workspace_id: Some(webhook.workspace_id),
+            reach: Reach::workspace(webhook.workspace_id),
+            grant_id: None,
         },
     };
     let standing = Standing::read(&mut *conn, &principal, webhook.workspace_id).await?;
