@@ -1,6 +1,6 @@
 [package]
 name = "neon-teamspace-shell"
-version = "0.2.1"
+version = "0.2.2"
 description = "The Neon Teamspace apps: a shell that loads a chosen server's web UI"
 edition = "2024"
 rust-version = "1.100"

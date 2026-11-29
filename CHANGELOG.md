@@ -12,6 +12,149 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.2 - 2026-11-29
+
+Access levels for apps that act as you over OAuth and MCP. Such an app can work in the
+workspaces you tick, in every workspace of yours now and later, or with full access, which
+acts as you anywhere but for a short list kept to a browser. An MCP client connected that
+way picks the workspace for each call, and **Connected apps** narrows an app at once. The
+release adds one migration, so going back to 0.2.1 takes the backup taken before. For most
+instances on 0.2.1 or 0.2.0, the upgrade is one click.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning. Every connection
+made before 0.2.2 keeps workspace access to its one workspace and works as it did. An MCP
+client connected to one workspace is offered the same tools, each with an optional
+`workspace_id` it may leave out, as **Changed** says, and the same instructions and resource
+templates, and none of its calls needs anything new. One migration changes the OAuth tables,
+which nothing but the server reads; **Upgrading from 0.2.1** says what it means for going
+back. Two things behave differently. The first needs a look before upgrading, on an
+instance whose people connect apps over OAuth:
+
+- The consent page offers **Full access** while the new setting `oauth.full_access` is on,
+  as it is by default. An app given it acts as the person anywhere on the instance, as their
+  API token across the instance would. That covers every workspace of theirs, now and later,
+  and their account's routes. For an instance admin who also gives it the `admin` scope, it
+  covers the admin routes too. It never does what only a browser session may, as **Added**
+  lists, and the page never picks it for anyone. To keep it off, put
+  `NEON_SETTINGS__OAUTH__FULL_ACCESS=false` in `deployments/server.env` before upgrading, or
+  turn **Full access** off under **Admin > Settings > OAuth** once 0.2.2 runs. (#85)
+- `GET /api/v1/account/connected-apps` answers `workspace: null` for an app connected to
+  several workspaces, to all of them or with full access, which only 0.2.2 makes. Its new
+  `access` says how far each app reaches. Apps connected before, and every agent's, still
+  name their one workspace. A program that reads this list with an API token across the
+  instance and expects `workspace` to be set has to handle null. (#85)
+
+### Upgrading from 0.2.1
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.2 in
+**Admin > Settings**. Once you have decided on full access, as **Breaking changes** says,
+nothing else is needed. The Compose file of 0.2.2 differs from 0.2.1's only in the release
+its images default to, and the example files are the same, so neither `deployments/.env`
+nor `deployments/server.env` needs a new variable. Without the updater,
+the panel's commands do the same by hand: set `NEON_VERSION` to `0.2.2` in
+`deployments/.env`, then pull and run `up -d --wait`. Either way, keep `NEON_VERSION` set
+afterwards. While it is blank, the 0.2.1 Compose file runs the 0.2.1 images, and a 0.2.1
+server does not start on the migrated database. Unpacking the 0.2.2 Compose archive, which
+gives the file 0.2.2's default, is optional. Then check that `GET /api/v1/meta` says 0.2.2.
+
+The new server applies one migration as it starts, before it takes requests. It changes only
+the OAuth tables. `oauth_grants` gets its access, and its `workspace_id` may now be null;
+`oauth_codes` and `oauth_tokens` record what each code and token was given; and
+`oauth_grant_workspaces` is new. The migration rewrites every row of `oauth_codes` and
+`oauth_tokens`, which hold the codes and tokens that have not expired, spent refresh tokens
+among them. A few thousand rows take well under a second, and hundreds of thousands a few
+seconds. Once it has run, a 0.2.1 server refuses the database, naming the migration it does
+not know. Going back to 0.2.1 then takes the backup taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since. If `deployments/server.env` sets
+`NEON_SETTINGS__OAUTH__FULL_ACCESS`, take it out first: a 0.2.1 server does not start with a
+setting it does not know.
+
+An instance on 0.2.0 is offered 0.2.2 directly, and its updater installs it as it installs
+0.2.1. Read 0.2.1's **Breaking changes** first, on the proxy variables and the mail
+greeting, as they apply to that move too.
+
+### Added
+
+- Access levels for an app that acts as a person over OAuth. The consent page asks how far
+  it reaches. **Workspace access**, the default, covers the workspaces ticked, at least one,
+  or **All my workspaces, now and later**. **Full access** is never the default: choosing it
+  shows a warning of what it cannot do, and the button reads **Allow full access**. An app
+  acting as an agent keeps to the agent's workspace, as before. At every level, a token acts
+  in a workspace only while its person is in it, with their role there, and without the
+  `admin` scope as a member at most. A person removed from a workspace loses it in every
+  connection at once. `POST /api/v1/oauth/consent/approve` takes `workspace_ids`,
+  `all_workspaces: true` or `access: "full"` beside the `workspace_id` it always took, and
+  answers `400 invalid_access` for a choice that does not hold, or
+  `403 access_unavailable` for full access while it is off.
+  [Access levels](https://neon.lein3000.dev/docs/guides/oauth/#access-levels) has the rest.
+  (#85)
+- Full access acts as the person on their account's routes and in every workspace of theirs.
+  It never changes their password, sees or ends their sessions, makes or revokes API tokens
+  or connected apps, deletes or hands over a workspace, or does an admin's browser-only work,
+  such as changing a secret setting or mailing a test to another address. Each of those
+  answers it `403 forbidden`, and the server logs `OAuth token refused a browser-only action`
+  with the grant's id. The new setting `oauth.full_access`, on by default and changed from a
+  browser session alone, decides whether the consent page offers it. Off, the page offers
+  workspace access alone, and the apps given full access stop, their open MCP sessions
+  closing at once, until it is back on. (#85)
+- **Change access**, under **Account > Connected apps**, narrows an app at once, for every
+  token of it. Full access narrows to every workspace or to some, every workspace to some,
+  some to fewer, and the scopes to fewer, read always kept; an agent's app narrows its scopes
+  alone. Giving an app more takes a new consent from the app. Each app shows how far it
+  reaches: **Full access**, **All workspaces**, or the workspaces it names, with those the
+  person has left marked. `PUT /api/v1/account/connected-apps/{id}/access` narrows from a
+  browser session, and `GET /api/v1/account/connected-apps` answers each app's `access`. A
+  refresh never widens a token past what its grant has now. (#85)
+- MCP connections that span workspaces. An OAuth connection to several workspaces, to all of
+  them or with full access is offered `list_workspaces`, and with full access
+  `create_workspace`, which needs `write`. A tool given a page, database, row, teamspace or
+  thread works in that one's workspace. A tool that works in a workspace and is given
+  nothing to find it from takes `workspace_id`; without it, the tool answers
+  `workspace_required` with up to 20 workspaces to choose from. `search`, `get_inbox` and
+  `mark_read` with `all` cover every workspace of the connection unless `workspace_id` names
+  one, and so do `neon://me/tasks` and `neon://me/inbox`. The new
+  `neon://workspace/{id}/tasks` and `neon://workspace/{id}/inbox` keep to one. Anything
+  outside the connection's reach answers as missing, and subscriptions follow the reach as
+  it narrows or widens. The server's instructions tell a model to ask the person rather than
+  guess between workspaces.
+  [Choosing a workspace](https://neon.lein3000.dev/docs/guides/agents-over-mcp/#choosing-a-workspace)
+  has the rest. (#85)
+- `GET /api/v1/search` searches, and `GET /api/v1/tasks` lists the caller's tasks, across
+  every workspace the caller is in and the request reaches, or in the one `workspace_id`
+  names. Past 100 workspaces, a request that names none gets `400 workspace_required`, whose
+  `workspaces` lists up to 20 of them, each with `id` and `name`. Each task, there, in
+  `GET /api/v1/workspaces/{id}/tasks` and in `neon://me/tasks`, now has its `workspace_id`.
+  (#85)
+- `GET /api/v1/whoami`, and the MCP `whoami` tool, answer an OAuth token with its `access`:
+  its `level`, `workspaces` or `full`, whether it is `all_workspaces`, and the
+  `workspace_ids` it names. `workspace` stays set for a token of one workspace.
+  `GET /api/v1/workspaces` lists the workspaces a token reaches. The request span records an
+  OAuth token's `oauth.grant_id` and `oauth.access`. (#85)
+- The Claude Code plugin's skills handle a connection to several workspaces. `connect`
+  names them with `list_workspaces`, says what the access means, and says how to connect
+  again for more. `work-my-tasks` keeps to the workspace the person names, finds a named
+  database with `search`, passes each card's `workspace_id`, and asks rather than guesses on
+  `workspace_required`. (#85)
+
+### Changed
+
+- Each MCP tool that works in a workspace takes an optional `workspace_id` on every
+  connection, and its description says so. A connection to one workspace needs none, and
+  one that names another workspace gets `not_found`. (#85)
+
+### Fixed
+
+- `GET /api/v1/workspaces` answered `can_create: true` to a person's token bound to one
+  workspace, OAuth tokens included, while `workspaces.creation` was `anyone`, its default,
+  though `POST /api/v1/workspaces` refuses such a token with `403 token_bound`. It now
+  answers `false` to a token inside workspaces. (#85)
+- An MCP subscription to `neon://me/inbox` heard of every change to the person's inbox,
+  those in workspaces the connection does not reach included. It now hears only when what
+  the connection reads there changed. (#85)
+
 ## 0.2.1 - 2026-11-28
 
 A reworked **Admin > Settings**, test mail to any address, outgoing HTTP through a proxy, and
