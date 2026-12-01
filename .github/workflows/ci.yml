@@ -243,7 +243,7 @@ jobs:
       # compiles only when the cache is cold.
       - name: sqlx-cli
         run: cargo install sqlx-cli --locked --version 0.9.1 --no-default-features --features postgres,rustls
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.22.0
           fallback: none
@@ -299,7 +299,7 @@ jobs:
         with:
           save-if: *save-on-dev
           cache-bin: false
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.152,sccache@0.19.0
           fallback: none
@@ -358,7 +358,7 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustc --version
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -393,7 +393,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.152
           fallback: none
@@ -674,7 +674,7 @@ jobs:
           workspaces: apps/shell/src-tauri -> target
           save-if: *save-on-dev
       # cargo-about writes the crates' notices into each build of the picker.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.22.0,cargo-about@0.9.3
           fallback: none
@@ -704,7 +704,7 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustc --version
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -745,7 +745,7 @@ jobs:
         with:
           workspaces: apps/shell/src-tauri -> target
           save-if: *save-on-dev
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -791,7 +791,7 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustc --version
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -830,7 +830,7 @@ jobs:
           workspaces: apps/shell/src-tauri -> target
           save-if: *save-on-dev
       # cargo-about writes the crates' notices into the picker's build.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
           fallback: none
