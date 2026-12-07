@@ -121,6 +121,64 @@ export function pageQuery(workspaceId: string, pageId: string) {
   });
 }
 
+/**
+ * The start of a page's text, as an embed of it shows it: its markdown read
+ * as plain words. A database has no text of its own, and gives none.
+ */
+export function pagePreviewQuery(workspaceId: string, pageId: string) {
+  return queryOptions({
+    queryKey: keys.pagePreview(workspaceId, pageId),
+    queryFn: async ({ signal }) => {
+      const read = await call(
+        api.GET("/api/v1/pages/{id}/markdown", { ...pagePath(pageId), signal }),
+      );
+      return previewOf(read.markdown);
+    },
+    staleTime: PREVIEW_STALE_MS,
+  });
+}
+
+/** An embed's preview is read again at most this often. */
+const PREVIEW_STALE_MS = 60 * 1000;
+
+/** The most characters a preview keeps. */
+export const PREVIEW_LENGTH = 180;
+
+/**
+ * Markdown as the plain words of its first lines, for a preview: without the
+ * lines naming blocks, the marks that start blocks, styles' delimiters, link
+ * targets and mentions' ids, at most {@link PREVIEW_LENGTH} characters, cut at a
+ * word with an ellipsis.
+ */
+export function previewOf(markdown: string): string {
+  const text = markdown
+    .split("\n")
+    .filter((line) => !/^\s*(>\s*)*<!-- block .* -->\s*$/.test(line))
+    .map((line) =>
+      line
+        .replace(/^\s*(>\s*)*/, "")
+        .replace(/^\[!\w+\][+-]?\s*/, "")
+        .replace(
+          /^(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|:::\w*\s*|`{3,}.*|~{3,}.*|-{3,}$)/,
+          "",
+        )
+        .replace(/!?\[\[([^\]|]*)(\|[^\]]*)?\]\](\{page:[^}]*\})?/g, "$1")
+        .replace(/@?!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/<\/?(u|strong|em|del|mark|br)>/g, " ")
+        .replace(/(?<!\\)(\*\*|\*|~~|==|`)/g, "")
+        .replace(/\\([\\`*_{}[\]()#+\-.!|<>~=$:])/g, "$1"),
+    )
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length <= PREVIEW_LENGTH) {
+    return text;
+  }
+  const cut = text.slice(0, PREVIEW_LENGTH);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > PREVIEW_LENGTH / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 /** The way down to a page: the highest page above it the user sees first, the page last. */
 export function breadcrumbsQuery(workspaceId: string, pageId: string) {
   return queryOptions({
