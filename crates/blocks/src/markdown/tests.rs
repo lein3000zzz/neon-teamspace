@@ -1636,3 +1636,39 @@ fn generated_obsidian_text_survives_in_every_block_that_holds_text() {
         );
     }
 }
+
+#[test]
+fn long_runs_of_brackets_and_equals_are_written_in_time_linear_in_them() {
+    // Work quadratic in these runs' length takes minutes; linear, a fraction of a second.
+    let bound = std::time::Duration::from_secs(20);
+    let runs = [
+        "[".repeat(200_000),
+        "=".repeat(200_000),
+        "[[a".repeat(200_000),
+        "[[a]".repeat(100_000),
+        "[[a]b]]".repeat(100_000),
+        format!("x{}x", "=".repeat(200_000)),
+    ];
+    let blocks = runs
+        .into_iter()
+        .map(|run| paragraph(text(&run)))
+        .chain([heading(2, &format!("a{}", " #".repeat(100_000)), false)]);
+    for block in blocks {
+        let document = doc(vec![block]);
+        let started = std::time::Instant::now();
+        let markdown = to_markdown(&document);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < bound,
+            "{}… took {elapsed:?}",
+            &markdown[..12.min(markdown.len())]
+        );
+        assert_eq!(from_markdown(&markdown), document);
+    }
+}
+
+#[test]
+fn a_wikilink_may_hold_a_lone_closing_bracket() {
+    let read = kept("[[a]b]] and [[c]d]]\n");
+    assert_eq!(read, doc(vec![paragraph(text("[[a]b]] and [[c]d]]"))]));
+}

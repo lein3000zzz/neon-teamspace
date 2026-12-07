@@ -1202,6 +1202,7 @@ fn escape(text: &str, edges: Edges, context: Context, relax: bool) -> (String, b
     } else {
         Vec::new()
     };
+    let equals = EqualsRuns::of(&chars);
     let mut out = String::with_capacity(text.len());
     for (index, &c) in chars.iter().enumerate() {
         if kept.get(index).copied().unwrap_or(false) {
@@ -1230,7 +1231,7 @@ fn escape(text: &str, edges: Edges, context: Context, relax: bool) -> (String, b
                     && closes_heading(&chars[index..], edges.last)
             }
             '$' => context.dollars == Dollars::Guard,
-            '=' => delimits_highlight(&chars, index, edges),
+            '=' => delimits_highlight(&chars, equals.run(index), index, edges),
             _ => false,
         };
         if escape {
@@ -1255,18 +1256,42 @@ fn closes_heading(rest: &[char], last: bool) -> bool {
         .all(|c| c.is_whitespace())
 }
 
-/// Whether the `=` at `index` must be escaped, so that the only `==` markdown reads as a
-/// highlight's delimiter are those written for one. Only a run of exactly two `=` can be
-/// one, and not between whitespace: the first of such a run is escaped. A run next to a
-/// highlight's delimiter would make a longer run of it, and is escaped whole.
-fn delimits_highlight(chars: &[char], index: usize, edges: Edges) -> bool {
-    let offset = chars[..index]
-        .iter()
-        .rev()
-        .take_while(|c| **c == '=')
-        .count();
-    let after = chars[index + 1..].iter().take_while(|c| **c == '=').count();
-    let (start, end) = (index - offset, index + after + 1);
+/// The runs of `=` in a text: for each index of one, where its run starts and ends, found in
+/// one pass over the text, so that telling them costs no more than the text's length.
+struct EqualsRuns(Vec<Range<usize>>);
+
+impl EqualsRuns {
+    fn of(chars: &[char]) -> Self {
+        let mut runs = Vec::new();
+        if chars.contains(&'=') {
+            runs.resize(chars.len(), 0..0);
+            let mut start = 0;
+            while start < chars.len() {
+                if chars[start] != '=' {
+                    start += 1;
+                    continue;
+                }
+                let end = start + chars[start..].iter().take_while(|c| **c == '=').count();
+                runs[start..end].fill(start..end);
+                start = end;
+            }
+        }
+        Self(runs)
+    }
+
+    /// The run of `=` the one at `index` is in.
+    fn run(&self, index: usize) -> Range<usize> {
+        self.0.get(index).cloned().unwrap_or(index..index + 1)
+    }
+}
+
+/// Whether the `=` at `index`, in the run of them `run`, must be escaped, so that the only
+/// `==` markdown reads as a highlight's delimiter are those written for one. Only a run of
+/// exactly two `=` can be one, and not between whitespace: the first of such a run is
+/// escaped. A run next to a highlight's delimiter would make a longer run of it, and is
+/// escaped whole.
+fn delimits_highlight(chars: &[char], run: Range<usize>, index: usize, edges: Edges) -> bool {
+    let Range { start, end } = run;
     if (start == 0 && edges.eq_before) || (end == chars.len() && edges.eq_after) {
         return true;
     }
@@ -1274,7 +1299,7 @@ fn delimits_highlight(chars: &[char], index: usize, edges: Edges) -> bool {
         .checked_sub(1)
         .is_some_and(|before| chars[before].is_whitespace())
         && chars.get(end).is_some_and(|c| c.is_whitespace());
-    end - start == 2 && offset == 0 && !between_whitespace
+    end - start == 2 && index == start && !between_whitespace
 }
 
 /// Which characters of a text markdown would read as they are without the escapes
@@ -1347,17 +1372,23 @@ fn math(rest: &[char], context: Context) -> Option<usize> {
 }
 
 /// The length of the wikilink that starts `rest`, `[[…]]`: what is between its brackets, on
-/// one line, with no other bracket before them. Not where it holds a `|` in a table cell, nor
-/// a `$` where one could delimit math.
+/// one line, with no other `[` before them; a `]` alone may be among it. Not where it holds a
+/// `|` in a table cell, nor a `$` where one could delimit math. The text is read up to the
+/// first `[` or line break at most, so finding the wikilinks of a text reads each of its
+/// characters a bounded number of times.
 fn wikilink(rest: &[char], context: Context) -> Option<usize> {
-    let end = (2..rest.len().saturating_sub(1)).find(|&i| rest[i] == ']' && rest[i + 1] == ']')?;
+    let mut end = 2;
+    loop {
+        match rest.get(end)? {
+            '[' | '\n' => return None,
+            ']' if rest.get(end + 1) == Some(&']') => break,
+            _ => end += 1,
+        }
+    }
     let content = &rest[2..end];
     let fits = !content.is_empty()
         && !content.iter().any(|&c| {
-            c == '['
-                || c == '\n'
-                || (context.cell && c == '|')
-                || (context.dollars == Dollars::Guard && c == '$')
+            (context.cell && c == '|') || (context.dollars == Dollars::Guard && c == '$')
         });
     fits.then_some(end + 2)
 }
