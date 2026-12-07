@@ -23,8 +23,8 @@ use crate::auth::AuthError;
 use crate::crypto::hash_secret;
 use crate::settings::{mcp, oauth as keys};
 
-/// The principal of an access token that works now, noting the grant's use at most once
-/// a minute. One that is unknown, expired or whose grant does not work is unauthenticated,
+/// The principal of an access token that works now, noting the token's first use, and the
+/// grant's use at most once a minute. One that is unknown, expired or whose grant does not work is unauthenticated,
 /// but for an unexpired one whose agent alone stopped working, which names why.
 pub(crate) async fn authenticate(
     pool: &PgPool,
@@ -36,6 +36,13 @@ pub(crate) async fn authenticate(
         return Err(AuthError::Unauthenticated);
     };
     let principal = principal(&found, settings, now)?;
+    // Its first use, after which the refresh token whose exchange gave it is not answered
+    // again within its grace: the client has its answer.
+    if found.token.used_at.is_none()
+        && let Err(error) = repo::use_token_once(pool, found.token.id, now).await
+    {
+        warn!(token_id = %found.token.id, %error, "recording an OAuth access token's first use failed");
+    }
     let grant = &found.found.grant;
     let due = grant
         .last_used_at

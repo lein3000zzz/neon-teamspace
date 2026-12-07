@@ -1,0 +1,292 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.successor_seed AS \"seed!\",\n                  a.hash AS access_hash, a.id AS access_id, a.grant_id AS access_grant,\n                  a.kind AS access_kind, a.scopes AS access_scopes, a.access AS access_access,\n                  a.all_workspaces AS access_all, a.workspace_ids AS access_ids,\n                  a.created_at AS access_created, a.expires_at AS access_expires,\n                  a.used_at AS access_used,\n                  r.hash AS refresh_hash, r.id AS refresh_id, r.grant_id AS refresh_grant,\n                  r.kind AS refresh_kind, r.scopes AS refresh_scopes,\n                  r.access AS refresh_access, r.all_workspaces AS refresh_all,\n                  r.workspace_ids AS refresh_ids, r.created_at AS refresh_created,\n                  r.expires_at AS refresh_expires, r.used_at AS refresh_used\n           FROM oauth_tokens o\n           JOIN oauth_tokens a ON a.id = o.successor_access\n           JOIN oauth_tokens r ON r.id = o.successor_refresh\n           WHERE o.id = $1 AND o.successor_seed IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seed!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "successor_seed"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "access_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "access_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "access_grant",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "grant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "access_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "access_scopes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "access_access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "access_all",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "access_ids",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "workspace_ids"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "access_created",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "access_expires",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "access_used",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "used_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "refresh_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "refresh_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "refresh_grant",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "grant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "refresh_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "refresh_scopes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "refresh_access",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "refresh_all",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "all_workspaces"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "refresh_ids",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "workspace_ids"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "refresh_created",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "refresh_expires",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "refresh_used",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "oauth_tokens",
+            "name": "used_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "dd6b74ab4e18ef5a40cf72fcbee9c6799d64e48b48c700fe23d5fe0d7cb9cda9"
+}
