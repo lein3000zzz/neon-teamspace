@@ -1104,7 +1104,7 @@ async fn blocks_that_do_not_read_are_left_out_of_exports(pool: PgPool) {
             .and_then(XmlOut::into_xml_element)
             .expect("a block group");
         let container = group.push_back(txn, XmlElementPrelim::empty("blockContainer"));
-        container.push_back(txn, XmlElementPrelim::empty("callout"));
+        container.push_back(txn, XmlElementPrelim::empty("column"));
         neon_blocks::append(
             txn,
             fragment,
