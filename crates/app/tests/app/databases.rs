@@ -3655,6 +3655,58 @@ async fn a_change_that_expects_etags_leaves_what_changed_since(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_rename_that_ends_while_a_change_expects_the_title_is_found(pool: PgPool) {
+    let t = team(pool).await;
+    let row = t.made("Read by Ada").await;
+    let title = t.property("Name");
+    let title_read = etags_of(&t, &t.ada, row.id).await[&title.to_string()].clone();
+
+    // Dee's rename has written the row's page but not ended as Ada's change, which expects
+    // the title she read, begins: the change waits for the rename.
+    let mut rename = t.h.pool.begin().await.expect("begun");
+    sqlx::query("UPDATE pages SET title = 'Renamed by Dee' WHERE id = $1")
+        .bind(row.id)
+        .execute(&mut *rename)
+        .await
+        .expect("renamed");
+    let change = tokio::spawn({
+        let (databases, ada) = (t.h.databases.clone(), t.ada.clone());
+        let expected = Expected {
+            etags: BTreeMap::from([("Name".to_owned(), title_read)]),
+            partial: false,
+        };
+        async move {
+            databases
+                .update_row_expecting(
+                    &ada,
+                    row.id,
+                    values(json!({"Name": "Renamed by Ada"})),
+                    expected,
+                )
+                .await
+        }
+    });
+    until_waiting(&t.h.pool, &["pages"], || change.is_finished()).await;
+    rename.commit().await.expect("ended");
+
+    // It checks the title as the rename left it, and leaves it.
+    match change.await.expect("joined") {
+        Err(DatabaseError::PropertyConflict(conflicts)) => {
+            assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+            assert_eq!(conflicts[0].property.id, title);
+            assert_eq!(conflicts[0].value, Some(json!("Renamed by Dee")));
+        }
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+    let stored: String = sqlx::query_scalar("SELECT title FROM pages WHERE id = $1")
+        .bind(row.id)
+        .fetch_one(&t.h.pool)
+        .await
+        .expect("read");
+    assert_eq!(stored, "Renamed by Dee");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn etags_are_of_what_the_caller_sees(pool: PgPool) {
     let mut t = team(pool).await;
     let owner = t.add("Owner", spec(PropertyKind::Person), None).await;
