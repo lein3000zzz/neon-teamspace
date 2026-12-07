@@ -919,6 +919,58 @@ fn blocks_that_do_not_read_stay() {
     );
 }
 
+#[test]
+fn a_block_holding_one_that_does_not_read_keeps_its_children_when_its_type_changes() {
+    use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _, XmlOut};
+
+    let page = Page::of(&[
+        Block::paragraph("Parent").with_children(vec![
+            Block::paragraph("Child").with_children(vec![Block::paragraph("Grandchild")]),
+        ]),
+        Block::paragraph("After"),
+    ]);
+    let child = page.id_of("Child");
+    // Under the child, beside the grandchild, a block of a type the schema does not know.
+    {
+        let fragment = fragment(&page.doc);
+        let mut txn = page.doc.transact_mut();
+        let element = |out: Option<XmlOut>| match out {
+            Some(XmlOut::Element(element)) => element,
+            _ => panic!("an element"),
+        };
+        let top = element(fragment.first_child());
+        let parent = element(top.first_child());
+        let child = element(element(parent.get(&txn, 1)).first_child());
+        let under_child = element(child.get(&txn, 1));
+        let container = under_child.insert(&mut txn, 1, XmlElementPrelim::empty("blockContainer"));
+        container.insert_attribute(&mut txn, "id", "unknown");
+        container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+    }
+    let lenient = |page: &Page| {
+        let fragment = fragment(&page.doc);
+        let txn = page.doc.transact();
+        crate::ydoc::read_lenient(&txn, &fragment)
+    };
+    let base = to_markdown_with_ids(&lenient(&page).document);
+    // The copy makes the paragraph a list item, which holds the blocks after it.
+    page.merge(&base, &strip(&base).replace("Parent", "- Parent"));
+    let read = lenient(&page);
+    assert_eq!(
+        read.dropped, 1,
+        "the block that does not read is still there"
+    );
+    let ids: Vec<String> = read
+        .document
+        .walk()
+        .filter_map(|block| block.id.clone())
+        .collect();
+    let unique: HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "ids are unique: {ids:?}");
+    let parent = &read.document.blocks[0];
+    assert!(matches!(parent.kind, BlockKind::BulletListItem { .. }));
+    assert_eq!(parent.children[0].id.as_deref(), Some(child.as_str()));
+}
+
 /// The BlockNote fixtures: what BlockNote wrote, read as a page.
 fn fixtures() -> Vec<(String, Doc)> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blocknote");

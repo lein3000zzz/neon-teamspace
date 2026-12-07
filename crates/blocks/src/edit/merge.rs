@@ -1362,7 +1362,11 @@ impl<'p, 'a> Plan<'p, 'a> {
             target.kind = carry(&live.kind, &base.block.kind, &node.block.kind);
             target.key = node.key.clone();
             let flatten = target.holds && !holds;
-            target.holds = holds;
+            // A block holding one that does not read never moves, nor do the blocks under it:
+            // those after it as markdown shows them stay there, under it in the page.
+            if !target.pinned || !holds {
+                target.holds = holds;
+            }
             if flatten {
                 self.tree.flatten(x);
             }
