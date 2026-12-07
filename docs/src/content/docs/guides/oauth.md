@@ -257,7 +257,7 @@ A client may send a refresh and never hear the answer: a phone suspends the app,
 connection drops. Its next refresh then sends the old refresh token again. So for 30 seconds
 after a refresh token's exchange, the same client sending it again, while neither token that
 exchange gave was used, is given those same two tokens again, the access token with what is
-left of its hour, and nothing is revoked. The grace ends at once:
+left of its lifetime, and nothing is revoked. The grace ends at once:
 
 - after 30 seconds: the token sent again ends the grant, as above;
 - once the new access token authenticated a request, or the new refresh token was exchanged:
