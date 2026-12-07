@@ -7,7 +7,8 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use neon_app::pages::{
-    Location, MAX_RECENT, NewPage, PageUpdate, PageView, TrashList as AppTrashList, Tree,
+    ListedPage as AppListedPage, ListingQuery, Location, MAX_RECENT, NewPage,
+    PageListing as AppPageListing, PageUpdate, PageView, TrashList as AppTrashList, Tree,
     TreePage as AppTreePage,
 };
 use neon_domain::pages as domain;
@@ -718,6 +719,14 @@ pub struct TreePage {
     /// How many pages are under it, out of the trash; a database's rows are not counted.
     pub child_count: i64,
     pub access: PageAccess,
+    /// When its title, icon, cover, style or place last changed.
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    /// The number of its content's latest change: it grows whenever the content changes,
+    /// and only then, so a client that kept the number it read knows whether to read the
+    /// content again. A page whose content never changed since it was made has 0.
+    #[schema(example = 4182)]
+    pub content_seq: i64,
 }
 
 impl From<AppTreePage> for TreePage {
@@ -732,6 +741,8 @@ impl From<AppTreePage> for TreePage {
             icon: page.icon,
             child_count: page.child_count,
             access: page.access.into(),
+            updated_at: page.updated_at,
+            content_seq: page.content_seq,
         }
     }
 }
@@ -860,6 +871,155 @@ pub(super) async fn shared_pages(
         .shared_tree(&principal, id, query.after.as_deref(), query.limit)
         .await?;
     Ok(Json(tree.into()))
+}
+
+/// A page as a workspace's listing gives it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListedPage {
+    pub id: Uuid,
+    pub kind: PageKind,
+    /// The page it is under; absent at the top of its space, and when the caller may not
+    /// see that page.
+    pub parent_id: Option<Uuid>,
+    /// The teamspace it is in; absent for a private page.
+    pub teamspace_id: Option<Uuid>,
+    /// The member a private page belongs to; absent for a teamspace's page, and for
+    /// guests, who know no other member.
+    pub owner_id: Option<Uuid>,
+    /// Its key among its siblings, which sort by it, byte by byte.
+    #[schema(example = "a0")]
+    pub position: String,
+    #[schema(example = "Roadmap")]
+    pub title: String,
+    pub icon: Option<String>,
+    pub access: PageAccess,
+    /// When its title, icon, cover, style or place last changed.
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    /// The number of its content's latest change, as page trees give it.
+    #[schema(example = 4182)]
+    pub content_seq: i64,
+    /// Set while it is in the trash.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub trashed_at: Option<OffsetDateTime>,
+}
+
+impl From<AppListedPage> for ListedPage {
+    fn from(listed: AppListedPage) -> Self {
+        let AppListedPage { view, content_seq } = listed;
+        let page = view.page;
+        Self {
+            id: page.id,
+            kind: page.kind.into(),
+            parent_id: page.parent_id,
+            teamspace_id: page.space.teamspace_id(),
+            owner_id: page.space.owner_id().filter(|_| !view.members_hidden),
+            position: page.position,
+            title: page.title,
+            icon: page.icon,
+            access: view.access.into(),
+            updated_at: page.updated_at,
+            content_seq,
+            trashed_at: page.trashed_at,
+        }
+    }
+}
+
+/// A part of a workspace's listing.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PageListing {
+    /// In the order of their ids, which is not the tree's: a page may come before the page
+    /// it is under.
+    pub pages: Vec<ListedPage>,
+    /// Pass it as `after` for the next part; absent on the last one. The listing goes on as
+    /// it began.
+    pub next: Option<String>,
+    /// Pass it as `changed_since` to a later listing, once this one is read to its last
+    /// part, for the pages changed since this one began. The same in every part.
+    #[schema(example = "7310.0123456789abcdef")]
+    pub cursor: String,
+    /// Every page the caller may see is listed, not only those changed since a cursor: a
+    /// page the caller holds that none of the parts lists is gone from their reach, deleted
+    /// for good or never theirs.
+    pub complete: bool,
+}
+
+impl From<AppPageListing> for PageListing {
+    fn from(listing: AppPageListing) -> Self {
+        Self {
+            pages: listing.pages.into_iter().map(ListedPage::from).collect(),
+            next: listing.next,
+            cursor: listing.cursor,
+            complete: listing.complete,
+        }
+    }
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListWorkspacePages {
+    /// Pages in the part, 1 to 1000; 1000 when absent.
+    pub limit: Option<i64>,
+    /// The `next` of the part before. The listing goes on as it began, whatever
+    /// `changed_since` and `rows` say beside it.
+    pub after: Option<String>,
+    /// The `cursor` of an earlier listing: only the pages changed since it began. A page
+    /// changes with its title, icon, cover, style, place, trash or content, and a row with
+    /// its values too.
+    pub changed_since: Option<String>,
+    /// True to list databases' rows too; they are left out when absent.
+    #[serde(default)]
+    pub rows: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/workspaces/{id}/pages",
+    tag = "pages",
+    summary = "List a workspace's pages",
+    description = "Every page and database of the workspace the caller sees, those in the trash \
+                   included, which show to those who could edit them, flat, in the order of \
+                   their ids, up to 1000 in a part: for a client that keeps a copy of the \
+                   workspace. Each has its place, its title, when its title, icon, cover, style \
+                   or place changed, the number of its content's latest change, and when it went \
+                   to the trash, so renames, moves, trashes and edits show without reading each \
+                   page. With `changed_since`, the `cursor` of an earlier listing, it lists only \
+                   the pages changed since that listing began, and some it had already; once \
+                   what decides which pages the caller sees changed, as a share or a teamspace \
+                   joined or left, it lists every page instead, and `complete` says so. A page \
+                   that went out of the caller's reach, or was deleted for good, shows only as \
+                   missing from a complete listing.",
+    params(("id" = Uuid, Path, description = "The workspace's id."), ListWorkspacePages),
+    responses(
+        (status = OK, description = "The pages, or a part of them.", body = PageListing),
+        (status = BAD_REQUEST, description = "invalid_input: a limit out of bounds, or a cursor or `after` that no listing gave.", body = ErrorBody),
+        (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
+        (status = FORBIDDEN, description = "insufficient_scope.", body = ErrorBody),
+        (status = NOT_FOUND, description = "not_found: no such workspace, or one the caller is not in.", body = ErrorBody),
+        (status = "default", description = "An error.", body = ErrorBody),
+    ),
+    security(("session_cookie" = []), ("api_token" = []))
+)]
+pub(super) async fn list_workspace_pages(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ListWorkspacePages>,
+) -> Result<Json<PageListing>, ApiError> {
+    let listing = state
+        .pages
+        .list_pages(
+            &principal,
+            id,
+            ListingQuery {
+                changed_since: query.changed_since.as_deref(),
+                after: query.after.as_deref(),
+                limit: query.limit,
+                rows: query.rows,
+            },
+        )
+        .await?;
+    Ok(Json(listing.into()))
 }
 
 /// A part of a workspace's trash.

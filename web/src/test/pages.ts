@@ -167,6 +167,8 @@ export function fakePages(options: Options = {}) {
     title: entry.title,
     access: entry.access,
     child_count: childrenOf(entry.id, space).length,
+    updated_at: entry.updated_at,
+    content_seq: 0,
     ...(entry.parent_id ? { parent_id: entry.parent_id } : {}),
     ...(entry.teamspace_id ? { teamspace_id: entry.teamspace_id } : {}),
     ...(entry.owner_id ? { owner_id: entry.owner_id } : {}),

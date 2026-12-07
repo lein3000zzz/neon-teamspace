@@ -2669,7 +2669,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List a workspace's pages
+         * @description Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, when its title, icon, cover, style or place changed, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.
+         */
+        get: operations["list_workspace_pages"];
         put?: never;
         /**
          * Create a page
@@ -4580,6 +4584,54 @@ export interface components {
              */
             own?: number | null;
         };
+        /** @description A page as a workspace's listing gives it. */
+        ListedPage: {
+            access: components["schemas"]["PageAccess"];
+            /**
+             * Format: int64
+             * @description The number of its content's latest change, as page trees give it.
+             * @example 4182
+             */
+            content_seq: number;
+            icon?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["PageKind"];
+            /**
+             * Format: uuid
+             * @description The member a private page belongs to; absent for a teamspace's page, and for
+             *     guests, who know no other member.
+             */
+            owner_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The page it is under; absent at the top of its space, and when the caller may not
+             *     see that page.
+             */
+            parent_id?: string | null;
+            /**
+             * @description Its key among its siblings, which sort by it, byte by byte.
+             * @example a0
+             */
+            position: string;
+            /**
+             * Format: uuid
+             * @description The teamspace it is in; absent for a private page.
+             */
+            teamspace_id?: string | null;
+            /** @example Roadmap */
+            title: string;
+            /**
+             * Format: date-time
+             * @description Set while it is in the trash.
+             */
+            trashed_at?: string | null;
+            /**
+             * Format: date-time
+             * @description When its title, icon, cover, style or place last changed.
+             */
+            updated_at: string;
+        };
         LoginRequest: {
             /** @example ada@example.com */
             email: string;
@@ -4980,6 +5032,31 @@ export interface components {
          * @enum {string}
          */
         PageKind: "page" | "database" | "row";
+        /** @description A part of a workspace's listing. */
+        PageListing: {
+            /**
+             * @description Every page the caller may see is listed, not only those changed since a cursor: a
+             *     page the caller holds that none of the parts lists is gone from their reach, deleted
+             *     for good or never theirs.
+             */
+            complete: boolean;
+            /**
+             * @description Pass it as `changed_since` to a later listing, once this one is read to its last
+             *     part, for the pages changed since this one began. The same in every part.
+             * @example 7310.0123456789abcdef
+             */
+            cursor: string;
+            /**
+             * @description Pass it as `after` for the next part; absent on the last one. The listing goes on as
+             *     it began.
+             */
+            next?: string | null;
+            /**
+             * @description In the order of their ids, which is not the tree's: a page may come before the page
+             *     it is under.
+             */
+            pages: components["schemas"]["ListedPage"][];
+        };
         /** @description A page's content as markdown. */
         PageMarkdown: {
             /**
@@ -5918,6 +5995,14 @@ export interface components {
              * @description How many pages are under it, out of the trash; a database's rows are not counted.
              */
             child_count: number;
+            /**
+             * Format: int64
+             * @description The number of its content's latest change: it grows whenever the content changes,
+             *     and only then, so a client that kept the number it read knows whether to read the
+             *     content again. A page whose content never changed since it was made has 0.
+             * @example 4182
+             */
+            content_seq: number;
             icon?: string | null;
             /** Format: uuid */
             id: string;
@@ -5937,6 +6022,11 @@ export interface components {
             /** Format: uuid */
             teamspace_id?: string | null;
             title: string;
+            /**
+             * Format: date-time
+             * @description When its title, icon, cover, style or place last changed.
+             */
+            updated_at: string;
         };
         /**
          * @description The interface's typeface.
@@ -17212,6 +17302,90 @@ export interface operations {
             };
             /** @description last_owner: the workspace would have no owner. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_workspace_pages: {
+        parameters: {
+            query?: {
+                /** @description Pages in the part, 1 to 1000; 1000 when absent. */
+                limit?: number;
+                /**
+                 * @description The `next` of the part before. The listing goes on as it began, whatever
+                 *     `changed_since` and `rows` say beside it.
+                 */
+                after?: string;
+                /**
+                 * @description The `cursor` of an earlier listing: only the pages changed since it began. A page
+                 *     changes with its title, icon, cover, style, place, trash or content, and a row with
+                 *     its values too.
+                 */
+                changed_since?: string;
+                /** @description True to list databases' rows too; they are left out when absent. */
+                rows?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The workspace's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pages, or a part of them. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageListing"];
+                };
+            };
+            /** @description invalid_input: a limit out of bounds, or a cursor or `after` that no listing gave. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description insufficient_scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: no such workspace, or one the caller is not in. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

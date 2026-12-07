@@ -261,7 +261,7 @@ fn api() -> OpenApiRouter<AppState> {
             teamspaces::change_teamspace_role,
             teamspaces::remove_teamspace_member
         ))
-        .routes(routes!(pages::create_page))
+        .routes(routes!(pages::create_page, pages::list_workspace_pages))
         .routes(routes!(
             pages::get_page,
             pages::update_page,

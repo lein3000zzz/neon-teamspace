@@ -352,6 +352,7 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
             "add_comment",
             "get_inbox",
             "mark_read",
+            "list_pages",
         ]
     );
 
@@ -2727,6 +2728,70 @@ async fn a_page_s_versions_are_listed_and_read(pool: PgPool) {
     assert_eq!(code, "not_found");
     let (code, _) = client
         .refused("list_versions", json!({"page_id": page, "limit": 0}))
+        .await;
+    assert_eq!(code, "invalid_input");
+    client.close().await;
+    finish(&state, server).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn list_pages_lists_what_the_connection_sees_and_from_a_cursor_what_changed(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let plan = page(&t, "Plan", "# Goals").await;
+    let notes = page(&t, "Notes", "").await;
+    let mine = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{}/pages", t.workspace),
+            json!({"private": true, "title": "Ada's own"}),
+        )
+        .await;
+    assert_eq!(mine.status, StatusCode::CREATED, "{}", mine.body);
+    let (token, _) = agent_of(&t.cy, &t.workspace, "Scout").await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+
+    let listed = client.ok("list_pages", json!({"limit": 1})).await;
+    assert_eq!(listed["complete"], true);
+    assert_eq!(listed["pages"][0]["id"], plan.as_str());
+    assert!(listed["pages"][0]["content_seq"].is_i64());
+    assert!(listed["pages"][0]["updated_at"].is_string());
+    let rest = client
+        .ok("list_pages", json!({"after": listed["next"], "limit": 1}))
+        .await;
+    assert_eq!(rest["pages"][0]["id"], notes.as_str());
+    assert_eq!(rest["cursor"], listed["cursor"]);
+    // Ada's private page is not the agent's to see.
+    let last = client
+        .ok("list_pages", json!({"after": rest["next"], "limit": 1}))
+        .await;
+    assert_eq!(last["pages"], json!([]));
+    assert_eq!(last["next"], Value::Null);
+
+    let renamed = t
+        .ada
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/pages/{notes}"),
+            Some(json!({"title": "Notes, renamed"})),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    let changed = client
+        .ok("list_pages", json!({"changed_since": listed["cursor"]}))
+        .await;
+    assert_eq!(changed["complete"], false);
+    let titles: Vec<&str> = changed["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .map(|page| page["title"].as_str().expect("a title"))
+        .collect();
+    assert!(titles.contains(&"Notes, renamed"), "{titles:?}");
+    let (code, _) = client
+        .refused("list_pages", json!({"changed_since": "not a cursor"}))
         .await;
     assert_eq!(code, "invalid_input");
     client.close().await;

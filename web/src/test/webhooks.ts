@@ -85,6 +85,8 @@ export const generalPages: TreePage[] = [
     title: "Tasks",
     access: "edit",
     child_count: 0,
+    updated_at: CREATED,
+    content_seq: 0,
     teamspace_id: TEAMSPACE_IDS.general,
   },
   {
@@ -93,6 +95,8 @@ export const generalPages: TreePage[] = [
     title: "Changelog",
     access: "edit",
     child_count: 0,
+    updated_at: CREATED,
+    content_seq: 0,
     teamspace_id: TEAMSPACE_IDS.general,
   },
   {
@@ -101,6 +105,8 @@ export const generalPages: TreePage[] = [
     title: "Read only",
     access: "view",
     child_count: 0,
+    updated_at: CREATED,
+    content_seq: 0,
     teamspace_id: TEAMSPACE_IDS.general,
   },
 ];

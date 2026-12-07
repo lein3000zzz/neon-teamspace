@@ -14764,6 +14764,133 @@
       }
     },
     "/api/v1/workspaces/{id}/pages": {
+      "get": {
+        "tags": [
+          "pages"
+        ],
+        "summary": "List a workspace's pages",
+        "description": "Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, when its title, icon, cover, style or place changed, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.",
+        "operationId": "list_workspace_pages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The workspace's id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Pages in the part, 1 to 1000; 1000 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` of the part before. The listing goes on as it began, whatever\n`changed_since` and `rows` say beside it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "changed_since",
+            "in": "query",
+            "description": "The `cursor` of an earlier listing: only the pages changed since it began. A page\nchanges with its title, icon, cover, style, place, trash or content, and a row with\nits values too.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rows",
+            "in": "query",
+            "description": "True to list databases' rows too; they are left out when absent.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pages, or a part of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_input: a limit out of bounds, or a cursor or `after` that no listing gave.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such workspace, or one the caller is not in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      },
       "post": {
         "tags": [
           "pages"
@@ -21468,6 +21595,89 @@
           }
         }
       },
+      "ListedPage": {
+        "type": "object",
+        "description": "A page as a workspace's listing gives it.",
+        "required": [
+          "id",
+          "kind",
+          "position",
+          "title",
+          "access",
+          "updated_at",
+          "content_seq"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/PageAccess"
+          },
+          "content_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of its content's latest change, as page trees give it.",
+            "example": 4182
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PageKind"
+          },
+          "owner_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The member a private page belongs to; absent for a teamspace's page, and for\nguests, who know no other member."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The page it is under; absent at the top of its space, and when the caller may not\nsee that page."
+          },
+          "position": {
+            "type": "string",
+            "description": "Its key among its siblings, which sort by it, byte by byte.",
+            "example": "a0"
+          },
+          "teamspace_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The teamspace it is in; absent for a private page."
+          },
+          "title": {
+            "type": "string",
+            "example": "Roadmap"
+          },
+          "trashed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set while it is in the trash."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its title, icon, cover, style or place last changed."
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -22423,6 +22633,40 @@
           "database",
           "row"
         ]
+      },
+      "PageListing": {
+        "type": "object",
+        "description": "A part of a workspace's listing.",
+        "required": [
+          "pages",
+          "cursor",
+          "complete"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "Every page the caller may see is listed, not only those changed since a cursor: a\npage the caller holds that none of the parts lists is gone from their reach, deleted\nfor good or never theirs."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pass it as `changed_since` to a later listing, once this one is read to its last\npart, for the pages changed since this one began. The same in every part.",
+            "example": "7310.0123456789abcdef"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next part; absent on the last one. The listing goes on as\nit began."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedPage"
+            },
+            "description": "In the order of their ids, which is not the tree's: a page may come before the page\nit is under."
+          }
+        }
       },
       "PageMarkdown": {
         "type": "object",
@@ -24686,7 +24930,9 @@
           "kind",
           "title",
           "child_count",
-          "access"
+          "access",
+          "updated_at",
+          "content_seq"
         ],
         "properties": {
           "access": {
@@ -24696,6 +24942,12 @@
             "type": "integer",
             "format": "int64",
             "description": "How many pages are under it, out of the trash; a database's rows are not counted."
+          },
+          "content_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of its content's latest change: it grows whenever the content changes,\nand only then, so a client that kept the number it read knows whether to read the\ncontent again. A page whose content never changed since it was made has 0.",
+            "example": 4182
           },
           "icon": {
             "type": [
@@ -24735,6 +24987,11 @@
           },
           "title": {
             "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its title, icon, cover, style or place last changed."
           }
         }
       },

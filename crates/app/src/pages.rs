@@ -1,6 +1,7 @@
 //! Pages: creating, changing, moving, trashing, restoring and deleting them, the trees they
-//! make, sharing them, favorites, importing trees of them and outlining them for exports,
-//! and the trash's hourly purge.
+//! make, a workspace's listing of them for clients that keep a copy, sharing them,
+//! favorites, importing trees of them and outlining them for exports, and the trash's
+//! hourly purge.
 //!
 //! Every use case asks [`authorize`](neon_domain::workspaces::authorize) before it acts, so
 //! who may do what is decided in one place, the domain. A change to a workspace's tree locks
@@ -27,6 +28,7 @@ mod access;
 mod error;
 mod favorites;
 mod imports;
+mod listing;
 mod operations;
 mod outlines;
 mod shares;
@@ -57,6 +59,7 @@ use crate::sync::{Broadcaster, LocalBroadcaster};
 pub use access::{AccessChange, AccessChanges, Fanout, NoListener};
 pub use error::PageError;
 pub use imports::{Imported, ImportedContent, ImportedPage};
+pub use listing::{ListedPage, ListingQuery, PageListing};
 pub use operations::{Location, NewPage, PageUpdate};
 pub(crate) use operations::{Target, in_workspace};
 pub use outlines::{OutlinePage, TeamspaceOutline};

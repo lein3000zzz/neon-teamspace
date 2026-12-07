@@ -1026,6 +1026,52 @@ async fn an_edit_opens_the_document_nobody_has_open_and_it_is_saved(pool: PgPool
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool: PgPool) {
+    let t = team(pool).await;
+    let before = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    // Nothing is logged before the server stops, which saves the document as a snapshot.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        idle_unload: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    sync.edit(&t.ada, t.page, append("Saved as the server stops"), None)
+        .await
+        .expect("edited");
+    sync.shutdown().await;
+    let saved = neon_store::documents::saved(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(saved.updates.is_empty(), "nothing was logged");
+    let snapshot = saved.snapshot.expect("a snapshot");
+    let after = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(after > before, "{after} > {before}");
+    assert_eq!(after, snapshot.last_seq);
+
+    // The next server reads the document whole, and logs past it.
+    let other = t.sync(quick());
+    assert_eq!(
+        text_of(&other, &t.dee, t.page).await,
+        "Saved as the server stops"
+    );
+    other
+        .edit(&t.ada, t.page, append("Then more"), None)
+        .await
+        .expect("edited");
+    eventually("the edit logged", || async {
+        neon_store::documents::content_seq(&t.h.pool, t.page)
+            .await
+            .is_ok_and(|seq| seq > after)
+    })
+    .await;
+    other.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn an_edit_of_several_parts_makes_all_or_none(pool: PgPool) {
     let t = team(pool).await;
     let sync = t.sync(quick());

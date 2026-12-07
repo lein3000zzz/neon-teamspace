@@ -1248,7 +1248,10 @@ impl Document {
         };
         let (state, state_vector, text, files, document, mentioned) = self.inner.write(read).await;
         let page_id = self.page_id;
-        let last_seq = self.storage.last_seq;
+        let logged_seq = self.storage.last_seq;
+        // Updates not logged yet go into the snapshot all the same, under a number of their
+        // own, so the page's content_seq still moves on.
+        let unlogged = !self.storage.pending.is_empty();
         let edited = self.storage.edited;
         let at = self.inner.clock.now();
         let authors: Vec<Uuid> = self.storage.authors.iter().copied().collect();
@@ -1258,6 +1261,11 @@ impl Document {
         let pages = &self.inner.pages;
         let saved = async {
             let mut tx = pool.begin().await?;
+            let last_seq = if unlogged {
+                documents::next_seq(&mut *tx).await?
+            } else {
+                logged_seq
+            };
             documents::save_snapshot(
                 &mut *tx,
                 page_id,
@@ -1311,13 +1319,14 @@ impl Document {
                 }
             }
             tx.commit().await?;
-            Ok::<_, sqlx::Error>((deleted, versioned, recorded))
+            Ok::<_, sqlx::Error>((deleted, versioned, recorded, last_seq))
         }
         .instrument(info_span!("sync compact", bytes = state.len()))
         .await;
         match saved {
-            Ok((deleted, versioned, recorded)) => {
+            Ok((deleted, versioned, recorded, last_seq)) => {
                 guard.ok();
+                self.storage.last_seq = last_seq;
                 info!(
                     bytes = state.len(),
                     updates = deleted,
