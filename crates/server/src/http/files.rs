@@ -37,7 +37,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt as _};
 use neon_app::attachments::{Readable, UPLOAD_TIME_LIMIT};
-use neon_app::pages::{ClientRefClaim, PageError, client_ref_request};
+use neon_app::pages::{ClientRefClaim, ClientRefTarget, PageError, client_ref_request};
 use neon_domain::attachments::{self as domain, Ranged, byte_range};
 use neon_domain::auth::Principal;
 use serde::{Deserialize, Serialize};
@@ -328,7 +328,13 @@ pub(super) async fn upload_file(
     let digest = client_ref_request("upload_file", &[id], &asked);
     match state
         .pages
-        .claim_client_ref(&principal, &client_ref, digest, UPLOAD_RUNNING_FOR)
+        .claim_client_ref(
+            &principal,
+            &client_ref,
+            digest,
+            ClientRefTarget::Page(id),
+            UPLOAD_RUNNING_FOR,
+        )
         .await?
     {
         ClientRefClaim::Run(ticket) => {

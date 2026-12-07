@@ -59,8 +59,8 @@ use crate::sync::{Broadcaster, LocalBroadcaster};
 
 pub use access::{AccessChange, AccessChanges, Fanout, NoListener};
 pub use client_refs::{
-    CLIENT_REF_KEPT, ClientRefClaim, ClientRefTicket, MAX_CLIENT_REF, check_client_ref,
-    client_ref_request,
+    CLIENT_REF_KEPT, ClientRefClaim, ClientRefTarget, ClientRefTicket, MAX_CLIENT_REF,
+    check_client_ref, client_ref_request,
 };
 pub use error::PageError;
 pub use imports::{Imported, ImportedContent, ImportedPage};

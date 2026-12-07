@@ -12,7 +12,7 @@ use axum::response::Response;
 use neon_app::databases::{
     GroupMove, NewRow, QueryInput, QueryResult, RowMove, RowView, Task as AppTask,
 };
-use neon_app::pages::client_ref_request;
+use neon_app::pages::{ClientRefTarget, client_ref_request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use time::OffsetDateTime;
@@ -288,6 +288,7 @@ pub(super) async fn create_row(
         &principal,
         client_ref.as_deref(),
         request,
+        ClientRefTarget::Page(id),
         RUNNING_FOR,
         work,
     )

@@ -4,7 +4,9 @@
 //! `Idempotent-Replayed: true`. What a key names is the operation, the ids of its path and
 //! its body, read as JSON, so neither the order of an object's fields nor the spaces between
 //! count; the same key with another of those is refused with `409 client_ref_reused`, and
-//! while the first still runs, with `409 client_ref_in_progress` and `Retry-After`.
+//! while the first still runs, with `409 client_ref_in_progress` and `Retry-After`. The answer
+//! is given again only to a caller who could still send the request, as
+//! [`claim_client_ref`](neon_app::pages::PageService::claim_client_ref) checks.
 //!
 //! A request with a key runs in a task of its own, which keeps its answer whether or not the
 //! client is still there to read it: an answer lost on the way is what the key is for.
@@ -15,7 +17,7 @@ use std::time::Duration;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use neon_app::pages::{ClientRefClaim, ClientRefTicket};
+use neon_app::pages::{ClientRefClaim, ClientRefTarget, ClientRefTicket};
 use neon_domain::auth::Principal;
 use serde::Serialize;
 use tracing::{Instrument as _, error};
@@ -51,13 +53,14 @@ pub(super) fn replayed(status: u16, body: Vec<u8>) -> Result<Response, ApiError>
 }
 
 /// Runs `work`, the request whose [`client_ref_request`](neon_app::pages::client_ref_request)
-/// is `request`, once for `client_ref` when there is one, as the [module docs](self)
-/// describe, for at most `running_for`; without one, as it is.
+/// is `request`, acting on `target`, once for `client_ref` when there is one, as the
+/// [module docs](self) describe, for at most `running_for`; without one, as it is.
 pub(super) async fn once<T, W>(
     state: &AppState,
     principal: &Principal,
     client_ref: Option<&str>,
     request: [u8; 32],
+    target: ClientRefTarget,
     running_for: Duration,
     work: W,
 ) -> Result<Response, ApiError>
@@ -71,7 +74,7 @@ where
     };
     match state
         .pages
-        .claim_client_ref(principal, client_ref, request, running_for)
+        .claim_client_ref(principal, client_ref, request, target, running_for)
         .await?
     {
         ClientRefClaim::Answered { status, body } => replayed(status, body),

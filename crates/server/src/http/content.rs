@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use neon_app::databases::{DatabaseService, RowDetails};
-use neon_app::pages::client_ref_request;
+use neon_app::pages::{ClientRefTarget, client_ref_request};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit};
@@ -346,6 +346,7 @@ pub(super) async fn edit_markdown(
         &principal,
         client_ref.as_deref(),
         request,
+        ClientRefTarget::Page(id),
         RUNNING_FOR,
         work,
     )

@@ -9,17 +9,24 @@
 //! it up when the request failed, so the next try runs afresh. A request that never comes to
 //! either, as when the server stops under it, holds its key only for the time it was given
 //! to run. Expired keys go with the hourly cleanup.
+//!
+//! An answer is given again only to a caller who could still send the request: one who is
+//! still in its workspace, or still edits its page, through the credential they send it
+//! with now. Someone whose access went since, or a token bound to another workspace, is
+//! refused as the request itself would refuse them, and learns nothing of the first answer.
 
 use std::time::Duration;
 
 use neon_domain::auth::Principal;
+use neon_domain::pages::PageAccess;
+use neon_domain::workspaces::Action;
 use neon_store::client_refs::{self as repo, Claim};
 use serde_json::Value as Json;
 use sha2::{Digest as _, Sha256};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{PageError, PageService};
+use super::{PageError, PageService, in_workspace};
 
 /// The longest key, in characters.
 pub const MAX_CLIENT_REF: usize = 64;
@@ -91,6 +98,17 @@ fn canonical(value: &Json, out: &mut String) {
     }
 }
 
+/// What a request a key names acts on, which a caller sending it again must still reach
+/// for its first answer to be given again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientRefTarget {
+    /// A workspace the caller is in, as making a page there asks.
+    Workspace(Uuid),
+    /// A page the caller edits, in the trash or not, as adding a row to a database,
+    /// uploading a file to a page or editing its content asks.
+    Page(Uuid),
+}
+
 /// What a key says of a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientRefClaim {
@@ -110,14 +128,17 @@ pub struct ClientRefTicket {
 }
 
 impl PageService {
-    /// Takes `client_ref` for the principal's request whose SHA-256 is `request`, to run for
-    /// at most `running_for`; or what it answered, when it ran already. Refused when the key
-    /// names another request, or one still running.
+    /// Takes `client_ref` for the principal's request whose SHA-256 is `request`, acting on
+    /// `target`, to run for at most `running_for`; or what it answered, when it ran already
+    /// and the principal still reaches `target`. Refused when the key names another request,
+    /// or one still running, and as the request would be when the principal no longer
+    /// reaches its target.
     pub async fn claim_client_ref(
         &self,
         principal: &Principal,
         client_ref: &str,
         request: [u8; 32],
+        target: ClientRefTarget,
         running_for: Duration,
     ) -> Result<ClientRefClaim, PageError> {
         self.observe("claim_client_ref", async {
@@ -151,19 +172,45 @@ impl PageService {
                 if kept.request != request {
                     return Err(PageError::ClientRefReused);
                 }
-                return match kept.answer {
-                    Some((status, body)) => Ok(ClientRefClaim::Answered {
-                        status: u16::try_from(status).map_err(|_| {
-                            PageError::Internal(format!("a kept answer's status {status}"))
-                        })?,
-                        body,
-                    }),
-                    None => Err(PageError::ClientRefInProgress),
+                let Some((status, body)) = kept.answer else {
+                    return Err(PageError::ClientRefInProgress);
                 };
+                self.still_reaches(principal, target).await?;
+                return Ok(ClientRefClaim::Answered {
+                    status: u16::try_from(status).map_err(|_| {
+                        PageError::Internal(format!("a kept answer's status {status}"))
+                    })?,
+                    body,
+                });
             }
             Err(PageError::ClientRefInProgress)
         })
         .await
+    }
+
+    /// Whether the principal still reaches what a request acts on, as the request itself
+    /// asks; refused as it would refuse them otherwise.
+    async fn still_reaches(
+        &self,
+        principal: &Principal,
+        target: ClientRefTarget,
+    ) -> Result<(), PageError> {
+        let mut conn = self.pool().acquire().await?;
+        match target {
+            ClientRefTarget::Workspace(workspace_id) => {
+                in_workspace(&mut conn, principal, workspace_id).await?;
+            }
+            ClientRefTarget::Page(page_id) => {
+                let context = self.context(&mut conn, principal, page_id).await?;
+                context.check(Action::ViewPage)?;
+                if context.access() != Some(PageAccess::Edit) {
+                    return Err(PageError::Forbidden(
+                        "you view this page and do not edit it",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Keeps the answer of the request `ticket` was taken for, a status and a JSON body, for

@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use neon_app::pages::{
-    ListedPage as AppListedPage, ListingQuery, Location, MAX_RECENT, NewPage,
+    ClientRefTarget, ListedPage as AppListedPage, ListingQuery, Location, MAX_RECENT, NewPage,
     PageListing as AppPageListing, PageUpdate, PageView, TrashList as AppTrashList, Tree,
     TreePage as AppTreePage, client_ref_request,
 };
@@ -446,6 +446,7 @@ pub(super) async fn create_page(
         &principal,
         client_ref.as_deref(),
         request,
+        ClientRefTarget::Workspace(id),
         RUNNING_FOR,
         work,
     )

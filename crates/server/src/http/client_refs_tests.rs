@@ -1,16 +1,17 @@
 //! `client_ref` over HTTP: a page, a row or an edit sent again with its key is made once and
-//! answered again as the first was; the same key with another request, a malformed key, and
-//! the keys of other callers.
+//! answered again as the first was; the same key with another request, a malformed key, the
+//! keys of other callers, and a caller who could no longer send the request.
 
 use axum::http::header::COOKIE;
 use axum::http::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::auth_tests::Answer;
+use super::agents_tests::Bearer;
+use super::auth_tests::{Answer, user};
 use super::client_refs::REPLAYED;
 use super::databases_tests::{database, database_id};
-use super::pages_tests::general;
+use super::pages_tests::{general, guest};
 use super::tests::state;
 use super::transfer_tests::{Raw, send};
 use super::workspaces_tests::{Browser, team};
@@ -232,4 +233,119 @@ async fn rows_and_edits_sent_again_with_their_client_ref_are_made_once(pool: PgP
         .await;
     assert_eq!(reused.status, StatusCode::CONFLICT);
     assert_eq!(reused.code(), "client_ref_reused");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_answer_is_given_again_only_to_a_caller_who_could_still_send_the_request(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let body = json!({"teamspace_id": general, "title": "Roadmap", "client_ref": "note-1"});
+    let first = t.ada.post(&pages, body.clone()).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+
+    // A token of Ada's bound to another workspace shares her keys, and is refused as the
+    // request itself would refuse it, learning nothing of the first answer.
+    let elsewhere = t
+        .ada
+        .post("/api/v1/workspaces", json!({"name": "Elsewhere"}))
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::CREATED, "{}", elsewhere.body);
+    let token = t
+        .ada
+        .post(
+            "/api/v1/account/tokens",
+            json!({
+                "name": "bound",
+                "scopes": ["read", "write"],
+                "workspace_id": elsewhere.body["id"],
+            }),
+        )
+        .await;
+    assert_eq!(token.status, StatusCode::CREATED, "{}", token.body);
+    let bound = Bearer::new(
+        &app,
+        format!("Bearer {}", token.body["token"].as_str().expect("a token")),
+    );
+    let refused = bound.post(&pages, body.clone()).await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    assert!(!replayed(&refused));
+    assert!(replayed(&t.ada.post(&pages, body).await));
+
+    // A guest's edit and row, once their shares are gone or only view.
+    user(&state, "gus@example.com").await;
+    let gus = guest(&app, &t.ada, ws, "gus@example.com").await;
+    let gus_id = gus.get("/api/v1/account/me").await.body["id"].clone();
+    let page = first.body["id"].as_str().expect("an id").to_owned();
+    let tasks = database_id(&database(&t.ada, ws).await);
+    for shared in [&page, &tasks] {
+        let made = t
+            .ada
+            .post(
+                &format!("/api/v1/pages/{shared}/shares"),
+                json!({"user_id": gus_id, "access": "can_edit"}),
+            )
+            .await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    }
+    let markdown = format!("/api/v1/pages/{page}/markdown");
+    let edit = json!({
+        "operations": [{"op": "append", "markdown": "By Gus"}],
+        "client_ref": "gus-1",
+    });
+    let rows = format!("/api/v1/databases/{tasks}/rows");
+    let row = json!({"values": {"Name": "From Gus"}, "client_ref": "gus-2"});
+    let edited = gus.send(Method::PATCH, &markdown, Some(edit.clone())).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    let added = gus.post(&rows, row.clone()).await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    let resend = || async {
+        [
+            gus.send(Method::PATCH, &markdown, Some(edit.clone())).await,
+            gus.post(&rows, row.clone()).await,
+        ]
+    };
+    for again in resend().await {
+        assert!(replayed(&again), "{}", again.body);
+    }
+
+    for shared in [&page, &tasks] {
+        let changed = t
+            .ada
+            .send(
+                Method::PATCH,
+                &format!(
+                    "/api/v1/pages/{shared}/shares/{}",
+                    gus_id.as_str().expect("an id")
+                ),
+                Some(json!({"access": "can_view"})),
+            )
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    }
+    for refused in resend().await {
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+        assert!(!replayed(&refused));
+    }
+    for shared in [&page, &tasks] {
+        let removed = t
+            .ada
+            .send(
+                Method::DELETE,
+                &format!(
+                    "/api/v1/pages/{shared}/shares/{}",
+                    gus_id.as_str().expect("an id")
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    }
+    for refused in resend().await {
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+        assert!(!replayed(&refused));
+    }
 }

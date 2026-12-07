@@ -258,7 +258,11 @@ connection dropped, sends it again with the same key, and is sure it was made on
 
 Keys are each caller's own, so two people's keys never meet. A request with a key is made
 whether or not the client is still there to hear the answer, which is kept with the key for
-a day; the hourly cleanup then deletes it.
+a day; the hourly cleanup then deletes it. The first answer is given again only to a caller
+who could still send the request, through the credential it comes with now: one still in
+the workspace, or who still edits the page, the trash aside. Someone whose access went
+since, or a token of theirs bound to another workspace, is refused as the request itself
+would refuse them.
 
 ## Recently changed
 

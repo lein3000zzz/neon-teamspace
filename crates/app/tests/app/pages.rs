@@ -9,8 +9,8 @@ use std::time::Duration;
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use neon_app::pages::{
-    AccessChange, CLIENT_REF_KEPT, ClientRefClaim, ListedPage, ListingQuery, Location,
-    MAX_CLIENT_REF, NewPage, PageError, PageUpdate, PageView, Tree, client_ref_request,
+    AccessChange, CLIENT_REF_KEPT, ClientRefClaim, ClientRefTarget, ListedPage, ListingQuery,
+    Location, MAX_CLIENT_REF, NewPage, PageError, PageUpdate, PageView, Tree, client_ref_request,
 };
 use neon_app::workspaces::{NewTeamspace, TeamspaceUpdate};
 use neon_domain::auth::Principal;
@@ -2296,7 +2296,13 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
         let who = who.clone();
         async move {
             pages
-                .claim_client_ref(&who, "note-1", request, running)
+                .claim_client_ref(
+                    &who,
+                    "note-1",
+                    request,
+                    ClientRefTarget::Workspace(t.id),
+                    running,
+                )
                 .await
         }
     };
@@ -2364,9 +2370,45 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
         Ok(ClientRefClaim::Run(_))
     ));
 
+    // An answer is given again only to a caller who still reaches what its request acts on.
+    let plan = t.page(&t.ada, Location::Teamspace(t.general), "Plan").await;
+    t.share(&t.ada, plan, &t.gus, PageAccess::Edit).await;
+    let edit = client_ref_request("edit_page", &[plan], br#"{"operations": []}"#);
+    let target = ClientRefTarget::Page(plan);
+    let again = || pages.claim_client_ref(&t.gus, "edit-1", edit, target, running);
+    let Ok(ClientRefClaim::Run(ticket)) = again().await else {
+        panic!("runs");
+    };
+    pages
+        .answer_client_ref(&ticket, 200, b"{}")
+        .await
+        .expect("kept");
+    assert!(matches!(
+        again().await,
+        Ok(ClientRefClaim::Answered { status: 200, .. })
+    ));
+    pages
+        .change_share(&t.ada, plan, t.gus.user.id, PageAccess::View)
+        .await
+        .expect("changed");
+    assert!(matches!(again().await, Err(PageError::Forbidden(_))));
+    pages
+        .remove_share(&t.ada, plan, t.gus.user.id)
+        .await
+        .expect("removed");
+    assert!(matches!(again().await, Err(PageError::NotFound(_))));
+
     for bad in ["", "tab\there", "ü", &"k".repeat(MAX_CLIENT_REF + 1)] {
         assert!(matches!(
-            pages.claim_client_ref(&t.ada, bad, request, running).await,
+            pages
+                .claim_client_ref(
+                    &t.ada,
+                    bad,
+                    request,
+                    ClientRefTarget::Workspace(t.id),
+                    running
+                )
+                .await,
             Err(PageError::InvalidInput(_))
         ));
     }
