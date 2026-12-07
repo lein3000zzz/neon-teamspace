@@ -61,6 +61,7 @@ The rest is optional:
 | `style` | `font`, `default`, `serif` or `mono`; `small_text` and `full_width`, both off unless set. |
 | `placement` | Where among its siblings; see [Order](#order). Last unless set. |
 | `markdown` | Its content, as [markdown](/docs/architecture/documents/#markdown); empty unless set. |
+| `client_ref` | A key of the client's own, so the request sent again makes no second page; see [Sending a request again](#sending-a-request-again). |
 
 A cover is drawn from the theme's tokens, at a lightness and chroma set for covers in the
 reader's palette and mode: the accent's in light modes, and deeper in dark modes, where the
@@ -94,6 +95,14 @@ since, as [stale reads](/docs/guides/agents-over-mcp/#stale-reads) explain. A
 refused operation answers `400 edit_refused`, naming it, and changes nothing. Each user has
 100 edits at once, then two a second, with those made over MCP, and past that the route
 answers `429 rate_limited` with `Retry-After`.
+
+An edit answers what each operation did, `results`, and the `revision` it left the page at
+when it was made on its `base`. It also answers the page's `markdown` with block ids once it
+was made, the new blocks' ids in it and anything others changed before it merged in, as a
+read then would have given it, and `markdown_revision`, that markdown's revision, set
+whatever the edit was based on. A client that keeps a copy of the page keeps these two as
+what it last read, and makes its next edit on them, with no read in between. An edit takes a
+[`client_ref`](#sending-a-request-again) too.
 
 ## Order
 
@@ -178,7 +187,10 @@ out of the trash answers `403 forbidden`. Once a page has been in the trash for
 
 Three routes list pages as a tree, each page then the pages under it, siblings in order.
 Each entry has the page's id, `parent_id`, place, title and icon, `child_count`, the number
-of pages under it out of the trash, and `access`.
+of pages under it out of the trash, `access`, `updated_at`, when its title, icon, cover,
+style or place last changed, and `content_seq`, the number of its content's latest change.
+`content_seq` grows whenever the content changes, and only then, a moment after the change
+is made; a page whose content never changed since it was made has 0.
 
 | Route | What it lists |
 |---|---|
@@ -189,6 +201,56 @@ of pages under it out of the trash, and `access`.
 A tree comes whole up to 1000 pages. A larger one comes in parts: an answer with `next` has
 more, and passing that value back as `after` gets the next part. `limit` asks for smaller
 parts, from 1 to 1000. The trash list takes `after` and `limit` the same way.
+
+## Listing every page
+
+`GET /api/v1/workspaces/{id}/pages` lists every page and database of a workspace the caller
+sees, flat, for a client that keeps a copy of the workspace and syncs it. Pages in the trash
+are listed too, with their `trashed_at`, for those who could edit them, as everywhere. Rows
+are left out unless `rows=true`. Each entry has the page's id, `kind`, `parent_id`,
+`teamspace_id` or `owner_id`, `position`, `title`, `icon`, `access`, `updated_at`,
+`content_seq` and `trashed_at`: comparing them with what it holds, a client finds pages
+renamed, moved, trashed, restored and edited without reading each one, and reads the content
+of those whose `content_seq` moved. The pages come in the order of their ids, which is not
+the tree's: a page may come before the page it is under.
+
+The list comes in parts of up to 1000 pages, `limit` asking for fewer. An answer with `next`
+may have more, and passing it back as `after` gets the next part, the listing going on as it
+began. Every part holds the same `cursor`: once the listing is read to its end, passing that
+as `changed_since` to a later listing gets only the pages changed since this one began. A
+page changes with its title, icon, cover, style, place, trash or content, and a row with its
+values too. Such a listing may give a page again that did not change, and gives some it gave
+already: compare `updated_at` and `content_seq` with what is held.
+
+`complete` says whether a listing holds every page the caller sees. It is true without
+`changed_since`, and also with it once what decides which pages the caller sees changed
+since the cursor's listing: a share given or removed, a teamspace joined or left, a new role,
+or a teamspace's new access. A cursor of another workspace, or one that tells nothing any
+more, as after a restore from a backup, lists every page too. A page that went out of the
+caller's reach, or was deleted for good, shows only as missing from a complete listing, so a
+client that keeps a copy lists without `changed_since` from time to time, and treats what it
+holds and a complete listing lacks as gone.
+
+[MCP](/docs/guides/agents-over-mcp/#orientation) has the same as `list_pages`.
+
+## Sending a request again
+
+Making a page, a [row](/docs/reference/databases/), editing a page's
+[content](#content-as-markdown), and uploading a [file](/docs/guides/attachments/#the-api)
+take a `client_ref`: a key of the client's own, 1 to 64 printable ASCII characters, such as a
+UUID made for the request. A client that sent such a request and heard no answer, as when the
+connection dropped, sends it again with the same key, and is sure it was made once:
+
+| What arrives | What happens |
+|---|---|
+| The same request with the same key, from the same caller, within a day of the first | Nothing again. The answer is the first one, its status and body, with the header `Idempotent-Replayed: true`. |
+| Another request with the key | `409 client_ref_reused`, and nothing changes. A key names one request: the route, the ids of its path, and its body, whose fields' order and spacing do not count; for an upload, its page, kind, file name and bytes. |
+| The same request while the first still runs | `409 client_ref_in_progress` with `Retry-After`. |
+| A request that failed, then the same key again | It runs again: a key is kept only for a request that was made. |
+
+Keys are each caller's own, so two people's keys never meet. A request with a key is made
+whether or not the client is still there to hear the answer, which is kept with the key for
+a day; the hourly cleanup then deletes it.
 
 ## Recently changed
 

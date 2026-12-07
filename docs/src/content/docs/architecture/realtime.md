@@ -264,7 +264,9 @@ document unloads or the server stops, the whole document is saved as a snapshot 
 transaction that:
 
 1. replaces the page's row in `page_snapshots` with the encoded document and its state
-   vector, and the number of the last update it holds;
+   vector, and the number of the last update it holds: or, when it holds updates not logged
+   yet, as when the server stops within the quarter of a second, a number of its own past
+   every update logged;
 2. deletes the updates it holds from `page_updates`;
 3. sets `pages.search_text` to the document's plain text, from its blocks, which
    [search](/docs/guides/search/) reads from then on;
@@ -272,6 +274,11 @@ transaction that:
    author as `last_edited_by`, unless the page's title, icon, cover or style changed later;
 5. keeps the document's blocks as a [version](/docs/guides/history/), with the authors of
    the updates it took in, unless they show the same as the latest version.
+
+Update numbers only grow, across every page, so the larger of a page's last update logged
+and its snapshot's number is the number of its document's latest change: the `content_seq`
+that [page trees and listings](/docs/guides/pages/#listing-every-page) give, which
+moves on whenever the document changes.
 
 Yjs updates commute, so loading applies the snapshot and the updates after it in any order
 to the same document. A write that fails is logged and tried again, after half a second at

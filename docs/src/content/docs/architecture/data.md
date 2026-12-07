@@ -217,6 +217,22 @@ stays where it is. `page_shares` holds each share, `view`, `comment` or `edit`, 
 each account's favorites with keys of their own; both go when their page goes, and when the
 person leaves the workspace.
 
+What a client that keeps a copy of a workspace asks, which pages changed since it last
+listed them, the transactions that changed them answer. A trigger writes the number of the
+transaction into `pages.changed_xid` with every change to a page's row, and into
+`database_rows.changed_xid` with every change to a row's values; each update logged to a
+document carries its own in `page_updates.logged_xid`, and a snapshot that takes updates in
+changes its page's row. A listing reads the oldest transaction still running as it begins,
+and hands it out within its cursor: whatever that listing could not see was made by that
+transaction or a later one, however the transactions committed, so a listing from the cursor
+finds it. [Pages](/docs/guides/pages/#listing-every-page) has the API.
+
+`client_refs` keeps the keys clients name requests by, each with its caller, the SHA-256 of
+the request, and its answer once given, for a day; while the request runs, it turns the key's
+other requests away until a deadline past which the request counts as lost. The hourly
+cleanup deletes the expired ones. [Sending a request
+again](/docs/guides/pages/#sending-a-request-again) has the rules.
+
 ## Comments and the inbox
 
 [Comments](/docs/guides/comments-and-mentions/) are rows, not part of the page's document:

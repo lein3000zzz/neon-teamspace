@@ -251,6 +251,25 @@ refresh token a few at a time, 10 at once and then one every 30 seconds, the
 endpoint answers `429 rate_limited` with `Retry-After`, and the refresh token stays
 unspent. A second use is never held back.
 
+### Sending a refresh again
+
+A client may send a refresh and never hear the answer: a phone suspends the app, or the
+connection drops. Its next refresh then sends the old refresh token again. So for 30 seconds
+after a refresh token's exchange, the same client sending it again, while neither token that
+exchange gave was used, is given those same two tokens again, the access token with what is
+left of its hour, and nothing is revoked. The grace ends at once:
+
+- after 30 seconds: the token sent again ends the grant, as above;
+- once the new access token authenticated a request, or the new refresh token was exchanged:
+  the client had its answer, so the old token again is a copy's, and ends the grant;
+- for any other client, at any time: the token sent by another `client_id` ends the grant.
+
+The server keeps no token to give again. The exchange makes the new tokens' secrets from the
+refresh token it spends and a random seed it keeps beside its hash, which makes nothing
+without that refresh token, and the hourly cleanup forgets the seed once the 30 seconds
+passed. A client still sends one refresh at a time, and keeps the new refresh token before it
+uses the new access token.
+
 ## When tokens stop
 
 A grant is read again with every request, so its tokens stop at once when:

@@ -210,6 +210,11 @@ pulldown-cmark with GitHub's tables, strikethrough and task lists.
 | link | `[text](url)` |
 | mention | `@[Ada Lovelace](user:<id>)`, `@[Roadmap](page:<id>)` |
 
+This markdown has a version, which `GET /api/v1/whoami` and the MCP `whoami` tool give as
+`markdown_dialect`, starting at 1. It grows by one whenever the same markdown comes to mean
+other blocks, or the same blocks come to be written otherwise, so a client that keeps pages as
+markdown knows when its copies were read by other rules than the server's now.
+
 Children nest under list items, by indentation, and under toggles. Where CommonMark would not
 read a style's delimiters as meant, as in `a**(b)**c`, the writer uses `<strong>`, `<em>` or
 `<del>` instead. It checks each line by parsing it. A table column whose cells share a centre

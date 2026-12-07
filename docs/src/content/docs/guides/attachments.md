@@ -157,17 +157,24 @@ curl -X POST \
 }
 ```
 
+With `&client_ref=` and a key of the client's own, an upload is safe to send again: the same
+file, with the same name, sent again within a day is read and compared, kept nowhere, and
+answered as the first upload was, with `Idempotent-Replayed: true`, as
+[Sending a request again](/docs/guides/pages/#sending-a-request-again) describes.
+
 `PATCH /api/v1/pages/{id}` with `{"cover_image": "<file id>"}` makes an image of the page its
 cover, and `null` takes it off. `GET /api/v1/files/{id}` reads a file, with `Range`,
 `If-None-Match` and `If-Range` as above.
 
 | Status | Code | When |
 |---|---|---|
-| `400` | `invalid_input` | The form's first part is not `file`, or a cover image that is not an image of the page. |
+| `400` | `invalid_input` | The form's first part is not `file`, a cover image that is not an image of the page, or a `client_ref` that is not 1 to 64 printable ASCII characters. |
 | `400` | `invalid_body` | A form that cannot be read, or stopped short. |
 | `403` | `forbidden` | The caller views the page and does not edit it, or it is in the trash. |
 | `404` | `not_found` | No such page or file, or none the caller sees. |
 | `409` | `storage_limit` | The workspace has no room for the file. |
+| `409` | `client_ref_reused` | The `client_ref` was sent with another file, name, page or kind. |
+| `409` | `client_ref_in_progress` | The upload first sent with the `client_ref` still runs; wait for `Retry-After`. |
 | `413` | `file_too_large` | Past `attachments.max_file_bytes`. |
 | `413` | `payload_too_large` | A form whose file does not start within its first 64 KiB. |
 | `415` | `unsupported_type` | A type the kind does not take. |
