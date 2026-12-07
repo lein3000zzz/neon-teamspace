@@ -187,8 +187,10 @@ async fn access_mark(
 
 impl PageService {
     /// The pages of a workspace the caller may see, in the trash or not, rows only when
-    /// asked, in the order of their ids, as the [module docs](self) describe: every one, or
-    /// with `changed_since`, those changed since that cursor's listing began.
+    /// asked, in the order of their ids: every one, or with `changed_since`, those changed
+    /// since that cursor's listing began, which some it gave already may come with. Once
+    /// what decides the caller's access changed since, or the cursor tells nothing, every one
+    /// again, and the listing says it is complete.
     pub async fn list_pages(
         &self,
         principal: &Principal,

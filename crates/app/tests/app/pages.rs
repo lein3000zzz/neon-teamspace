@@ -1737,16 +1737,22 @@ fn cursor_transaction(cursor: &str) -> i64 {
         .expect("a cursor")
 }
 
-/// Whether a page's latest change was made by the transaction `since` names or a later one:
-/// listed from a cursor of `since` even when the test did not change it since, as a
-/// transaction that ran across the cursor's listing, of any database of the server, makes
-/// a listing take in some it had.
+/// Whether a page's latest change, to its row, its values or its document, was made by the
+/// transaction `since` names or a later one: listed from a cursor of `since` even when the
+/// test did not change it since, as a transaction that ran across the cursor's listing, of
+/// any database of the server, makes a listing take in some it had.
 async fn changed_from(t: &Team, page: Uuid, since: i64) -> bool {
-    let (xid,): (Option<i64>,) = sqlx::query_as("SELECT changed_xid FROM pages WHERE id = $1")
-        .bind(page)
-        .fetch_one(&t.h.pool)
-        .await
-        .expect("read");
+    let (xid,): (Option<i64>,) = sqlx::query_as(
+        "SELECT GREATEST(
+             p.changed_xid,
+             (SELECT max(u.logged_xid) FROM page_updates u WHERE u.page_id = p.id),
+             (SELECT r.changed_xid FROM database_rows r WHERE r.page_id = p.id))
+         FROM pages p WHERE p.id = $1",
+    )
+    .bind(page)
+    .fetch_one(&t.h.pool)
+    .await
+    .expect("read");
     xid.is_some_and(|xid| xid >= since)
 }
 
