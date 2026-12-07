@@ -37,8 +37,9 @@
 //!
 //! **A base that is not the page's.** Merged into the wrong page, a base would delete and
 //! place blocks at random. One none of whose blocks is in the page, and that shares no text
-//! with it, is refused with [`EditError::Unrelated`], unless
-//! the caller knows it is the page's, as when its blocks are in the page's history.
+//! with it, is refused with [`EditError::Unrelated`], unless the caller knows it is the
+//! page's, as when its blocks are in the page's history. Blocks without text, such as a
+//! divider, are no text shared.
 //!
 //! **Writing.** The merge works out the blocks the page is to hold, then makes the page hold
 //! them level by level, as restoring a version does: a block that stays where it is keeps its
@@ -376,7 +377,8 @@ fn holds<T: ReadTxn>(txn: &T, kind: &BlockKind, children: Option<&XmlElementRef>
 }
 
 /// Whether the base cannot be the page's: none of its blocks' ids is in the page, and none
-/// of its blocks holds what one of the page's does. A base without blocks is anyone's.
+/// of its blocks holds text one of the page's holds. Blocks without text, such as dividers
+/// or empty checklist items, are on any page. A base without blocks is anyone's.
 fn unrelated(base: &Side<'_>, live: &Live) -> bool {
     if base.nodes.is_empty() {
         return false;
@@ -387,13 +389,13 @@ fn unrelated(base: &Side<'_>, live: &Live) -> bool {
     let held: HashSet<&str> = live
         .nodes
         .iter()
-        .filter(|node| !node.key.is_empty())
+        .filter(|node| has_text(&node.kind))
         .map(|node| node.key.as_str())
         .collect();
     !base
         .nodes
         .iter()
-        .any(|node| !node.empty && held.contains(node.key.as_str()))
+        .any(|node| has_text(&node.block.kind) && held.contains(node.key.as_str()))
 }
 
 // Telling which blocks are which.

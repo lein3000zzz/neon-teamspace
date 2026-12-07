@@ -712,6 +712,24 @@ fn a_base_from_another_page_is_refused() {
 }
 
 #[test]
+fn a_base_sharing_only_blocks_without_text_is_refused() {
+    let page = Page::new("# Plan\n\n---\n\n- [ ] \n\nFirst paragraph.\n");
+    let other = Page::named(
+        &try_from_markdown_with_ids("Something else\n\n---\n\n- [ ] \n")
+            .expect("reads")
+            .blocks,
+        "other",
+    );
+    let base = other.base();
+    let before = page.markdown();
+    assert_eq!(
+        page.try_merge(&base, &format!("{base}\nMore\n")),
+        Err(EditError::Unrelated)
+    );
+    assert_eq!(page.markdown(), before);
+}
+
+#[test]
 fn a_base_known_to_be_the_page_s_merges_whatever_the_page_holds_now() {
     let page = Page::new(PLAN);
     let base = page.base();
