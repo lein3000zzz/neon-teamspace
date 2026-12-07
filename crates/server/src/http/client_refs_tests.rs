@@ -1,0 +1,235 @@
+//! `client_ref` over HTTP: a page, a row or an edit sent again with its key is made once and
+//! answered again as the first was; the same key with another request, a malformed key, and
+//! the keys of other callers.
+
+use axum::http::header::COOKIE;
+use axum::http::{Method, StatusCode};
+use serde_json::json;
+use sqlx::PgPool;
+
+use super::auth_tests::Answer;
+use super::client_refs::REPLAYED;
+use super::databases_tests::{database, database_id};
+use super::pages_tests::general;
+use super::tests::state;
+use super::transfer_tests::{Raw, send};
+use super::workspaces_tests::{Browser, team};
+use super::*;
+
+/// Whether an answer was given again for its key.
+fn replayed(answer: &Answer) -> bool {
+    answer
+        .headers
+        .get(REPLAYED)
+        .is_some_and(|value| value == "true")
+}
+
+/// The titles of a teamspace's pages.
+async fn titles(by: &Browser<'_>, teamspace: &str) -> Vec<String> {
+    let tree = by
+        .get(&format!("/api/v1/teamspaces/{teamspace}/pages"))
+        .await;
+    assert_eq!(tree.status, StatusCode::OK, "{}", tree.body);
+    tree.body["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .map(|page| page["title"].as_str().expect("a title").to_owned())
+        .collect()
+}
+
+/// A JSON body sent as these bytes, as a browser.
+async fn post_bytes(by: &Browser<'_>, uri: &str, body: &str) -> Raw {
+    send(
+        by.app(),
+        Method::POST,
+        uri,
+        &[(COOKIE.as_str(), by.cookie())],
+        Some("application/json"),
+        body.as_bytes().to_vec(),
+    )
+    .await
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_sent_again_with_its_client_ref_is_made_once(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let body = json!({
+        "teamspace_id": general,
+        "title": "Roadmap",
+        "markdown": "# Goals",
+        "client_ref": "note-1",
+    });
+
+    let first = t.ada.post(&pages, body.clone()).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    assert!(!replayed(&first));
+    let again = t.ada.post(&pages, body.clone()).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    assert!(replayed(&again));
+    assert_eq!(again.body, first.body, "the first answer, as it was");
+    assert_eq!(titles(&t.ada, &general).await, ["Roadmap"]);
+
+    // The same request, its fields in another order and spaced otherwise, is the same.
+    let reordered = post_bytes(
+        &t.ada,
+        &pages,
+        &format!(
+            r##"{{ "client_ref":"note-1",  "markdown":"# Goals", "title":"Roadmap", "teamspace_id":"{general}" }}"##
+        ),
+    )
+    .await;
+    assert_eq!(reordered.status, StatusCode::CREATED);
+    assert!(reordered.headers.get(REPLAYED).is_some());
+    assert_eq!(reordered.json(), first.body);
+
+    // Another request with the key is refused, and changes nothing.
+    let mut other = body.clone();
+    other["title"] = json!("Roadmap 2");
+    let reused = t.ada.post(&pages, other).await;
+    assert_eq!(reused.status, StatusCode::CONFLICT, "{}", reused.body);
+    assert_eq!(reused.code(), "client_ref_reused");
+    assert_eq!(titles(&t.ada, &general).await, ["Roadmap"]);
+
+    // Keys are each caller's own.
+    let theirs = t.cy.post(&pages, body.clone()).await;
+    assert_eq!(theirs.status, StatusCode::CREATED, "{}", theirs.body);
+    assert!(!replayed(&theirs));
+    assert_ne!(theirs.body["id"], first.body["id"]);
+    assert_eq!(titles(&t.ada, &general).await, ["Roadmap", "Roadmap"]);
+
+    // A request that failed leaves its key free for the next.
+    let mut failing = body.clone();
+    failing["client_ref"] = json!("note-2");
+    failing["teamspace_id"] = json!("0193a5b2-0000-7000-8000-0000000000aa");
+    let failed = t.ada.post(&pages, failing).await;
+    assert_eq!(failed.status, StatusCode::NOT_FOUND, "{}", failed.body);
+    let mut fixed = body.clone();
+    fixed["client_ref"] = json!("note-2");
+    fixed["title"] = json!("Notes");
+    let made = t.ada.post(&pages, fixed).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    assert!(!replayed(&made));
+
+    // Without a key, each request makes a page.
+    let mut plain = body.clone();
+    plain
+        .as_object_mut()
+        .expect("an object")
+        .remove("client_ref");
+    for _ in 0..2 {
+        let made = t.ada.post(&pages, plain.clone()).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    }
+    assert_eq!(titles(&t.ada, &general).await.len(), 5);
+
+    for bad in [
+        json!(""),
+        json!("x".repeat(65)),
+        json!("tab\there"),
+        json!("ü"),
+    ] {
+        let mut malformed = body.clone();
+        malformed["client_ref"] = bad;
+        let refused = t.ada.post(&pages, malformed).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+        assert_eq!(refused.code(), "invalid_input");
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn rows_and_edits_sent_again_with_their_client_ref_are_made_once(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+
+    let tasks = database_id(&database(&t.ada, ws).await);
+    let rows = format!("/api/v1/databases/{tasks}/rows");
+    let body = json!({"values": {"Name": "Fix login"}, "client_ref": "row-1"});
+    let first = t.ada.post(&rows, body.clone()).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let again = t.ada.post(&rows, body).await;
+    assert!(replayed(&again));
+    assert_eq!(again.body, first.body);
+    let queried = t
+        .ada
+        .post(&format!("/api/v1/databases/{tasks}/query"), json!({}))
+        .await;
+    assert_eq!(
+        queried.body["rows"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        queried.body
+    );
+    let reused = t
+        .ada
+        .post(
+            &rows,
+            json!({"values": {"Name": "Fix logout"}, "client_ref": "row-1"}),
+        )
+        .await;
+    assert_eq!(reused.status, StatusCode::CONFLICT);
+    assert_eq!(reused.code(), "client_ref_reused");
+
+    // An edit sent again is made once, and answers with the markdown it first gave.
+    let general = general(&t.ada, ws).await;
+    let page = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Plan", "markdown": "Ship it"}),
+        )
+        .await;
+    let markdown = format!(
+        "/api/v1/pages/{}/markdown",
+        page.body["id"].as_str().expect("an id")
+    );
+    let edit = json!({
+        "operations": [{"op": "append", "markdown": "Then more"}],
+        "client_ref": "edit-1",
+    });
+    let edited = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(edit.clone()))
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert!(!replayed(&edited));
+    // Someone else changes the page meanwhile; the answer sent again is still the first.
+    let other =
+        t.cy.send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "append", "markdown": "By Cy"}]})),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    let again = t.ada.send(Method::PATCH, &markdown, Some(edit)).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert!(replayed(&again));
+    assert_eq!(again.body, edited.body);
+    let read = t.ada.get(&markdown).await;
+    let text = read.body["markdown"].as_str().expect("markdown");
+    assert_eq!(text.matches("Then more").count(), 1, "{text}");
+    assert!(text.contains("By Cy"));
+
+    // A key names one request across every route: a page's key is not an edit's.
+    let reused = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({
+                "operations": [{"op": "append", "markdown": "Again"}],
+                "client_ref": "row-1",
+            })),
+        )
+        .await;
+    assert_eq!(reused.status, StatusCode::CONFLICT);
+    assert_eq!(reused.code(), "client_ref_reused");
+}

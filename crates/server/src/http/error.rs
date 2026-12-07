@@ -329,7 +329,12 @@ impl From<PageError> for ApiError {
             | PageError::AlreadyShared
             | PageError::AlreadyFavorite
             | PageError::TooManyRows
-            | PageError::StorageLimit { .. } => StatusCode::CONFLICT,
+            | PageError::StorageLimit { .. }
+            | PageError::ClientRefReused => StatusCode::CONFLICT,
+            PageError::ClientRefInProgress => {
+                return Self::new(StatusCode::CONFLICT, error.code(), error.to_string())
+                    .with_retry_after(Duration::from_secs(1));
+            }
             PageError::Database(_) | PageError::Internal(_) => {
                 tracing::error!(error = %error, "a page use case failed");
                 return Self::internal();

@@ -8,6 +8,7 @@ mod admin_workspaces;
 mod agents;
 pub(crate) mod answers;
 mod auth;
+mod client_refs;
 pub(crate) mod comments;
 pub(crate) mod content;
 mod database_live;
@@ -513,6 +514,8 @@ async fn time_limit(timeout: Duration, request: Request, next: Next) -> Response
 mod agents_tests;
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod client_refs_tests;
 #[cfg(test)]
 mod comments_tests;
 #[cfg(test)]

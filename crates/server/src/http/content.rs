@@ -12,7 +12,9 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use neon_app::databases::{DatabaseService, RowDetails};
+use neon_app::pages::client_ref_request;
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit};
@@ -25,9 +27,10 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::AppState;
+use super::client_refs::{RUNNING_FOR, once};
 use super::databases::PropertyKind;
 use super::error::{ApiError, ErrorBody};
-use super::extract::{Json as Body, Path};
+use super::extract::{Json as Body, JsonBytes, Path};
 use super::pages::Page;
 use super::principal::Authenticated;
 
@@ -172,6 +175,13 @@ pub struct EditPage {
     /// `edit_conflict` once the page is at another revision.
     #[serde(default)]
     pub base: Option<String>,
+    /// A key of the client's own for this request, 1 to 64 printable ASCII characters such
+    /// as a UUID: sent again by the same caller within a day, the request does nothing
+    /// again and answers as the first did; with another request, it is refused with
+    /// `client_ref_reused`.
+    #[serde(default)]
+    #[schema(example = "0193a5b2-0000-7000-8000-00000000c0de")]
+    pub client_ref: Option<String>,
 }
 
 /// What an edit did.
@@ -290,18 +300,19 @@ pub(super) async fn get_markdown(
                    are refused, as they would remove what was added or changed since. Editing \
                    needs edit access to the page, out of the trash. The answer holds the page's \
                    markdown and its revision once the edit was made, as reading it then would \
-                   have given them, so the next edit needs no read first. A page holds at most \
-                   16 MiB. Each user has 100 edits at once, through this route and MCP \
-                   together, then two a second.",
+                   have given them, so the next edit needs no read first. With `client_ref`, \
+                   an edit sent again is not made twice: it answers as the first did, with \
+                   `Idempotent-Replayed: true`. A page holds at most 16 MiB. Each user has 100 \
+                   edits at once, through this route and MCP together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(
         (status = OK, description = "What each operation did.", body = EditedPage),
-        (status = BAD_REQUEST, description = "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: the caller views the page and does not edit it, or it is in the trash; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found.", body = ErrorBody),
-        (status = CONFLICT, description = "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed.", body = ErrorBody),
+        (status = CONFLICT, description = "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
         (status = PAYLOAD_TOO_LARGE, description = "document_too_large: the page would grow past what it holds, or the operations' markdown makes more than 100000 blocks, table rows and cells, runs of text, line breaks and mentions together.", body = ErrorBody),
         (status = TOO_MANY_REQUESTS, description = "rate_limited: too many edits of pages' content; Retry-After says when to try again.", body = ErrorBody),
         (status = SERVICE_UNAVAILABLE, description = "unavailable: the server is stopping.", body = ErrorBody),
@@ -313,13 +324,30 @@ pub(super) async fn edit_markdown(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(id): Path<Uuid>,
-    Body(body): Body<EditPage>,
-) -> Result<Body<EditedPage>, ApiError> {
-    let edits = body
-        .operations
-        .into_iter()
-        .map(Edit::try_from)
-        .collect::<Result<_, _>>()?;
-    let edited = state.sync.edit(&principal, id, edits, body.base).await?;
-    Ok(Body(edited.into()))
+    JsonBytes(body, bytes): JsonBytes<EditPage>,
+) -> Result<Response, ApiError> {
+    let request = client_ref_request("edit_page", &[id], &bytes);
+    let client_ref = body.client_ref.clone();
+    let work = {
+        let state = state.clone();
+        let principal = principal.clone();
+        async move {
+            let edits = body
+                .operations
+                .into_iter()
+                .map(Edit::try_from)
+                .collect::<Result<_, _>>()?;
+            let edited = state.sync.edit(&principal, id, edits, body.base).await?;
+            Ok((StatusCode::OK, EditedPage::from(edited)))
+        }
+    };
+    once(
+        &state,
+        &principal,
+        client_ref.as_deref(),
+        request,
+        RUNNING_FOR,
+        work,
+    )
+    .await
 }

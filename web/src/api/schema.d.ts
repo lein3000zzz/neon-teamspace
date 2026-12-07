@@ -1080,7 +1080,7 @@ export interface paths {
         put?: never;
         /**
          * Add a row
-         * @description A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash.
+         * @description A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash. With `client_ref`, a request sent again adds no second row: it answers as the first did, with `Idempotent-Replayed: true`.
          */
         post: operations["create_row"];
         delete?: never;
@@ -1598,7 +1598,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a file to a page
-         * @description Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds.
+         * @description Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds. With `client_ref`, the same file sent again is read, compared and not kept twice: it answers as the first upload did, with `Idempotent-Replayed: true`.
          */
         post: operations["upload_file"];
         delete?: never;
@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -2677,7 +2677,7 @@ export interface paths {
         put?: never;
         /**
          * Create a page
-         * @description Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`.
+         * @description Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`. With `client_ref`, a request sent again makes no second page: it answers as the first did, with `Idempotent-Replayed: true`.
          */
         post: operations["create_page"];
         delete?: never;
@@ -3829,6 +3829,14 @@ export interface components {
             role: components["schemas"]["WorkspaceRole"];
         };
         CreatePage: {
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             cover?: components["schemas"]["Cover"] | null;
             /** @description An emoji or up to 16 characters of text. */
             icon?: string | null;
@@ -3860,6 +3868,14 @@ export interface components {
             title?: string;
         };
         CreateRow: {
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             group?: components["schemas"]["InGroup"] | null;
             placement?: components["schemas"]["Placement"] | null;
             /**
@@ -4124,6 +4140,14 @@ export interface components {
              *     `edit_conflict` once the page is at another revision.
              */
             base?: string | null;
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             /** @description Made in order, all or none: 1 to 50. */
             operations: components["schemas"]["EditOperation"][];
         };
@@ -10328,7 +10352,7 @@ export interface operations {
                     "application/json": components["schemas"]["Row"];
                 };
             };
-            /** @description invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, or a placement beside a page that is not a row of it. */
+            /** @description invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, a placement beside a page that is not a row of it, or a client_ref that is not 1 to 64 printable ASCII characters. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10364,7 +10388,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description too_many_rows; or limit_reached: the row's values would take more than 64 KiB. */
+            /** @description too_many_rows; limit_reached: the row's values would take more than 64 KiB; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12378,6 +12402,13 @@ export interface operations {
             query: {
                 /** @description The kind of block the file is for, whose types it must be of. */
                 kind: components["schemas"]["FileKind"];
+                /**
+                 * @description A key of the client's own for this upload, 1 to 64 printable ASCII characters such
+                 *     as a UUID: sent again by the same caller within a day, with the same file and name,
+                 *     the upload keeps no second file and answers as the first did; with another file, page
+                 *     or kind, it is refused with `client_ref_reused`.
+                 */
+                client_ref?: string;
             };
             header?: never;
             path: {
@@ -12404,7 +12435,7 @@ export interface operations {
                     "application/json": components["schemas"]["File"];
                 };
             };
-            /** @description invalid_input: a form whose first part is not `file`; or invalid_body, a form that cannot be read or stopped short. */
+            /** @description invalid_input: a form whose first part is not `file`, or a client_ref that is not 1 to 64 printable ASCII characters; or invalid_body, a form that cannot be read or stopped short. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12440,7 +12471,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description storage_limit: the workspace has no room for the file. */
+            /** @description storage_limit: the workspace has no room for the file; client_ref_reused: the client_ref was sent with another file, page or kind; or client_ref_in_progress, with Retry-After: the upload first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12652,7 +12683,7 @@ export interface operations {
                     "application/json": components["schemas"]["EditedPage"];
                 };
             };
-            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
+            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12688,7 +12719,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. */
+            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17451,7 +17482,7 @@ export interface operations {
                     "application/json": components["schemas"]["Page"];
                 };
             };
-            /** @description invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, or markdown nesting blocks more than 32 levels deep. */
+            /** @description invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, markdown nesting blocks more than 32 levels deep, or a client_ref that is not 1 to 64 printable ASCII characters. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17487,7 +17518,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description too_deep: pages nest at most 100 levels. */
+            /** @description too_deep: pages nest at most 100 levels; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;

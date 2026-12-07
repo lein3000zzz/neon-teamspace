@@ -9,8 +9,8 @@ use std::time::Duration;
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use neon_app::pages::{
-    AccessChange, ListedPage, ListingQuery, Location, NewPage, PageError, PageUpdate, PageView,
-    Tree,
+    AccessChange, CLIENT_REF_KEPT, ClientRefClaim, ListedPage, ListingQuery, Location,
+    MAX_CLIENT_REF, NewPage, PageError, PageUpdate, PageView, Tree, client_ref_request,
 };
 use neon_app::workspaces::{NewTeamspace, TeamspaceUpdate};
 use neon_domain::auth::Principal;
@@ -2073,4 +2073,91 @@ async fn a_listing_gives_databases_rows_when_asked_and_a_row_changes_with_its_va
     assert!(listed_ids(&changed).contains(&row));
     let (changed, _, _) = listing(&t, &t.ada, Some(&cursor), false, None).await;
     assert!(!listed_ids(&changed).contains(&row));
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
+    let t = team(pool).await;
+    let pages = &t.h.pages;
+    let request = client_ref_request("create_page", &[t.id], br#"{"title": "Plan"}"#);
+    let other = client_ref_request("create_page", &[t.id], br#"{"title": "Plan B"}"#);
+    let running = Duration::from_secs(120);
+    let claim = |who: &Principal, request: [u8; 32]| {
+        let who = who.clone();
+        async move {
+            pages
+                .claim_client_ref(&who, "note-1", request, running)
+                .await
+        }
+    };
+
+    let Ok(ClientRefClaim::Run(ticket)) = claim(&t.ada, request).await else {
+        panic!("the first request runs");
+    };
+    // While it runs, the key turns the same request away, and another.
+    assert!(matches!(
+        claim(&t.ada, request).await,
+        Err(PageError::ClientRefInProgress)
+    ));
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefReused)
+    ));
+    // Another caller's key of the same name is their own.
+    assert!(matches!(
+        claim(&t.dee, request).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+
+    pages
+        .answer_client_ref(&ticket, 201, br#"{"id":"first"}"#)
+        .await
+        .expect("kept");
+    assert_eq!(
+        claim(&t.ada, request).await.expect("claimed"),
+        ClientRefClaim::Answered {
+            status: 201,
+            body: br#"{"id":"first"}"#.to_vec(),
+        }
+    );
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefReused)
+    ));
+
+    // A day on, the key is free again, and the cleanup deletes what expired.
+    t.h.time.advance(CLIENT_REF_KEPT);
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+    t.h.time.advance(CLIENT_REF_KEPT);
+    assert_eq!(pages.forget_client_refs().await.expect("cleaned"), 2);
+    assert_eq!(pages.forget_client_refs().await.expect("cleaned"), 0);
+
+    // A request that failed gives its key up; one lost, as with the server stopping under
+    // it, holds it only for the time it was given.
+    let Ok(ClientRefClaim::Run(failed)) = claim(&t.ada, request).await else {
+        panic!("runs");
+    };
+    pages.release_client_ref(&failed).await.expect("released");
+    let Ok(ClientRefClaim::Run(_lost)) = claim(&t.ada, other).await else {
+        panic!("runs after the failure");
+    };
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefInProgress)
+    ));
+    t.h.time.advance(running);
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+
+    for bad in ["", "tab\there", "ü", &"k".repeat(MAX_CLIENT_REF + 1)] {
+        assert!(matches!(
+            pages.claim_client_ref(&t.ada, bad, request, running).await,
+            Err(PageError::InvalidInput(_))
+        ));
+    }
 }

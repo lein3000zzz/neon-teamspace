@@ -6,10 +6,11 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use neon_app::pages::{
     ListedPage as AppListedPage, ListingQuery, Location, MAX_RECENT, NewPage,
     PageListing as AppPageListing, PageUpdate, PageView, TrashList as AppTrashList, Tree,
-    TreePage as AppTreePage,
+    TreePage as AppTreePage, client_ref_request,
 };
 use neon_domain::pages as domain;
 use schemars::JsonSchema;
@@ -19,9 +20,10 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::AppState;
+use super::client_refs::{RUNNING_FOR, once};
 use super::dto::nullable;
 use super::error::{ApiError, ErrorBody};
-use super::extract::{Json, Path, Query};
+use super::extract::{Json, JsonBytes, Path, Query};
 use super::principal::Authenticated;
 
 /// What the caller may do with a page.
@@ -361,6 +363,13 @@ pub struct CreatePage {
     #[serde(default)]
     #[schema(example = "## Goals\n\n- Ship it")]
     pub markdown: Option<String>,
+    /// A key of the client's own for this request, 1 to 64 printable ASCII characters such
+    /// as a UUID: sent again by the same caller within a day, the request does nothing
+    /// again and answers as the first did; with another request, it is refused with
+    /// `client_ref_reused`.
+    #[serde(default)]
+    #[schema(example = "0193a5b2-0000-7000-8000-00000000c0de")]
+    pub client_ref: Option<String>,
 }
 
 #[utoipa::path(
@@ -372,16 +381,17 @@ pub struct CreatePage {
                    one of their private pages, which guests have none of. The caller edits it. \
                    It starts with the content of `markdown`, if any. Nothing goes under a \
                    database or a row: a database's subpages are its rows, added at \
-                   `/databases/{id}/rows`.",
+                   `/databases/{id}/rows`. With `client_ref`, a request sent again makes no \
+                   second page: it answers as the first did, with `Idempotent-Replayed: true`.",
     params(("id" = Uuid, Path, description = "The workspace's id.")),
     request_body = CreatePage,
     responses(
         (status = CREATED, description = "The page.", body = Page),
-        (status = BAD_REQUEST, description = "invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, or markdown nesting blocks more than 32 levels deep.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, markdown nesting blocks more than 32 levels deep, or a client_ref that is not 1 to 64 printable ASCII characters.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: the caller views the parent and does not edit it, is not in the teamspace, or is a guest making a private page; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: no such workspace, teamspace or parent, or none the caller may see.", body = ErrorBody),
-        (status = CONFLICT, description = "too_deep: pages nest at most 100 levels.", body = ErrorBody),
+        (status = CONFLICT, description = "too_deep: pages nest at most 100 levels; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
         (status = PAYLOAD_TOO_LARGE, description = "document_too_large: the markdown makes a page larger than one holds, or more than 100000 blocks, table rows and cells, runs of text, line breaks and mentions.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
@@ -391,36 +401,53 @@ pub(super) async fn create_page(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(id): Path<Uuid>,
-    Json(body): Json<CreatePage>,
-) -> Result<(StatusCode, Json<Page>), ApiError> {
-    let location = location(body.parent_id, body.teamspace_id, body.private)?;
-    let content = match &body.markdown {
-        Some(markdown) => {
-            state
-                .sync
-                .first_snapshot(&super::content::read_markdown(markdown)?)
-                .await?
+    JsonBytes(body, bytes): JsonBytes<CreatePage>,
+) -> Result<Response, ApiError> {
+    let request = client_ref_request("create_page", &[id], &bytes);
+    let client_ref = body.client_ref.clone();
+    let work = {
+        let state = state.clone();
+        let principal = principal.clone();
+        async move {
+            let location = location(body.parent_id, body.teamspace_id, body.private)?;
+            let content = match &body.markdown {
+                Some(markdown) => {
+                    state
+                        .sync
+                        .first_snapshot(&super::content::read_markdown(markdown)?)
+                        .await?
+                }
+                None => None,
+            };
+            let defaults = domain::PageStyle::default();
+            let new = NewPage {
+                title: body.title,
+                icon: body.icon,
+                cover: body.cover.map(Into::into),
+                style: domain::PageStyle {
+                    font: body.style.font.map_or(defaults.font, Into::into),
+                    small_text: body.style.small_text.unwrap_or(defaults.small_text),
+                    full_width: body.style.full_width.unwrap_or(defaults.full_width),
+                },
+                content,
+            };
+            let placement = body.placement.map(Into::into).unwrap_or_default();
+            let created = state
+                .pages
+                .create_page(&principal, id, location, placement, new)
+                .await?;
+            Ok((StatusCode::CREATED, Page::from(created)))
         }
-        None => None,
     };
-    let defaults = domain::PageStyle::default();
-    let new = NewPage {
-        title: body.title,
-        icon: body.icon,
-        cover: body.cover.map(Into::into),
-        style: domain::PageStyle {
-            font: body.style.font.map_or(defaults.font, Into::into),
-            small_text: body.style.small_text.unwrap_or(defaults.small_text),
-            full_width: body.style.full_width.unwrap_or(defaults.full_width),
-        },
-        content,
-    };
-    let placement = body.placement.map(Into::into).unwrap_or_default();
-    let created = state
-        .pages
-        .create_page(&principal, id, location, placement, new)
-        .await?;
-    Ok((StatusCode::CREATED, Json(created.into())))
+    once(
+        &state,
+        &principal,
+        client_ref.as_deref(),
+        request,
+        RUNNING_FOR,
+        work,
+    )
+    .await
 }
 
 #[utoipa::path(

@@ -782,3 +782,67 @@ async fn a_page_takes_one_of_its_own_images_as_its_cover(pool: PgPool) {
     assert_eq!(removed.body["cover_image"], Value::Null);
     assert_eq!(removed.body["cover"], Value::Null);
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_file_sent_again_with_its_client_ref_is_kept_once(pool: PgPool) {
+    let db = pool.clone();
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let page = page_in_general(&t.ada, &t.workspace, "Plan").await;
+    let keyed = |kind: &str, client_ref: &str, name: &str, content: &[u8]| {
+        let body = form(&[("file", Some(name), content)]);
+        let uri = format!("/api/v1/pages/{page}/files?kind={kind}&client_ref={client_ref}");
+        let cookie = t.ada.cookie().to_owned();
+        let app = t.ada.app().clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                &uri,
+                &[(COOKIE.as_str(), &cookie)],
+                Some(&format!("multipart/form-data; boundary={BOUNDARY}")),
+                body,
+            )
+            .await
+        }
+    };
+    let files = || async {
+        let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM files")
+            .fetch_one(&db)
+            .await
+            .expect("counted");
+        count
+    };
+
+    let first = keyed("image", "shot-1", "diagram.png", &png()).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.json());
+    assert!(first.headers.get("idempotent-replayed").is_none());
+    let again = keyed("image", "shot-1", "diagram.png", &png()).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.json());
+    assert_eq!(
+        again
+            .headers
+            .get("idempotent-replayed")
+            .map(|value| value.as_bytes()),
+        Some(b"true".as_slice())
+    );
+    assert_eq!(again.json(), first.json());
+    assert_eq!(files().await, 1);
+
+    // Another file, name or kind with the key is refused, and keeps nothing.
+    let mut other = png();
+    other.push(0);
+    for (kind, name, content) in [
+        ("image", "diagram.png", other.as_slice()),
+        ("image", "other.png", png().as_slice()),
+        ("file", "diagram.png", png().as_slice()),
+    ] {
+        let reused = keyed(kind, "shot-1", name, content).await;
+        assert_eq!(reused.status, StatusCode::CONFLICT, "{kind} {name}");
+        assert_eq!(reused.json()["error"]["code"], "client_ref_reused");
+    }
+    assert_eq!(files().await, 1);
+    let malformed = keyed("image", "%09", "diagram.png", &png()).await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+}
