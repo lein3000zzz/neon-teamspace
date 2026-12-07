@@ -418,6 +418,8 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
         plain(read["markdown"].as_str().expect("markdown")),
         "# Goals\n\n- one\n- two\n\nShip it\n\nDone."
     );
+    assert_eq!(edited["markdown"], read["markdown"]);
+    assert_eq!(edited["markdown_revision"], read["revision"]);
     let (code, message) = scout_client
         .refused(
             "edit_page",

@@ -378,8 +378,9 @@ pub(crate) const TOOLS: [Spec; 26] = [
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \
                       with edit_conflict, rather than remove what others added; read it again \
-                      then. The answer's revision, when set, is the base of the next edit. A \
-                      request holds at most 2 MiB: send large content in several appends.",
+                      then. The answer holds the page's markdown with block ids once the edit \
+                      was made, and its markdown_revision, the base of the next edit. A request \
+                      holds at most 2 MiB: send large content in several appends.",
         offered: Offer::Every,
         writes: true,
         destructive: true,

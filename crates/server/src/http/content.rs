@@ -184,6 +184,15 @@ pub struct EditedPage {
     /// may name it without reading again. Null otherwise, as the page may hold changes the
     /// caller has not read.
     pub revision: Option<String>,
+    /// The page's blocks once the edit was made, as reading it then would have given them:
+    /// each after a line `<!-- block <id> -->`, the blocks the edit added with their new
+    /// ids, and what anyone else changed before it, merged.
+    #[schema(example = "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n")]
+    pub markdown: String,
+    /// The revision of `markdown`, set whatever the edit was based on: as `markdown` shows
+    /// every change the page holds, the next edit may name it as its base.
+    #[schema(example = "AAAAAAAAAAAAAAAAAAAAAA")]
+    pub markdown_revision: String,
 }
 
 /// What one operation did.
@@ -212,10 +221,13 @@ impl From<Applied> for EditResult {
 
 impl From<Edited> for EditedPage {
     fn from(edited: Edited) -> Self {
+        let markdown = to_markdown_with_ids(&edited.document);
         Self {
             page: edited.page.into(),
             results: edited.applied.into_iter().map(Into::into).collect(),
             revision: edited.revision,
+            markdown_revision: revision_of_markdown(&markdown),
+            markdown,
         }
     }
 }
@@ -276,9 +288,11 @@ pub(super) async fn get_markdown(
                    markdown shows. replace_range and replace_body need base, the revision the \
                    markdown they were made from was read at: once the page is at another, they \
                    are refused, as they would remove what was added or changed since. Editing \
-                   needs edit access to the page, out of the trash. A page holds at most 16 \
-                   MiB. Each user has 100 edits at once, through this route and MCP together, \
-                   then two a second.",
+                   needs edit access to the page, out of the trash. The answer holds the page's \
+                   markdown and its revision once the edit was made, as reading it then would \
+                   have given them, so the next edit needs no read first. A page holds at most \
+                   16 MiB. Each user has 100 edits at once, through this route and MCP \
+                   together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(

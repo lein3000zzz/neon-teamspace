@@ -103,6 +103,41 @@ async fn markdown_names_each_block_and_edits_name_them_back(pool: PgPool) {
         text(markdown_of(&read)),
         "# Goals\n\nShip it soon\n\nThen *more*\n\n- uno\n- dos\n\nThe end"
     );
+    // The answer holds the markdown and revision reading gives, the new blocks' ids in it.
+    assert_eq!(edited.body["markdown"], read.body["markdown"]);
+    assert_eq!(edited.body["markdown_revision"], read.body["revision"]);
+    assert_eq!(edited.body["revision"], read.body["revision"]);
+    let added = results[0]["added"][0].as_str().expect("an id");
+    assert!(block_ids(markdown_of(&edited)).contains(&added.to_owned()));
+    // Made off a base, the answer's markdown still shows what the page holds, and its
+    // revision the base of the next edit.
+    let appended = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "append", "markdown": "P.S."}]})),
+        )
+        .await;
+    assert_eq!(appended.status, StatusCode::OK, "{}", appended.body);
+    assert_eq!(appended.body["revision"], Value::Null);
+    let now = t.ada.get(&markdown).await;
+    assert_eq!(appended.body["markdown"], now.body["markdown"]);
+    assert_eq!(appended.body["markdown_revision"], now.body["revision"]);
+    let undone = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(
+                json!({"base": appended.body["markdown_revision"], "operations": [
+                    {"op": "replace_body", "markdown": markdown_of(&read)},
+                ]}),
+            ),
+        )
+        .await;
+    assert_eq!(undone.status, StatusCode::OK, "{}", undone.body);
+    assert_eq!(undone.body["markdown_revision"], read.body["revision"]);
 
     // The whole body, sent back as read, changes nothing; with a block left out, that
     // block alone goes.

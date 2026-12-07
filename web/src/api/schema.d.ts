@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -4140,6 +4140,20 @@ export interface components {
         };
         /** @description What an edit did. */
         EditedPage: {
+            /**
+             * @description The page's blocks once the edit was made, as reading it then would have given them:
+             *     each after a line `<!-- block <id> -->`, the blocks the edit added with their new
+             *     ids, and what anyone else changed before it, merged.
+             * @example <!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->
+             *     # Plan
+             */
+            markdown: string;
+            /**
+             * @description The revision of `markdown`, set whatever the edit was based on: as `markdown` shows
+             *     every change the page holds, the next edit may name it as its base.
+             * @example AAAAAAAAAAAAAAAAAAAAAA
+             */
+            markdown_revision: string;
             page: components["schemas"]["Page"];
             /** @description What each operation did, in order. */
             results: components["schemas"]["EditResult"][];

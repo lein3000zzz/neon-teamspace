@@ -132,13 +132,16 @@ impl From<neon_blocks::AppendRefused> for AppendError {
 }
 
 /// What a live document made of an edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Made {
     /// What each part did, in order.
     pub(crate) applied: Vec<Applied>,
     /// The document's revision once they were made, when they were made on the revision
     /// the edit was based on: then it is that one and these parts alone.
     pub(crate) revision: Option<String>,
+    /// The document's blocks once they were made, before any other change: what reading
+    /// it then would have shown.
+    pub(crate) document: neon_blocks::Document,
 }
 
 /// Why a live document made none of an edit's parts.
@@ -674,9 +677,17 @@ impl Document {
             self.idle_since = Some(Instant::now());
         }
         let applied = made?;
+        let document = self
+            .inner
+            .write(|| {
+                let txn = self.awareness.doc().transact();
+                neon_blocks::read_lenient(&txn, &self.fragment).document
+            })
+            .await;
         Ok(Made {
-            revision: on_base.then(|| self.revision()),
+            revision: on_base.then(|| super::revision(&document)),
             applied,
+            document,
         })
     }
 

@@ -1072,6 +1072,59 @@ async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool:
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_answers_the_blocks_it_left_as_reading_them_then_gives_them(pool: PgPool) {
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let edited = sync
+        .edit(&t.ada, t.page, append("Fix the redirect"), None)
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.dee, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(edited.revision, None, "made off any base");
+    let added = &edited.applied[0].added[0];
+    assert!(
+        edited
+            .document
+            .blocks
+            .iter()
+            .any(|block| block.id.as_ref() == Some(added))
+    );
+
+    // Typing the server heard of before the edit is in its answer too.
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("Typed meanwhile").await.expect("sent");
+    eventually("the typing reached the document", || async {
+        text_of(&sync, &t.ada, t.page)
+            .await
+            .contains("Typed meanwhile")
+    })
+    .await;
+    let base = neon_app::sync::revision(&sync.read(&t.ada, t.page).await.expect("read").1);
+    let edited = sync
+        .edit(
+            &t.ada,
+            t.page,
+            vec![replace("redirect", "login")],
+            Some(base),
+        )
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.ada, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(
+        edited.revision.as_deref(),
+        Some(neon_app::sync::revision(&read).as_str())
+    );
+    assert_eq!(
+        edited.document.plain_text(),
+        "Fix the login\nTyped meanwhile"
+    );
+    drop(dee);
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn an_edit_of_several_parts_makes_all_or_none(pool: PgPool) {
     let t = team(pool).await;
     let sync = t.sync(quick());
