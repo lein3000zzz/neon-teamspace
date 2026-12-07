@@ -817,7 +817,8 @@ pub struct TreeNode {
     pub child_count: i64,
     /// When its title, icon, cover, style or place last changed.
     pub updated_at: OffsetDateTime,
-    /// The number of its document's latest change; see [`content_seq`](crate::documents::content_seq).
+    /// The number of its document's latest change; see
+    /// [`content_seq`](crate::documents::content_seq).
     pub content_seq: i64,
     /// The most that it, or a page above it in the tree listed, is shared with the person
     /// listing for.

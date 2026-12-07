@@ -24,8 +24,9 @@ use crate::crypto::hash_secret;
 use crate::settings::{mcp, oauth as keys};
 
 /// The principal of an access token that works now, noting the token's first use, and the
-/// grant's use at most once a minute. One that is unknown, expired or whose grant does not work is unauthenticated,
-/// but for an unexpired one whose agent alone stopped working, which names why.
+/// grant's use at most once a minute. One that is unknown, expired or whose grant does not
+/// work is unauthenticated, but for an unexpired one whose agent alone stopped working, which
+/// names why.
 pub(crate) async fn authenticate(
     pool: &PgPool,
     settings: &Snapshot,
