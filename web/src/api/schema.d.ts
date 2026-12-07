@@ -12753,7 +12753,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description unavailable: the server is stopping. */
+            /** @description unavailable: the server is stopping; or busy, with Retry-After: the caller has 8 large answers on their way already, and the edit, whose answer may be large, was not made: read them, then send it again. */
             503: {
                 headers: {
                     [name: string]: unknown;

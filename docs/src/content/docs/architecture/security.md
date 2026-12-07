@@ -477,9 +477,11 @@ what it is sent for 30 seconds, and with it what its answer held in memory, so a
 stops reading a large answer, an export or a page's markdown, does not keep it there. A
 client that reads, however slowly, is never cut off, so each has at most 8 answers of 256 KiB
 or more built in memory on their way at once: one more is refused with `503 busy` and a
-`Retry-After`, and its answer dropped. A client is the person a request authenticated as,
-their agents with them, or else the source it came from. Answers streamed as they are made,
-files and exports, hold little at once and are not counted.
+`Retry-After`, and its answer dropped. An edit of a page's markdown, whose answer holds the
+page, takes its turn before it is made, so one refused was not made and is safe to send
+again. A client is the person a request authenticated as, their agents with them, or else
+the source it came from. Answers streamed as they are made, files and exports, hold little
+at once and are not counted.
 
 A zip is read in memory, as uploaded, and none of its files is ever written to disk. Before
 the server parses a zip's directory, it counts the entries the zip says it lists, taking the

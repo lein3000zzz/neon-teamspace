@@ -94,7 +94,9 @@ sends it as `base`, and is refused with `409 edit_conflict` once someone changed
 since, as [stale reads](/docs/guides/agents-over-mcp/#stale-reads) explain. A
 refused operation answers `400 edit_refused`, naming it, and changes nothing. Each user has
 100 edits at once, then two a second, with those made over MCP, and past that the route
-answers `429 rate_limited` with `Retry-After`.
+answers `429 rate_limited` with `Retry-After`. A caller with 8 answers of 256 KiB or more on
+their way, unread, gets `503 busy` with `Retry-After` before the edit is made, as its answer
+may be as large: it changed nothing, and is safe to send again once one is read.
 
 An edit answers what each operation did, `results`, and the `revision` it left the page at
 when it was made on its `base`. It also answers the page's `markdown` with block ids once it

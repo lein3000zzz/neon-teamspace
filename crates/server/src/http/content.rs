@@ -10,6 +10,7 @@
 //! a new page or over MCP, nests at most [`MAX_DEPTH`] levels of blocks: deeper is refused,
 //! as an incoming webhook refuses it, rather than read at the last level as an import is.
 
+use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -27,6 +28,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::AppState;
+use super::answers::AnsweredFor;
 use super::client_refs::{Kept, RUNNING_FOR, claim, replayed, run_claimed};
 use super::databases::PropertyKind;
 use super::error::{ApiError, ErrorBody};
@@ -367,7 +369,7 @@ pub(super) async fn get_markdown(
         (status = CONFLICT, description = "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
         (status = PAYLOAD_TOO_LARGE, description = "document_too_large: the page would grow past what it holds, or the operations' markdown makes more than 100000 blocks, table rows and cells, runs of text, line breaks and mentions together.", body = ErrorBody),
         (status = TOO_MANY_REQUESTS, description = "rate_limited: too many edits of pages' content; Retry-After says when to try again.", body = ErrorBody),
-        (status = SERVICE_UNAVAILABLE, description = "unavailable: the server is stopping.", body = ErrorBody),
+        (status = SERVICE_UNAVAILABLE, description = "unavailable: the server is stopping; or busy, with Retry-After: the caller has 8 large answers on their way already, and the edit, whose answer may be large, was not made: read them, then send it again.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
     security(("session_cookie" = []), ("api_token" = []))
@@ -376,8 +378,14 @@ pub(super) async fn edit_markdown(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(id): Path<Uuid>,
+    answered_for: Option<Extension<AnsweredFor>>,
     JsonBytes(body, bytes): JsonBytes<EditPage>,
 ) -> Result<Response, ApiError> {
+    // The answer holds the page's markdown, which may be large: its turn is taken before the
+    // edit is made, so a client refused one is refused an edit not made.
+    if let Some(Extension(answered_for)) = &answered_for {
+        answered_for.turn_ahead()?;
+    }
     let request = client_ref_request("edit_page", &[id], &bytes);
     let client_ref = body.client_ref.clone();
     let work = {

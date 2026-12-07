@@ -670,3 +670,69 @@ async fn a_person_has_a_few_large_answers_on_their_way_at_once(pool: PgPool) {
     let again = ask(t.ada.cookie()).await.expect("answered");
     assert_eq!(again.status(), StatusCode::OK);
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_refused_for_large_answers_on_their_way_was_not_made(pool: PgPool) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::http::header::COOKIE;
+    use tower::ServiceExt as _;
+
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let paragraph = "word ".repeat(20);
+    let large: Vec<String> = (0..3000).map(|n| format!("{n} {paragraph}")).collect();
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Large", "markdown": large.join("\n\n")}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let markdown = format!("/api/v1/pages/{}/markdown", id(&created));
+
+    // Ada reads the large page eight times, and reads none of the answers yet.
+    let mut unread = Vec::new();
+    for _ in 0..crate::http::answers::PER_CLIENT {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&markdown)
+                    .header(COOKIE, t.ada.cookie())
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(answer.status(), StatusCode::OK);
+        unread.push(answer);
+    }
+
+    // An edit, whose answer holds the large page, is refused before it is made.
+    let edit = json!({"operations": [{"op": "append", "markdown": "Then more"}]});
+    let refused = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(edit.clone()))
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["error"]["code"], "busy");
+    assert!(refused.headers.contains_key("retry-after"));
+
+    // Once one is read, it is made, once.
+    drop(unread.pop());
+    let edited = t.ada.send(Method::PATCH, &markdown, Some(edit)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    drop(unread);
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(markdown_of(&read).matches("Then more").count(), 1);
+}
