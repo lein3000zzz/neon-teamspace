@@ -177,14 +177,15 @@ pub async fn get(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option
 }
 
 /// A page as it is now, locked until the transaction ends: a change to it meanwhile waits,
-/// so what the transaction checks of the page holds when it writes.
+/// so what the transaction checks of the page holds when it writes. It does not hold back
+/// inserts that only refer to the page, such as a comment's or a sub-page's.
 pub async fn lock(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Page>> {
     sqlx::query_as!(
         PageColumns,
         "SELECT id, workspace_id, kind, teamspace_id, owner_id, parent_id, position, title, icon,
                 cover, cover_file_id, font, small_text, full_width, created_by, last_edited_by,
                 created_at, updated_at, content_updated_at, trashed_at, trashed_by, trashed_with
-         FROM pages WHERE id = $1 FOR UPDATE",
+         FROM pages WHERE id = $1 FOR NO KEY UPDATE",
         id,
     )
     .fetch_optional(executor)

@@ -3707,6 +3707,45 @@ async fn a_rename_that_ends_while_a_change_expects_the_title_is_found(pool: PgPo
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_change_that_expects_etags_does_not_wait_for_what_is_added_under_the_row(pool: PgPool) {
+    let t = team(pool).await;
+    let row = t.made("Starred").await;
+    let title = t.property("Name");
+    let title_read = etags_of(&t, &t.ada, row.id).await[&title.to_string()].clone();
+
+    // Ada stars the row in a transaction that has not ended: the insert refers to the
+    // row's page, and holds it against being deleted meanwhile, not against a change.
+    let mut starring = t.h.pool.begin().await.expect("begun");
+    sqlx::query(
+        "INSERT INTO favorites (user_id, page_id, workspace_id, position, created_at)
+         VALUES ($1, $2, $3, 'a0', now())",
+    )
+    .bind(t.ada.user.id)
+    .bind(row.id)
+    .bind(t.id)
+    .execute(&mut *starring)
+    .await
+    .expect("starred");
+
+    let changed = tokio::time::timeout(
+        Duration::from_secs(5),
+        expecting(
+            &t,
+            &t.ada,
+            row.id,
+            json!({"Name": "Still starred"}),
+            &[("Name".into(), title_read)],
+            false,
+        ),
+    )
+    .await
+    .expect("the change did not wait for the star")
+    .expect("changed");
+    assert_eq!(changed.row.title, "Still starred");
+    starring.commit().await.expect("ended");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn etags_are_of_what_the_caller_sees(pool: PgPool) {
     let mut t = team(pool).await;
     let owner = t.add("Owner", spec(PropertyKind::Person), None).await;
