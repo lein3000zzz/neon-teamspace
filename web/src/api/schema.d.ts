@@ -17386,7 +17386,8 @@ export interface operations {
                 /**
                  * @description The `cursor` of an earlier listing: only the pages changed since it began. A page
                  *     changes with its title, icon, cover, style, place, trash or content, and a row with
-                 *     its values too.
+                 *     its values too. A cursor counts for listings with the same `rows` only: with the
+                 *     other, every page is listed.
                  */
                 changed_since?: string;
                 /** @description True to list databases' rows too; they are left out when absent. */

@@ -14813,7 +14813,7 @@
           {
             "name": "changed_since",
             "in": "query",
-            "description": "The `cursor` of an earlier listing: only the pages changed since it began. A page\nchanges with its title, icon, cover, style, place, trash or content, and a row with\nits values too.",
+            "description": "The `cursor` of an earlier listing: only the pages changed since it began. A page\nchanges with its title, icon, cover, style, place, trash or content, and a row with\nits values too. A cursor counts for listings with the same `rows` only: with the\nother, every page is listed.",
             "required": false,
             "schema": {
               "type": "string"

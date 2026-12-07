@@ -225,8 +225,10 @@ already: compare `updated_at` and `content_seq` with what is held.
 `complete` says whether a listing holds every page the caller sees. It is true without
 `changed_since`, and also with it once what decides which pages the caller sees changed
 since the cursor's listing: a share given or removed, a teamspace joined or left, a new role,
-or a teamspace's new access. A cursor of another workspace, or one that tells nothing any
-more, as after a restore from a backup, lists every page too. A page that went out of the
+or a teamspace's new access. A cursor counts only for listings that ask for rows as its own
+did: passed with the other `rows`, it lists every page, so turning rows on brings those
+already there. A cursor of another workspace, or one that tells nothing any more, as after a
+restore from a backup, lists every page too. A page that went out of the
 caller's reach, or was deleted for good, shows only as missing from a complete listing, so a
 client that keeps a copy lists without `changed_since` from time to time, and treats what it
 holds and a complete listing lacks as gone.

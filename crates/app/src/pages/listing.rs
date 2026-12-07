@@ -13,9 +13,10 @@
 //! pages the caller may see. From it, a listing gives the pages changed by that transaction
 //! or a later one, which takes in every change the earlier listing could not see, and some
 //! it did: a page may come again unchanged. Once what decides the caller's access changed,
-//! as a share, a teamspace joined or left, or a new role, or once the cursor cannot be
-//! trusted, the listing is complete instead, and says so: a client then treats what it holds
-//! and the listing lacks as gone from its reach.
+//! as a share, a teamspace joined or left, or a new role, when the listing asks for rows and
+//! the cursor's did not or the other way round, or once the cursor cannot be trusted, the
+//! listing is complete instead, and says so: a client then treats what it holds and the
+//! listing lacks as gone from its reach.
 
 use neon_domain::auth::Principal;
 use sha2::{Digest as _, Sha256};
@@ -163,15 +164,18 @@ fn read_cursor(cursor: &str) -> Result<(i64, String), PageError> {
 }
 
 /// What decides which pages of the workspace the principal may see, and an agent's owner,
-/// as 16 hex digits that change whenever any of it does.
+/// with whether the listing gives rows, as 16 hex digits that change whenever any of it
+/// does: a cursor counts only for a listing of the same rows.
 async fn access_mark(
     conn: &mut PgConnection,
     principal: &Principal,
     workspace_id: Uuid,
+    rows: bool,
 ) -> Result<String, PageError> {
     let mut hash = Sha256::new();
     hash.update(workspace_id.as_bytes());
     hash.update(principal.user.id.as_bytes());
+    hash.update([u8::from(rows)]);
     hash.update(repo::access_marks(&mut *conn, workspace_id, principal.user.id).await?);
     if let Some(owner) = owner_of(principal) {
         hash.update(b"\0owner\0");
@@ -205,7 +209,8 @@ impl PageService {
             let mut progress = match query.after {
                 Some(after) => Progress::resume(after)?,
                 None => {
-                    let access = access_mark(&mut conn, principal, workspace_id).await?;
+                    let access =
+                        access_mark(&mut conn, principal, workspace_id, query.rows).await?;
                     let began = repo::oldest_running(&mut *conn).await?;
                     let since = match query.changed_since.map(read_cursor).transpose()? {
                         // A cursor past the transactions there have been comes from another

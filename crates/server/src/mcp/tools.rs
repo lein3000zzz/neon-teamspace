@@ -1154,7 +1154,8 @@ struct ListPagesArguments {
     /// The workspace whose pages to list.
     #[serde(default)]
     workspace_id: Option<Uuid>,
-    /// The `cursor` an earlier list_pages gave: only the pages changed since it began.
+    /// The `cursor` an earlier list_pages gave: only the pages changed since it began. It
+    /// counts for the same `rows` only: with the other, every page is listed.
     #[serde(default)]
     changed_since: Option<String>,
     /// The `next` of the part before; the listing goes on as it began.

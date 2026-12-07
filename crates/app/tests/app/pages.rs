@@ -2056,12 +2056,21 @@ async fn a_listing_gives_databases_rows_when_asked_and_a_row_changes_with_its_va
             .await
             .expect("created")
             .id;
-    let (pages, _, _) = listing(&t, &t.ada, None, false, None).await;
+    let (pages, pages_cursor, _) = listing(&t, &t.ada, None, false, None).await;
     assert_eq!(listed_ids(&pages), [tasks]);
     let (all, cursor, _) = listing(&t, &t.ada, None, true, None).await;
     assert_eq!(listed_ids(&all), [tasks, row]);
     assert_eq!(all[1].view.page.title, "Fix login");
     assert_eq!(all[1].view.page.parent_id, Some(tasks));
+
+    // A cursor counts for the rows it was listed with: from a listing without them, one
+    // with them lists every page, the rows it never gave included, and the other way round.
+    let (with_rows, _, complete) = listing(&t, &t.ada, Some(&pages_cursor), true, None).await;
+    assert!(complete);
+    assert_eq!(listed_ids(&with_rows), [tasks, row]);
+    let (without, _, complete) = listing(&t, &t.ada, Some(&cursor), false, None).await;
+    assert!(complete);
+    assert_eq!(listed_ids(&without), [tasks]);
 
     t.h.databases
         .update_row(
@@ -2077,7 +2086,7 @@ async fn a_listing_gives_databases_rows_when_asked_and_a_row_changes_with_its_va
     let (changed, _, complete) = listing(&t, &t.ada, Some(&cursor), true, None).await;
     assert!(!complete);
     assert!(listed_ids(&changed).contains(&row));
-    let (changed, _, _) = listing(&t, &t.ada, Some(&cursor), false, None).await;
+    let (changed, _, _) = listing(&t, &t.ada, Some(&pages_cursor), false, None).await;
     assert!(!listed_ids(&changed).contains(&row));
 }
 
