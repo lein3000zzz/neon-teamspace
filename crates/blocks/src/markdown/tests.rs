@@ -1268,7 +1268,7 @@ fn text_that_would_read_as_the_dialect_is_escaped() {
     let markdown = to_markdown(&document);
     assert_eq!(
         markdown,
-        "a \\== b, a\\==b and \\==not a highlight\\==\n\n\
+        "a == b, a\\==b and \\==not a highlight\\==\n\n\
          \\=\n\n\
          $x$ costs \\$5\n\n\
          \\[link\\](https://example.com) and [[x]](y) and !\\[alt\\](x.png)\n\n\

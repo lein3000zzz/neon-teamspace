@@ -5,11 +5,15 @@
 //!   yrs and expect the same blocks, and parse the markdown corpus and expect what
 //!   BlockNote's own parser made of it.
 //! - `rust-out/` holds what this crate writes for the same blocks: a Yjs update, the blocks
-//!   as JSON and the markdown. These tests check that it is current;
+//!   as JSON and the markdown; and, as `corpus-<name>`, the update and JSON of what each case
+//!   of the markdown corpus in `tests/corpus` reads as. These tests check that it is current;
 //!   `tools/blocknote-fixtures` checks that BlockNote loads each update as those blocks.
 //!
 //! `make blocks-fixtures` rewrites both directories, the second by running these tests with
 //! `BLOCKS_WRITE_FIXTURES=1`.
+
+#[path = "support/corpus.rs"]
+mod corpus;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -172,17 +176,25 @@ fn rust_out_is_current() {
     let write_them = std::env::var_os("BLOCKS_WRITE_FIXTURES").is_some_and(|v| v == "1");
     let mut stale = Vec::new();
     let mut wanted = BTreeSet::new();
-    for (name, document) in every_fixture() {
+    let fixtures = every_fixture()
+        .into_iter()
+        .map(|(name, document)| (name, document, true));
+    let cases = corpus_documents()
+        .into_iter()
+        .map(|(name, document)| (name, document, false));
+    for (name, document, markdown) in fixtures.chain(cases) {
         let doc = write(&document);
         let update = doc
             .transact()
             .encode_state_as_update_v1(&StateVector::default());
         let json = serde_json::to_string_pretty(&document).expect("serializes") + "\n";
-        let files = [
+        let mut files = vec![
             (format!("{name}.yjs"), update),
             (format!("{name}.json"), json.into_bytes()),
-            (format!("{name}.md"), to_markdown(&document).into_bytes()),
         ];
+        if markdown {
+            files.push((format!("{name}.md"), to_markdown(&document).into_bytes()));
+        }
         for (file, contents) in files {
             let path = directory.join(&file);
             wanted.insert(file.clone());
@@ -211,6 +223,20 @@ fn rust_out_is_current() {
         stale.is_empty(),
         "rust-out is stale, run make blocks-fixtures: {stale:?}"
     );
+}
+
+/// What each case of the markdown corpus reads as, its blocks given ids, named
+/// `corpus-<name>`.
+fn corpus_documents() -> Vec<(String, Document)> {
+    corpus::manifest()
+        .cases
+        .into_iter()
+        .map(|case| {
+            let mut document = from_markdown(&corpus::read(&case.markdown));
+            document.fill_ids(&mut SequentialIds::new("block"));
+            (format!("corpus-{}", case.name), document)
+        })
+        .collect()
 }
 
 #[test]

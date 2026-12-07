@@ -1,0 +1,366 @@
+[
+  {
+    "id": "block-1",
+    "type": "callout",
+    "props": {
+      "kind": "note",
+      "title": "",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "A note.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-2",
+    "type": "callout",
+    "props": {
+      "kind": "abstract",
+      "title": "Abstract",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-3",
+    "type": "callout",
+    "props": {
+      "kind": "info",
+      "title": "Info",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-4",
+    "type": "callout",
+    "props": {
+      "kind": "todo",
+      "title": "Todo",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-5",
+    "type": "callout",
+    "props": {
+      "kind": "tip",
+      "title": "Tip",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-6",
+    "type": "callout",
+    "props": {
+      "kind": "success",
+      "title": "Success",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-7",
+    "type": "callout",
+    "props": {
+      "kind": "question",
+      "title": "Question",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-8",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "Warning",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-9",
+    "type": "callout",
+    "props": {
+      "kind": "failure",
+      "title": "Failure",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-10",
+    "type": "callout",
+    "props": {
+      "kind": "danger",
+      "title": "Danger",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-11",
+    "type": "callout",
+    "props": {
+      "kind": "bug",
+      "title": "Bug",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-12",
+    "type": "callout",
+    "props": {
+      "kind": "example",
+      "title": "Example",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-13",
+    "type": "callout",
+    "props": {
+      "kind": "quote",
+      "title": "Quote",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Text.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-14",
+    "type": "callout",
+    "props": {
+      "kind": "note",
+      "title": "Folds, open to start with",
+      "fold": "open"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Its text\non two lines.",
+        "styles": {}
+      }
+    ],
+    "children": [
+      {
+        "id": "block-15",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "A child paragraph.",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "block-16",
+        "type": "bulletListItem",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "A child list",
+            "styles": {}
+          }
+        ],
+        "children": [
+          {
+            "id": "block-17",
+            "type": "bulletListItem",
+            "props": {
+              "backgroundColor": "default",
+              "textColor": "default",
+              "textAlignment": "left"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "nested",
+                "styles": {}
+              }
+            ],
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "block-18",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "Folds, closed to start with",
+      "fold": "closed"
+    },
+    "content": [],
+    "children": []
+  },
+  {
+    "id": "block-19",
+    "type": "callout",
+    "props": {
+      "kind": "info",
+      "title": "",
+      "fold": "none"
+    },
+    "content": [],
+    "children": [
+      {
+        "id": "block-20",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Only children, no text of its own.",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "block-21",
+        "type": "callout",
+        "props": {
+          "kind": "tip",
+          "title": "A callout in a callout",
+          "fold": "none"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Nested.",
+            "styles": {}
+          }
+        ],
+        "children": []
+      }
+    ]
+  },
+  {
+    "id": "block-22",
+    "type": "quote",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "[!custom] A type Neon does not know stays a quote",
+        "styles": {}
+      }
+    ],
+    "children": []
+  }
+]

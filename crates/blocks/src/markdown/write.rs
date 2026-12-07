@@ -1256,8 +1256,9 @@ fn closes_heading(rest: &[char], last: bool) -> bool {
 }
 
 /// Whether the `=` at `index` must be escaped, so that the only `==` markdown reads as a
-/// highlight's delimiter are those written for one: the first of each two in a run of
-/// them, and one right after or before such a delimiter.
+/// highlight's delimiter are those written for one. Only a run of exactly two `=` can be
+/// one, and not between whitespace: the first of such a run is escaped. A run next to a
+/// highlight's delimiter would make a longer run of it, and is escaped whole.
 fn delimits_highlight(chars: &[char], index: usize, edges: Edges) -> bool {
     let offset = chars[..index]
         .iter()
@@ -1265,9 +1266,15 @@ fn delimits_highlight(chars: &[char], index: usize, edges: Edges) -> bool {
         .take_while(|c| **c == '=')
         .count();
     let after = chars[index + 1..].iter().take_while(|c| **c == '=').count();
-    (offset + 1 + after >= 2 && offset % 2 == 0)
-        || (index == 0 && edges.eq_before)
-        || (index + 1 == chars.len() && edges.eq_after)
+    let (start, end) = (index - offset, index + after + 1);
+    if (start == 0 && edges.eq_before) || (end == chars.len() && edges.eq_after) {
+        return true;
+    }
+    let between_whitespace = start
+        .checked_sub(1)
+        .is_some_and(|before| chars[before].is_whitespace())
+        && chars.get(end).is_some_and(|c| c.is_whitespace());
+    end - start == 2 && offset == 0 && !between_whitespace
 }
 
 /// Which characters of a text markdown would read as they are without the escapes
