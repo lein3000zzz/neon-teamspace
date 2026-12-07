@@ -117,7 +117,7 @@ test("a callout, a highlight and an embedded page, made in the editor, are the p
       .poll(async () => {
         const read = await page.request.get(`/api/v1/pages/${host.id}/markdown`);
         const { markdown } = (await read.json()) as { markdown: string };
-        return markdown.replace(/^\s*(> )?<!-- block .* -->\n/gm, "");
+        return markdown.replace(/^[ \t]*(> )?<!-- block .* -->\n/gm, "");
       })
       .toContain(
         `> [!warning]- Mind the gap\n> Remember the ==demo==\n\n![[Roadmap]]{page:${roadmap.id}}\n`,
