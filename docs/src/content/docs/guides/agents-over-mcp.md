@@ -343,10 +343,12 @@ whoever edits around it. The lines are HTML comments, which markdown renderers l
 The server leaves them out of markdown it reads, wherever they stand but in code, so
 markdown sent back with them makes the same blocks as without them. A line with no line of
 its block after it, followed by a blank line, another such line or the end, names an empty
-paragraph, and reads as one. The rest is the
-[markdown the documents use](/docs/architecture/documents/#markdown).
+paragraph, and reads as one. The rest is [Neon markdown](/docs/reference/markdown/), which
+has Obsidian's callouts, `> [!tip] Title`, highlights, `==text==`, and embedded pages,
+`![[Title]]{page:<id>}`. Written `![[Title]]` alone, a line embeds the one page of that title
+the agent sees.
 
-Markdown nests blocks only under list items, toggles and quotes. The blocks someone nests
+Markdown nests blocks only under list items, toggles, quotes and callouts. The blocks someone nests
 under a paragraph or a heading show after it, each with its own line, at the same level,
 though they are under it. A range of `replace_range` runs between blocks under the same
 block, so it cannot start at such a paragraph and end at a block under it.
