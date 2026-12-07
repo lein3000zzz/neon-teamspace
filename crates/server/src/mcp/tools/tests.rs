@@ -1,6 +1,7 @@
 //! The tools' table: each one's routes of the API, their schemas and annotations, and how
 //! their arguments are read.
 
+use neon_blocks::edit::Edit;
 use neon_domain::auth::{Credential, Reach, Role, User, UserKind, WorkspaceScope};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -377,6 +378,7 @@ fn tools_publish_their_schemas_and_what_they_change() {
         "replace_range",
         "find_replace",
         "replace_body",
+        "merge",
     ] {
         assert!(text.contains(&format!("\"{op}\"")), "{op}: {text}");
     }
@@ -416,6 +418,7 @@ fn arguments_are_read_as_their_schema_has_them() {
             {"op": "replace_range", "from": "b1", "markdown": ""},
             {"op": "find_replace", "find": "x", "replace": "y", "all": true},
             {"op": "replace_body", "markdown": "c"},
+            {"op": "merge", "base": "<!-- block b1 -->\nd\n", "markdown": "d, edited\n"},
         ],
     })))
     .expect("valid");
@@ -432,9 +435,15 @@ fn arguments_are_read_as_their_schema_has_them() {
             "insert_after",
             "replace_range",
             "find_replace",
-            "replace_body"
+            "replace_body",
+            "merge"
         ]
     );
+    // A merge's base keeps the ids its lines name.
+    assert!(matches!(
+        &edits[5],
+        Edit::Merge(merge) if merge.base[0].id.as_deref() == Some("b1") && !merge.related
+    ));
     assert!(matches!(
         &edits[2],
         Edit::ReplaceRange { from, to, blocks } if from == "b1" && to == "b1" && blocks.is_empty()
@@ -443,6 +452,7 @@ fn arguments_are_read_as_their_schema_has_them() {
         json!({"page_id": page, "operations": [{"op": "shout"}]}),
         json!({"page_id": page, "operations": [{"op": "append"}]}),
         json!({"page_id": page, "operations": [{"op": "append", "markdown": "a", "x": 1}]}),
+        json!({"page_id": page, "operations": [{"op": "merge", "markdown": "a"}]}),
         json!({"page_id": page, "operations": {"op": "append", "markdown": "a"}}),
     ] {
         assert!(arguments::<EditArguments>(object(wrong)).is_err());

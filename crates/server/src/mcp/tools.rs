@@ -25,7 +25,6 @@ use neon_app::databases::{NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
 use neon_app::pages::NewPage;
 use neon_app::workspaces::NewWorkspace;
-use neon_blocks::edit::Edit;
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::PageStyle;
 use rmcp::handler::server::common::schema_for_input;
@@ -39,7 +38,7 @@ use uuid::Uuid;
 use super::Services;
 use crate::http::ApiError;
 use crate::http::comments::{CommentList, PostedComment, ThreadList};
-use crate::http::content::{EditOperation, EditedPage, page_markdown, read_markdown};
+use crate::http::content::{EditOperation, edit_page, page_markdown, read_markdown};
 use crate::http::database_rows::{QueryAnswer, Row};
 use crate::http::databases::{
     AddProperty, Database, Filter, NumberFormat, OptionChange, Property, PropertyKind, Sort,
@@ -378,8 +377,14 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \
                       with edit_conflict, rather than remove what others added; read it again \
-                      then. The answer's revision, when set, is the base of the next edit. A \
-                      request holds at most 2 MiB: send large content in several appends.",
+                      then. The answer's revision, when set, is the base of the next edit. merge, \
+                      alone, merges a copy you edited: base is the markdown read_page gave, ids \
+                      and all, and markdown your copy now; what you changed applies wherever \
+                      others did not change the same block meanwhile, and never fails for their \
+                      edits. A block both changed keeps theirs with yours right after it, and a \
+                      comment thread flags it. The answer's markdown is the page now, the base of \
+                      your next merge. A request holds at most 2 MiB: send large content in \
+                      several appends.",
         offered: Offer::Every,
         writes: true,
         destructive: true,
@@ -816,16 +821,10 @@ pub(crate) async fn call(
                 operations,
                 base,
             } = arguments(given)?;
-            let edits = operations
-                .into_iter()
-                .map(Edit::try_from)
-                .collect::<Result<_, _>>()?;
-            let edited = s
-                .sync
-                .edit(principal, page_id, edits, base)
+            let edited = edit_page(&s.sync, &s.comments, principal, page_id, operations, base)
                 .await
                 .map_err(refused)?;
-            answer(EditedPage::from(edited))
+            answer(edited)
         }
         "move_page" => {
             let MoveArguments {

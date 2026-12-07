@@ -1,7 +1,8 @@
 //! Comments: threads on a page and on its text, replies, edits and deletions by their
 //! authors, resolving, who may comment as the sharing model and the agent intersection
 //! say, anchors that keep to their text through two clients' concurrent edits and come
-//! apart once it is deleted, threads on a block's text, and what a mention may name.
+//! apart once it is deleted, threads on a block's text, the threads flagging what a merge
+//! found changed apart, and what a mention may name.
 
 use crate::support;
 
@@ -9,10 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use neon_app::comments::{CommentError, CommentService, Placing, ThreadQuery};
+use neon_app::comments::{CommentError, CommentService, Placing, ThreadQuery, conflict_note};
 use neon_app::pages::{Location, NewPage};
 use neon_app::ratelimit::{Bucket, RateLimiter};
 use neon_app::sync::{Connection, Limits, Next, SyncService, access_feed};
+use neon_blocks::edit::{Conflict, ConflictKind};
 use neon_blocks::{Block, Inline, SequentialIds};
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::{PageAccess, Placement};
@@ -786,6 +788,80 @@ async fn a_thread_on_a_block_covers_its_text(pool: PgPool) {
     assert!(
         matches!(missing, Err(CommentError::InvalidInput(_))),
         "{missing:?}"
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_merge_s_conflicts_are_flagged_on_their_blocks_or_the_page(pool: PgPool) {
+    let t = team(pool).await;
+    let mut ada = Client::open(&t.sync, &t.ada, t.page, 11).await;
+    let update = {
+        let mut txn = ada.doc.transact_mut();
+        neon_blocks::append(
+            &mut txn,
+            &ada.fragment,
+            &[Block::paragraph("Changed on both sides")],
+            &mut SequentialIds::new("block"),
+            neon_blocks::Deadline::NONE,
+        )
+        .expect("a document");
+        txn.encode_update_v1()
+    };
+    ada.send(Message::Sync(SyncMessage::Update(update))).await;
+    let conflict = |kind, block_id: &str, text| Conflict {
+        kind,
+        block_id: block_id.to_owned(),
+        copy_id: None,
+        text,
+    };
+    let threads = t
+        .comments
+        .flag_conflicts(
+            &t.bea,
+            t.page,
+            &[
+                conflict(ConflictKind::Changed, "block-1", true),
+                // A block without text, a divider or an image, is flagged on the page.
+                conflict(ConflictKind::DeletedInCopy, "block-1", false),
+                // So is one whose text is gone meanwhile.
+                conflict(ConflictKind::DeletedInPage, "block-9", true),
+            ],
+        )
+        .await;
+    assert!(threads.iter().all(Option::is_some), "{threads:?}");
+    let listed = t
+        .comments
+        .threads(&t.ada, t.page, ThreadQuery::default())
+        .await
+        .expect("listed");
+    let flagged: Vec<(Option<String>, &str, Option<Uuid>)> = listed
+        .threads
+        .iter()
+        .map(|thread| {
+            (
+                thread.anchored.as_ref().and_then(|at| at.block_id.clone()),
+                thread.comments[0].comment.body.as_str(),
+                thread.thread.created_by,
+            )
+        })
+        .collect();
+    let bea = Some(t.bea.user.id);
+    assert_eq!(
+        flagged,
+        [
+            (
+                Some("block-1".to_owned()),
+                conflict_note(ConflictKind::Changed, true),
+                bea
+            ),
+            (None, conflict_note(ConflictKind::DeletedInCopy, false), bea),
+            (None, conflict_note(ConflictKind::DeletedInPage, false), bea),
+        ]
+    );
+    assert_eq!(
+        conflict_note(ConflictKind::Changed, true),
+        "This block was changed here and in a synced copy at the same time. The synced version \
+         is right below; keep one."
     );
 }
 

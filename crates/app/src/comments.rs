@@ -27,6 +27,9 @@
 //!   changed, and the open editors read the comments again.
 //! - **Search.** Each comment is kept with its words, which search finds its page by, as
 //!   whoever finds the page may read its comments.
+//! - **Merges.** Each block a merge of a copy of the page found changed in both apart gets a
+//!   thread, started by whoever merged, on the block, or on the page for a block without
+//!   text, saying what happened and what to do: see [`CommentService::flag_conflicts`].
 //!
 //! Every use case runs in a span named `comments <operation>` and is measured as RED
 //! metrics of [`SUBSYSTEM`].
@@ -39,6 +42,7 @@ use std::sync::Arc;
 
 use neon_blocks::Inline;
 use neon_blocks::anchors::Anchored;
+use neon_blocks::edit::{Conflict, ConflictKind};
 use neon_blocks::markdown::inline_from_markdown;
 use neon_domain::auth::{Principal, Scope, UserKind};
 use neon_domain::comments::{
@@ -64,6 +68,37 @@ pub use error::CommentError;
 
 /// RED subsystem of the comment use cases.
 pub const SUBSYSTEM: &str = "comments";
+
+/// The text of the thread flagging a block a merge found changed apart in the page and in
+/// the copy merged: on the block itself, or on the page, for a block without text.
+pub fn conflict_note(kind: ConflictKind, on_block: bool) -> &'static str {
+    match (kind, on_block) {
+        (ConflictKind::Changed, true) => {
+            "This block was changed here and in a synced copy at the same time. The synced \
+             version is right below; keep one."
+        }
+        (ConflictKind::Changed, false) => {
+            "A block was changed here and in a synced copy at the same time. The synced version \
+             is right below it; keep one."
+        }
+        (ConflictKind::DeletedInCopy, true) => {
+            "This block was deleted in a synced copy while it was changed here, so it was kept. \
+             Delete it if it should go."
+        }
+        (ConflictKind::DeletedInCopy, false) => {
+            "A block was deleted in a synced copy while it was changed here, so it was kept. \
+             Delete it if it should go."
+        }
+        (ConflictKind::DeletedInPage, true) => {
+            "This block was deleted here while it was changed in a synced copy, so the synced \
+             version was put back. Delete it if it should go."
+        }
+        (ConflictKind::DeletedInPage, false) => {
+            "A block was deleted here while it was changed in a synced copy, so the synced \
+             version was put back. Delete it if it should go."
+        }
+    }
+}
 
 /// The most people and pages a search for mentions answers with, each.
 pub const MAX_CANDIDATES: usize = 10;
@@ -400,6 +435,59 @@ impl CommentService {
                 .await
         })
         .await
+    }
+
+    /// Starts a thread flagging each block a merge of a copy of the page found changed in
+    /// both apart, as the principal who merged: on the block, with [`conflict_note`]'s text,
+    /// or on the page for a block without text, or whose text is gone meanwhile. Says each
+    /// thread's id, in order, or `None` for one not started, as when the principal comments
+    /// too fast or the page holds as many threads as it may: the merge stands all the same.
+    pub async fn flag_conflicts(
+        &self,
+        principal: &Principal,
+        page_id: Uuid,
+        conflicts: &[Conflict],
+    ) -> Vec<Option<Uuid>> {
+        let mut threads = Vec::with_capacity(conflicts.len());
+        for conflict in conflicts {
+            let on_block = conflict.text;
+            let placing = if on_block {
+                Placing::Block(conflict.block_id.clone())
+            } else {
+                Placing::Page
+            };
+            let mut started = self
+                .start_thread(
+                    principal,
+                    page_id,
+                    conflict_note(conflict.kind, on_block),
+                    placing,
+                )
+                .await;
+            if on_block && matches!(started, Err(CommentError::InvalidInput(_))) {
+                started = self
+                    .start_thread(
+                        principal,
+                        page_id,
+                        conflict_note(conflict.kind, false),
+                        Placing::Page,
+                    )
+                    .await;
+            }
+            threads.push(match started {
+                Ok(posted) => Some(posted.thread.thread.id),
+                Err(error) => {
+                    info!(
+                        page_id = %page_id,
+                        block_id = %conflict.block_id,
+                        code = error.code(),
+                        "a merge's conflict was not flagged with a thread"
+                    );
+                    None
+                }
+            });
+        }
+        threads
     }
 
     /// Replies in a thread, for whoever may comment on its page.

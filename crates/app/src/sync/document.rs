@@ -137,8 +137,12 @@ pub(crate) struct Made {
     /// What each part did, in order.
     pub(crate) applied: Vec<Applied>,
     /// The document's revision once they were made, when they were made on the revision
-    /// the edit was based on: then it is that one and these parts alone.
+    /// the edit was based on, or merged a copy: then it is that one and these parts alone,
+    /// or what `markdown` shows.
     pub(crate) revision: Option<String>,
+    /// For a merge, the document's markdown with ids once it was made, before anything else
+    /// changed it.
+    pub(crate) markdown: Option<String>,
 }
 
 /// Why a live document made none of an edit's parts.
@@ -674,8 +678,17 @@ impl Document {
             self.idle_since = Some(Instant::now());
         }
         let applied = made?;
+        // A merge tells the markdown it left, which its next merge is based on.
+        let markdown = edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::Merge(_)))
+            .then(|| self.markdown());
         Ok(Made {
-            revision: on_base.then(|| self.revision()),
+            revision: match &markdown {
+                Some(markdown) => Some(super::revision_of_markdown(markdown)),
+                None => on_base.then(|| self.revision()),
+            },
+            markdown,
             applied,
         })
     }
@@ -723,8 +736,15 @@ impl Document {
 
     /// The document's revision now, as reading it gives it.
     fn revision(&self) -> String {
+        super::revision_of_markdown(&self.markdown())
+    }
+
+    /// The document's markdown with ids now, as reading it gives it.
+    fn markdown(&self) -> String {
         let txn = self.awareness.doc().transact();
-        super::revision(&neon_blocks::read_lenient(&txn, &self.fragment).document)
+        neon_blocks::markdown::to_markdown_with_ids(
+            &neon_blocks::read_lenient(&txn, &self.fragment).document,
+        )
     }
 
     /// How many bytes the document may grow by before it is larger than the server keeps.
