@@ -1018,7 +1018,7 @@ pub(crate) fn common<K: PartialEq>(old: &[Option<K>], new: &[K]) -> Vec<(usize, 
     pairs
 }
 
-mod merge;
+pub mod merge;
 mod restore;
 #[cfg(test)]
 mod tests;

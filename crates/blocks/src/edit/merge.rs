@@ -35,7 +35,7 @@
 //!
 //! **A base that is not the page's.** Merged into the wrong page, a base would delete and
 //! place blocks at random. One none of whose blocks is in the page, and that shares no text
-//! with it, is refused with [`EditError::Unrelated`](super::EditError::Unrelated), unless
+//! with it, is refused with [`EditError::Unrelated`], unless
 //! the caller knows it is the page's, as when its blocks are in the page's history.
 //!
 //! **Writing.** The merge works out the blocks the page is to hold, then makes the page hold
