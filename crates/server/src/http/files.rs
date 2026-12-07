@@ -36,13 +36,12 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt as _};
-use neon_app::attachments::{Readable, UPLOAD_TIME_LIMIT};
+use neon_app::attachments::{Readable, RepeatTicket, UPLOAD_TIME_LIMIT};
 use neon_app::pages::{ClientRefClaim, ClientRefTarget, PageError, client_ref_request};
 use neon_domain::attachments::{self as domain, Ranged, byte_range};
 use neon_domain::auth::Principal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -292,7 +291,8 @@ pub struct UploadForm {
                    may take 15 minutes, and is given up on once it sends nothing for 30 \
                    seconds. With `client_ref`, the same file sent again is read, compared and \
                    not kept twice: it answers as the first upload did, with \
-                   `Idempotent-Replayed: true`.",
+                   `Idempotent-Replayed: true`. Sent again, it is let in and read as an upload \
+                   is, against the same rate, uploads at once and limits.",
     params(("id" = Uuid, Path, description = "The page's id."), UploadQuery),
     request_body(content = inline(UploadForm), content_type = "multipart/form-data"),
     responses(
@@ -354,7 +354,13 @@ pub(super) async fn upload_file(
                 .and_then(Json::as_str)
                 .and_then(domain::MediaType::parse)
                 .ok_or_else(ApiError::internal)?;
-            let again = sent_file(&state, request).await?;
+            // Let in as an upload is, so repeats take the caller's rate and places as
+            // uploads do, before any of the file is read.
+            let ticket = state
+                .attachments
+                .admit_repeat(&principal, declared(&request), FORM_OVERHEAD)
+                .await?;
+            let again = sent_file(&state, ticket, request).await?;
             // The name as the first upload kept it, cleaned of a path and the like.
             let same = again.as_ref().is_some_and(|(name, sha256)| {
                 first.get("name").and_then(Json::as_str)
@@ -417,14 +423,15 @@ async fn upload(
     kind: FileKind,
     request: Request,
 ) -> Result<File, ApiError> {
-    let declared = request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
     let ticket = state
         .attachments
-        .admit_upload(principal, id, kind.into(), declared, FORM_OVERHEAD)
+        .admit_upload(
+            principal,
+            id,
+            kind.into(),
+            declared(&request),
+            FORM_OVERHEAD,
+        )
         .await?;
     let gate = Gate::new(FORM_OVERHEAD);
     let request = request.map(|body| gate.wrap(body));
@@ -442,14 +449,23 @@ async fn upload(
     Ok(file.into())
 }
 
-/// The name and the SHA-256, in hex, of the file a form sent again carries, read to its end
-/// and kept nowhere; `None` for one past the largest file an upload takes, which no upload
-/// kept.
+/// The size of the body the client says it sends, if it says.
+fn declared(request: &Request) -> Option<u64> {
+    request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+/// The name and the SHA-256, in hex, of the file a form sent again carries, let in as
+/// `ticket`, read to its end as an upload is and kept nowhere; `None` for one past the
+/// largest file an upload takes, which no upload kept.
 async fn sent_file(
     state: &AppState,
+    ticket: RepeatTicket,
     request: Request,
 ) -> Result<Option<(String, String)>, ApiError> {
-    let max = state.attachments.max_file_bytes();
     let gate = Gate::new(FORM_OVERHEAD);
     let request = request.map(|body| gate.wrap(body));
     let mut form = Multipart::from_request(request, state)
@@ -457,21 +473,12 @@ async fn sent_file(
         .map_err(|rejection| {
             ApiError::new(rejection.status(), "invalid_body", rejection.body_text())
         })?;
-    let mut field = form_file(&mut form, &gate).await?;
-    gate.open(max.saturating_add(FORM_OVERHEAD));
+    let field = form_file(&mut form, &gate).await?;
+    gate.open(ticket.max().saturating_add(FORM_OVERHEAD));
     let name = field.file_name().unwrap_or_default().to_owned();
-    let mut hash = Sha256::new();
-    let mut size: u64 = 0;
-    while let Some(chunk) = field.chunk().await.map_err(|error| {
-        ApiError::new(StatusCode::BAD_REQUEST, "invalid_body", error.body_text())
-    })? {
-        size = size.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-        if size > max {
-            return Ok(None);
-        }
-        hash.update(&chunk);
-    }
-    Ok(Some((name, hex(&hash.finalize()))))
+    let body = field.map(|chunk| chunk.map_err(|error| error.body_text()));
+    let digest = state.attachments.digest_repeat(ticket, body).await?;
+    Ok(digest.map(|sha256| (name, hex(&sha256))))
 }
 
 #[utoipa::path(

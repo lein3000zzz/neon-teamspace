@@ -160,7 +160,10 @@ curl -X POST \
 With `&client_ref=` and a key of the client's own, an upload is safe to send again: the same
 file, with the same name, sent again within a day is read and compared, kept nowhere, and
 answered as the first upload was, with `Idempotent-Replayed: true`, as
-[Sending a request again](/docs/guides/pages/#sending-a-request-again) describes.
+[Sending a request again](/docs/guides/pages/#sending-a-request-again) describes. Sent again,
+it is let in and read as an upload is: it counts against the caller's rate and the uploads
+they run at once, a declared size past the largest file is refused before it is read, and
+one that sends nothing for 30 seconds is given up on.
 
 `PATCH /api/v1/pages/{id}` with `{"cover_image": "<file id>"}` makes an image of the page its
 cover, and `null` takes it off. `GET /api/v1/files/{id}` reads a file, with `Range`,
