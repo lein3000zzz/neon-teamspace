@@ -72,22 +72,45 @@ where
         let (status, value) = work.await?;
         return Ok((status, super::extract::Json(value)).into_response());
     };
-    match state
-        .pages
-        .claim_client_ref(principal, client_ref, request, target, running_for)
-        .await?
-    {
+    match claim(state, principal, client_ref, request, target, running_for).await? {
         ClientRefClaim::Answered { status, body } => replayed(status, body),
-        ClientRefClaim::Run(ticket) => run_claimed(state, ticket, work).await,
+        ClientRefClaim::Run(ticket) => run_claimed(state, ticket, work, Kept::Whole).await,
     }
 }
 
+/// Takes `client_ref` for the principal's request whose
+/// [`client_ref_request`](neon_app::pages::client_ref_request) is `request`, acting on
+/// `target`, to run for at most `running_for`; or what it answered, when it ran already.
+pub(super) async fn claim(
+    state: &AppState,
+    principal: &Principal,
+    client_ref: &str,
+    request: [u8; 32],
+    target: ClientRefTarget,
+    running_for: Duration,
+) -> Result<ClientRefClaim, ApiError> {
+    Ok(state
+        .pages
+        .claim_client_ref(principal, client_ref, request, target, running_for)
+        .await?)
+}
+
+/// What a key keeps of an answer, to give again.
+pub(super) enum Kept<T> {
+    /// All of it, as it was sent.
+    Whole,
+    /// What this makes of it, as JSON: for an answer whose route gives the rest again as it
+    /// is then, rather than keep a large part of it for a day.
+    Part(fn(&T) -> serde_json::Result<Vec<u8>>),
+}
+
 /// Runs `work`, the request a key was taken for as `ticket`, in a task of its own, then
-/// keeps its answer with the key, or gives the key up when it failed.
+/// keeps what `kept` says of its answer with the key, or gives the key up when it failed.
 pub(super) async fn run_claimed<T, W>(
     state: &AppState,
     ticket: ClientRefTicket,
     work: W,
+    kept: Kept<T>,
 ) -> Result<Response, ApiError>
 where
     T: Serialize + Send + 'static,
@@ -98,12 +121,21 @@ where
         async move {
             match work.await {
                 Ok((status, value)) => {
-                    let body = serde_json::to_vec(&value).map_err(|error| {
+                    let unwritten = |error: serde_json::Error| {
                         error!(%error, "an answer does not serialize");
                         ApiError::internal()
-                    })?;
+                    };
+                    let body = serde_json::to_vec(&value).map_err(unwritten)?;
+                    let keep = match kept {
+                        Kept::Whole => None,
+                        Kept::Part(part) => Some(part(&value).map_err(unwritten)?),
+                    };
                     if let Err(error) = pages
-                        .answer_client_ref(&ticket, status.as_u16(), &body)
+                        .answer_client_ref(
+                            &ticket,
+                            status.as_u16(),
+                            keep.as_deref().unwrap_or(&body),
+                        )
                         .await
                     {
                         error!(%error, "cannot keep the answer of a request with a client_ref");

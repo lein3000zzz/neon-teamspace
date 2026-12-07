@@ -12,9 +12,9 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use neon_app::databases::{DatabaseService, RowDetails};
-use neon_app::pages::{ClientRefTarget, client_ref_request};
+use neon_app::pages::{ClientRefClaim, ClientRefTarget, client_ref_request};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit};
@@ -27,7 +27,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::AppState;
-use super::client_refs::{RUNNING_FOR, once};
+use super::client_refs::{Kept, RUNNING_FOR, claim, replayed, run_claimed};
 use super::databases::PropertyKind;
 use super::error::{ApiError, ErrorBody};
 use super::extract::{Json as Body, JsonBytes, Path};
@@ -196,7 +196,8 @@ pub struct EditedPage {
     pub revision: Option<String>,
     /// The page's blocks once the edit was made, as reading it then would have given them:
     /// each after a line `<!-- block <id> -->`, the blocks the edit added with their new
-    /// ids, and what anyone else changed before it, merged.
+    /// ids, and what anyone else changed before it, merged. For an edit sent again with its
+    /// `client_ref`, the page's blocks as they are now.
     #[schema(example = "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n")]
     pub markdown: String,
     /// The revision of `markdown`, set whatever the edit was based on: as `markdown` shows
@@ -227,6 +228,55 @@ impl From<Applied> for EditResult {
             replaced: applied.replaced,
         }
     }
+}
+
+/// What a key keeps of an edit's answer: all but the page's markdown, which may be large,
+/// and an edit sent again reads anew.
+#[derive(Debug, Serialize, Deserialize)]
+struct KeptEdit<P, R> {
+    page: P,
+    results: R,
+    revision: Option<String>,
+}
+
+/// An edit's answer as a key keeps it.
+fn kept_edit(edited: &EditedPage) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&KeptEdit {
+        page: &edited.page,
+        results: &edited.results,
+        revision: edited.revision.clone(),
+    })
+}
+
+/// An edit's answer given again: what the key kept, with the page's markdown as it is now.
+#[derive(Debug, Serialize)]
+struct ReplayedEdit {
+    #[serde(flatten)]
+    kept: KeptEdit<Json, Json>,
+    markdown: String,
+    markdown_revision: String,
+}
+
+/// Answers an edit sent again with its key, which kept `kept` of the first answer, with the
+/// page's markdown read anew as the caller reads it.
+async fn replay_edit(
+    state: &AppState,
+    principal: &neon_domain::auth::Principal,
+    id: Uuid,
+    status: u16,
+    kept: &[u8],
+) -> Result<Response, ApiError> {
+    let kept: KeptEdit<Json, Json> =
+        serde_json::from_slice(kept).map_err(|_| ApiError::internal())?;
+    let (_, document) = state.sync.read(principal, id).await?;
+    let markdown = to_markdown_with_ids(&document);
+    let body = serde_json::to_vec(&ReplayedEdit {
+        kept,
+        markdown_revision: revision_of_markdown(&markdown),
+        markdown,
+    })
+    .map_err(|_| ApiError::internal())?;
+    replayed(status, body)
 }
 
 impl From<Edited> for EditedPage {
@@ -302,8 +352,10 @@ pub(super) async fn get_markdown(
                    markdown and its revision once the edit was made, as reading it then would \
                    have given them, so the next edit needs no read first. With `client_ref`, \
                    an edit sent again is not made twice: it answers as the first did, with \
-                   `Idempotent-Replayed: true`. A page holds at most 16 MiB. Each user has 100 \
-                   edits at once, through this route and MCP together, then two a second.",
+                   `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, \
+                   which show the page as it is now, a base for the next edit. A page holds at \
+                   most 16 MiB. Each user has 100 edits at once, through this route and MCP \
+                   together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(
@@ -341,14 +393,26 @@ pub(super) async fn edit_markdown(
             Ok((StatusCode::OK, EditedPage::from(edited)))
         }
     };
-    once(
+    let Some(client_ref) = client_ref else {
+        let (status, edited) = work.await?;
+        return Ok((status, Body(edited)).into_response());
+    };
+    let target = ClientRefTarget::Page(id);
+    match claim(
         &state,
         &principal,
-        client_ref.as_deref(),
+        &client_ref,
         request,
-        ClientRefTarget::Page(id),
+        target,
         RUNNING_FOR,
-        work,
     )
-    .await
+    .await?
+    {
+        ClientRefClaim::Run(ticket) => {
+            run_claimed(&state, ticket, work, Kept::Part(kept_edit)).await
+        }
+        ClientRefClaim::Answered { status, body } => {
+            replay_edit(&state, &principal, id, status, &body).await
+        }
+    }
 }

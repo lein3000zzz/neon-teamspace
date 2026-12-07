@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, which show the page as it is now, a base for the next edit. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -4167,7 +4167,8 @@ export interface components {
             /**
              * @description The page's blocks once the edit was made, as reading it then would have given them:
              *     each after a line `<!-- block <id> -->`, the blocks the edit added with their new
-             *     ids, and what anyone else changed before it, merged.
+             *     ids, and what anyone else changed before it, merged. For an edit sent again with its
+             *     `client_ref`, the page's blocks as they are now.
              * @example <!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->
              *     # Plan
              */

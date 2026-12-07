@@ -102,7 +102,9 @@ was made, the new blocks' ids in it and anything others changed before it merged
 read then would have given it, and `markdown_revision`, that markdown's revision, set
 whatever the edit was based on. A client that keeps a copy of the page keeps these two as
 what it last read, and makes its next edit on them, with no read in between. An edit takes a
-[`client_ref`](#sending-a-request-again) too.
+[`client_ref`](#sending-a-request-again) too: sent again with it, the edit answers the
+`results` and `revision` it first did, with the page's `markdown` and `markdown_revision` as
+they are now, which a client keeps as it would after a read.
 
 ## Order
 
@@ -251,7 +253,7 @@ connection dropped, sends it again with the same key, and is sure it was made on
 
 | What arrives | What happens |
 |---|---|
-| The same request with the same key, from the same caller, within a day of the first | Nothing again. The answer is the first one, its status and body, with the header `Idempotent-Replayed: true`. |
+| The same request with the same key, from the same caller, within a day of the first | Nothing again. The answer is the first one, its status and body, with the header `Idempotent-Replayed: true`; but an edit's `markdown` and `markdown_revision` show the page as it is now, as the key keeps no copy of it. |
 | Another request with the key | `409 client_ref_reused`, and nothing changes. A key names one request: the route, the ids of its path, and its body, whose fields' order and spacing do not count; for an upload, its page, kind, file name and bytes. |
 | The same request while the first still runs | `409 client_ref_in_progress` with `Retry-After`. |
 | A request that failed, then the same key again | It runs again: a key is kept only for a request that was made. |

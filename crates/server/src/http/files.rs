@@ -48,7 +48,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::AppState;
-use super::client_refs::{replayed, run_claimed};
+use super::client_refs::{Kept, replayed, run_claimed};
 use super::error::{ApiError, ErrorBody};
 use super::extract::{Json as JsonBody, Path, Query};
 use super::principal::Authenticated;
@@ -345,7 +345,7 @@ pub(super) async fn upload_file(
                     Ok((StatusCode::CREATED, file))
                 }
             };
-            run_claimed(&state, ticket, work).await
+            run_claimed(&state, ticket, work, Kept::Whole).await
         }
         ClientRefClaim::Answered { status, body } => {
             let first: Json = serde_json::from_slice(&body).map_err(|_| ApiError::internal())?;

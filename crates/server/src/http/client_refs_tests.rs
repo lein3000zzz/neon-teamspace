@@ -178,7 +178,8 @@ async fn rows_and_edits_sent_again_with_their_client_ref_are_made_once(pool: PgP
     assert_eq!(reused.status, StatusCode::CONFLICT);
     assert_eq!(reused.code(), "client_ref_reused");
 
-    // An edit sent again is made once, and answers with the markdown it first gave.
+    // An edit sent again is made once, and answers as it first did, but for the page's
+    // markdown, which it gives as it is now.
     let general = general(&t.ada, ws).await;
     let page = t
         .ada
@@ -201,7 +202,7 @@ async fn rows_and_edits_sent_again_with_their_client_ref_are_made_once(pool: PgP
         .await;
     assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
     assert!(!replayed(&edited));
-    // Someone else changes the page meanwhile; the answer sent again is still the first.
+    // Someone else changes the page meanwhile.
     let other =
         t.cy.send(
             Method::PATCH,
@@ -213,11 +214,15 @@ async fn rows_and_edits_sent_again_with_their_client_ref_are_made_once(pool: PgP
     let again = t.ada.send(Method::PATCH, &markdown, Some(edit)).await;
     assert_eq!(again.status, StatusCode::OK, "{}", again.body);
     assert!(replayed(&again));
-    assert_eq!(again.body, edited.body);
+    for field in ["page", "results", "revision"] {
+        assert_eq!(again.body[field], edited.body[field], "{field}");
+    }
     let read = t.ada.get(&markdown).await;
     let text = read.body["markdown"].as_str().expect("markdown");
     assert_eq!(text.matches("Then more").count(), 1, "{text}");
     assert!(text.contains("By Cy"));
+    assert_eq!(again.body["markdown"], read.body["markdown"]);
+    assert_eq!(again.body["markdown_revision"], read.body["revision"]);
 
     // A key names one request across every route: a page's key is not an edit's.
     let reused = t
@@ -348,4 +353,70 @@ async fn an_answer_is_given_again_only_to_a_caller_who_could_still_send_the_requ
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
         assert!(!replayed(&refused));
     }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_key_keeps_little_of_an_edit_of_a_large_page(pool: PgPool) {
+    let db = pool.clone();
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let paragraph = "word ".repeat(20);
+    let large: Vec<String> = (0..3000).map(|n| format!("{n} {paragraph}")).collect();
+    let page = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Large", "markdown": large.join("\n\n")}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let markdown = format!(
+        "/api/v1/pages/{}/markdown",
+        page.body["id"].as_str().expect("an id")
+    );
+    let edit = json!({
+        "operations": [{"op": "append", "markdown": "Then more"}],
+        "client_ref": "large-1",
+    });
+    let edited = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(edit.clone()))
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    let answered = edited.body["markdown"].as_str().expect("markdown").len();
+    assert!(answered > 256 * 1024, "{answered} bytes");
+
+    // The key keeps the edit's results, not the page.
+    let (kept,): (i32,) =
+        sqlx::query_as("SELECT octet_length(response) FROM client_refs WHERE client_ref = $1")
+            .bind("large-1")
+            .fetch_one(&db)
+            .await
+            .expect("kept");
+    assert!(kept < 4096, "{kept} bytes kept");
+
+    // Sent again, it answers the page as it is now, with its revision.
+    let other =
+        t.cy.send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "append", "markdown": "By Cy"}]})),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    let again = t.ada.send(Method::PATCH, &markdown, Some(edit)).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert!(replayed(&again));
+    for field in ["page", "results", "revision"] {
+        assert_eq!(again.body[field], edited.body[field], "{field}");
+    }
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(again.body["markdown"], read.body["markdown"]);
+    assert_eq!(again.body["markdown_revision"], read.body["revision"]);
+    let text = again.body["markdown"].as_str().expect("markdown");
+    assert_eq!(text.matches("Then more").count(), 1);
+    assert!(text.contains("By Cy"));
 }
