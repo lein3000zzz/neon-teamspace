@@ -1060,7 +1060,7 @@ export interface paths {
         put?: never;
         /**
          * Query rows
-         * @description The rows of a database the caller sees, out of the trash, as a view has them or with a filter and sorts of the caller's, a part at a time. Grouped by its view, they come group by group, a row naming two people once in each person's group, with the groups and their counts. The databases reference lists the operators each type takes. Needs only the `read` scope.
+         * @description The rows of a database the caller sees, out of the trash, as a view has them or with a filter and sorts of the caller's, a part at a time. Grouped by its view, they come group by group, a row naming two people once in each person's group, with the groups and their counts. With `etags`, each row has its properties' etags, which a change names in `expect`. The databases reference lists the operators each type takes. Needs only the `read` scope.
          */
         post: operations["query_rows"];
         delete?: never;
@@ -1636,7 +1636,7 @@ export interface paths {
         };
         /**
          * A page's content as markdown
-         * @description Its blocks as markdown, each block's id on a line of its own before it, `<!-- block <id> -->`, which the edits name, and for a row its properties with their values; and the revision they are at, which an edit replacing blocks names as its base. A database has no body of its own: read its rows.
+         * @description Its blocks as markdown, each block's id on a line of its own before it, `<!-- block <id> -->`, which the edits name, and for a row its properties with their values and etags, which `PATCH /rows/{id}` names in `expect`; and the revision they are at, which an edit replacing blocks names as its base. A database has no body of its own: read its rows.
          */
         get: operations["get_markdown"];
         put?: never;
@@ -1868,7 +1868,7 @@ export interface paths {
         };
         /**
          * A row
-         * @description Its values, for those who see it. One in the trash shows only to those who could edit it.
+         * @description Its values and their etags, for those who see it. One in the trash shows only to those who could edit it.
          */
         get: operations["get_row"];
         put?: never;
@@ -1878,7 +1878,7 @@ export interface paths {
         head?: never;
         /**
          * Change a row's values
-         * @description Sets the values the body names and leaves the others, for those who edit the row: of two changes to one property, the last wins, and changes to different properties both hold. The title property's value is the row's title. People a person value adds must be members; those it named already stay. Guests neither set nor clear people.
+         * @description Sets the values the body names and leaves the others, for those who edit the row: of two changes to one property, the last wins, and changes to different properties both hold. With `expect`, each property it names must be at the etag it names, as the caller sees the row: else nothing changes and the answer is `409 property_conflict`, listing each such property with its value and etag now in the error's `conflicts`; with `partial`, the other values change and the answer lists those properties in `conflicts`. The title property's value is the row's title. People a person value adds must be members; those it named already stay. Guests neither set nor clear people.
          */
         patch: operations["change_row"];
         trace?: never;
@@ -3447,6 +3447,24 @@ export interface components {
             role: components["schemas"]["WorkspaceRole"];
         };
         ChangeRow: {
+            /**
+             * @description The etag each property is expected at, by property id or name, as the row's `etags`
+             *     gave it when it was read: a property at another etag changed since, and is not
+             *     changed. A property this names need not be among `values`, and one it leaves out is
+             *     not checked.
+             * @example {
+             *       "Status": "kq3Hn0Wv1bQyXl2s"
+             *     }
+             */
+            expect?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * @description When a property is not at the etag `expect` names: true to change the values of the
+             *     others and list those in `conflicts`; false or absent to change nothing and answer
+             *     `409 property_conflict`.
+             */
+            partial?: boolean;
             /** @description The values to set, by property id or name; null clears one. The others stay. */
             values: Record<string, never>;
         };
@@ -3478,6 +3496,14 @@ export interface components {
             email?: string | null;
             /** Format: uuid */
             id: string;
+        };
+        /** @description A row after a change to its values, with its etags. */
+        ChangedRow: components["schemas"]["Row"] & {
+            /**
+             * @description With `partial`, the properties found at other etags than `expect` named, which kept
+             *     their values, in the database's order; empty otherwise.
+             */
+            conflicts: components["schemas"]["PropertyConflict"][];
         };
         /**
          * @description What a client says of itself to register (RFC 7591). Metadata this server does not use
@@ -4177,6 +4203,11 @@ export interface components {
              * @example not_found
              */
             code: string;
+            /**
+             * @description For `property_conflict`: each property a change to a row expected at another etag,
+             *     with its value and etag now.
+             */
+            conflicts?: components["schemas"]["PropertyConflict"][];
             /** @description For `already_claimed`: whom the row's person property names. */
             holders?: components["schemas"]["HolderDetail"][];
             /**
@@ -4989,7 +5020,10 @@ export interface components {
              */
             markdown: string;
             page: components["schemas"]["Page"];
-            /** @description For a row: each property of its database, in order, with the row's value. */
+            /**
+             * @description For a row: each property of its database, in order, with the row's value and its
+             *     etag.
+             */
             properties?: components["schemas"]["RowProperty"][] | null;
             /**
              * @description The revision of what `markdown` shows, which changes whenever it does: an edit that
@@ -5137,6 +5171,20 @@ export interface components {
             prefix?: string | null;
             type: components["schemas"]["PropertyKind"];
         };
+        /** @description A property a change found at another etag than it expected, and left as it is. */
+        PropertyConflict: {
+            /**
+             * @description Its etag now, which `expect` names to change it from this value.
+             * @example kq3Hn0Wv1bQyXl2s
+             */
+            etag: string;
+            /** Format: uuid */
+            id: string;
+            /** @example Status */
+            name: string;
+            type: components["schemas"]["PropertyKind"];
+            value?: components["schemas"]["Value"] | null;
+        };
         /**
          * @description What a property holds.
          * @enum {string}
@@ -5184,6 +5232,11 @@ export interface components {
         QueryRows: {
             /** @description The `next` of the part before. */
             after?: string | null;
+            /**
+             * @description True to have each row with its `etags`, as a client that keeps the rows and changes
+             *     them later wants; false when absent.
+             */
+            etags?: boolean;
             filter?: components["schemas"]["Filter"] | null;
             /** @description Rows in the part, 1 to 1000; 100 when absent. */
             limit?: number | null;
@@ -5325,6 +5378,11 @@ export interface components {
         /** @description A row of a database, with its values. */
         Row: {
             access: components["schemas"]["PageAccess"];
+            /**
+             * Format: date-time
+             * @description When its body last changed.
+             */
+            content_updated_at: string;
             /** Format: date-time */
             created_at: string;
             /**
@@ -5339,6 +5397,18 @@ export interface components {
              */
             database_id?: string | null;
             /**
+             * @description Each property's etag, by property id, those without a value included: a short hash
+             *     of the value as `values` gives it, the same as long as the value is, which a change
+             *     names in `expect` to change only what is still as it was read. Answers about one row
+             *     carry them, and a query's rows when it asks with `etags`; absent otherwise.
+             * @example {
+             *       "0193a5b2-0000-7000-8000-0000000000c1": "kq3Hn0Wv1bQyXl2s"
+             *     }
+             */
+            etags?: {
+                [key: string]: string;
+            } | null;
+            /**
              * Format: uuid
              * @description In a grouped query, the group it is listed in: an option's id, a person's id, or
              *     null for the rows without a value. Absent otherwise.
@@ -5352,7 +5422,8 @@ export interface components {
             id: string;
             /**
              * Format: date-time
-             * @description When its title, values, place or content last changed.
+             * @description When its title, values, place or content last changed: the later of `updated_at`
+             *     and `content_updated_at`.
              */
             last_edited_at: string;
             /** Format: uuid */
@@ -5376,6 +5447,11 @@ export interface components {
              */
             unique_id: string;
             /**
+             * Format: date-time
+             * @description When its title, values, icon or place last changed.
+             */
+            updated_at: string;
+            /**
              * @description Each property's value, by property id, for those it has one of. A title, text or
              *     URL is a string; a number a number; a select or status an option's id; a
              *     multi-select a list of option ids; a date `{"start": ..., "end": ...}`, each a day
@@ -5388,6 +5464,12 @@ export interface components {
         };
         /** @description A property of a row's database, with the row's value of it. */
         RowProperty: {
+            /**
+             * @description A short hash of `value`, the same as long as the value is, null included: a change to
+             *     the row names it in `expect` to change the property only while it is as read.
+             * @example kq3Hn0Wv1bQyXl2s
+             */
+            etag: string;
             /** Format: uuid */
             id: string;
             /** @example Status */
@@ -10360,16 +10442,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The row. */
+            /** @description The row, with its etags, and the properties left as they were. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Row"];
+                    "application/json": components["schemas"]["ChangedRow"];
                 };
             };
-            /** @description invalid_input: not a unique id of this database, or the values as for `PATCH /rows/{id}`. */
+            /** @description invalid_input: not a unique id of this database, or the values or `expect` as for `PATCH /rows/{id}`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10405,7 +10487,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description limit_reached: the row's values would take more than 64 KiB. */
+            /** @description property_conflict, with the error's conflicts, or limit_reached, as for `PATCH /rows/{id}`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13564,16 +13646,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The row. */
+            /** @description The row, with its etags, and the properties left as they were. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Row"];
+                    "application/json": components["schemas"]["ChangedRow"];
                 };
             };
-            /** @description invalid_input: no values, a value its property does not take, a property the database lacks or computes, or a person added who is not a member. */
+            /** @description invalid_input: no values, a value its property does not take, a property the database lacks or computes, `expect` naming a property the database lacks or one twice, or a person added who is not a member. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13609,7 +13691,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description limit_reached: the row's values would take more than 64 KiB. */
+            /** @description property_conflict: a property `expect` names is at another etag, and without `partial` nothing changed; the error's conflicts list each with its value and etag now. limit_reached: the row's values would take more than 64 KiB. */
             409: {
                 headers: {
                     [name: string]: unknown;

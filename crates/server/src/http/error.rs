@@ -1,6 +1,7 @@
 //! The one error shape of the API: `{"error": {"code": string, "message": string}}`, with
 //! the problems of each field when there were several, who holds a row a claim was refused
-//! for, and the workspaces to choose from when a read across them needs one named.
+//! for, the properties a change to a row found changed, and the workspaces to choose from
+//! when a read across them needs one named.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -30,6 +31,8 @@ use neon_domain::settings::Problem;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::database_rows::PropertyConflict;
+
 /// Every error response's body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorBody {
@@ -54,6 +57,10 @@ pub struct ErrorDetail {
     /// For `workspace_required`: some of the workspaces to name one of, at most 20.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceChoice>,
+    /// For `property_conflict`: each property a change to a row expected at another etag,
+    /// with its value and etag now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<PropertyConflict>,
 }
 
 /// A workspace a request may name.
@@ -105,6 +112,8 @@ enum Detail {
     Holders(Box<[HolderDetail]>),
     /// For `workspace_required`: the workspaces to choose from.
     Workspaces(Box<[WorkspaceChoice]>),
+    /// For `property_conflict`: the properties found changed.
+    Conflicts(Box<[PropertyConflict]>),
 }
 
 impl ApiError {
@@ -182,7 +191,15 @@ impl ApiError {
     pub fn holders(&self) -> &[HolderDetail] {
         match &self.detail {
             Detail::Holders(holders) => holders,
-            Detail::None | Detail::Workspaces(_) => &[],
+            Detail::None | Detail::Workspaces(_) | Detail::Conflicts(_) => &[],
+        }
+    }
+
+    /// For `property_conflict`: the properties a change to a row found changed.
+    pub fn conflicts(&self) -> &[PropertyConflict] {
+        match &self.detail {
+            Detail::Conflicts(conflicts) => conflicts,
+            Detail::None | Detail::Holders(_) | Detail::Workspaces(_) => &[],
         }
     }
 
@@ -205,11 +222,13 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (holders, workspaces) = match self.detail {
-            Detail::None => (Vec::new(), Vec::new()),
-            Detail::Holders(holders) => (holders.into_vec(), Vec::new()),
-            Detail::Workspaces(workspaces) => (Vec::new(), workspaces.into_vec()),
-        };
+        let (mut holders, mut workspaces, mut conflicts) = (Vec::new(), Vec::new(), Vec::new());
+        match self.detail {
+            Detail::None => {}
+            Detail::Holders(listed) => holders = listed.into_vec(),
+            Detail::Workspaces(listed) => workspaces = listed.into_vec(),
+            Detail::Conflicts(listed) => conflicts = listed.into_vec(),
+        }
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code.to_owned(),
@@ -224,6 +243,7 @@ impl IntoResponse for ApiError {
                     .collect(),
                 holders,
                 workspaces,
+                conflicts,
             },
         };
         let mut response = (self.status, axum::Json(body)).into_response();
@@ -398,20 +418,28 @@ impl From<DatabaseError> for ApiError {
                     DatabaseError::NameTaken(_)
                     | DatabaseError::LossyChange { .. }
                     | DatabaseError::TooMany(_)
-                    | DatabaseError::AlreadyClaimed(_) => StatusCode::CONFLICT,
+                    | DatabaseError::AlreadyClaimed(_)
+                    | DatabaseError::PropertyConflict(_) => StatusCode::CONFLICT,
                     _ => StatusCode::BAD_REQUEST,
                 };
                 let mut api = Self::new(status, expected.code(), expected.to_string());
-                if let DatabaseError::AlreadyClaimed(holders) = expected {
-                    api.detail = Detail::Holders(
-                        holders
-                            .into_iter()
-                            .map(|holder| HolderDetail {
-                                id: holder.id,
-                                name: holder.name,
-                            })
-                            .collect(),
-                    );
+                match expected {
+                    DatabaseError::AlreadyClaimed(holders) => {
+                        api.detail = Detail::Holders(
+                            holders
+                                .into_iter()
+                                .map(|holder| HolderDetail {
+                                    id: holder.id,
+                                    name: holder.name,
+                                })
+                                .collect(),
+                        );
+                    }
+                    DatabaseError::PropertyConflict(conflicts) => {
+                        api.detail =
+                            Detail::Conflicts(conflicts.into_iter().map(Into::into).collect());
+                    }
+                    _ => {}
                 }
                 api
             }

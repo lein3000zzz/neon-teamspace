@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `ready` | `access`, `edit` or `view`: sent first, once the connection hears every change |
 //! | `access` | `access`: what the person may do with the database now |
-//! | `row_created`, `row_restored` | `row`: the row, as the API's query lists it, without `access` |
+//! | `row_created`, `row_restored` | `row`: the row, as the API's query lists it, without `access` and `etags` |
 //! | `row_updated` | `row_id`, `values`: the values that changed, `null` for those cleared, by property id; `title` when it changed; `last_edited_at`, `last_edited_by` |
 //! | `row_moved` | as `row_updated`, with `position`, the row's new key among the rows |
 //! | `row_trashed` | `row_id` |
@@ -163,7 +163,8 @@ impl Event<'_> {
     }
 }
 
-/// A row as a message holds it: as the API's query lists it, without `access` and `group`.
+/// A row as a message holds it: as the API's query lists it, without `access`, `group` and
+/// `etags`.
 pub(crate) fn row_json(view: &RowView) -> Json {
     json!({
         "id": view.id.to_string(),
@@ -178,6 +179,8 @@ pub(crate) fn row_json(view: &RowView) -> Json {
         "created_by": id_json(view.created_by),
         "last_edited_at": time_json(view.last_edited_at),
         "last_edited_by": id_json(view.last_edited_by),
+        "updated_at": time_json(view.updated_at),
+        "content_updated_at": time_json(view.content_updated_at),
         "trashed_at": view.trashed_at.map_or(Json::Null, time_json),
     })
 }

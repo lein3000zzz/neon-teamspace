@@ -1,17 +1,21 @@
 //! Databases: making them, their properties of every type and their values, type changes,
 //! options, views, queries, rows made, changed, moved, trashed and found by unique id,
-//! who may do what, the cap on rows, the changes told to followers, and the metrics.
+//! values' etags and the changes that expect them, who may do what, the cap on rows, the
+//! changes told to followers, and the metrics.
 
 use crate::support;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use neon_app::databases::{
-    DatabaseError, DatabaseView, Follow, GroupMove, LiveDatabases, LiveLimits, NewDatabase,
-    NewProperty, NewRow, NewView, PropertyChange, PropertySpec, QueryInput, RowMove, RowView,
-    ViewChange,
+    DatabaseError, DatabaseView, Expected, Follow, GroupMove, LiveDatabases, LiveLimits,
+    NewDatabase, NewProperty, NewRow, NewView, PropertyChange, PropertySpec, QueryInput, RowMove,
+    RowView, UpdatedRow, ViewChange, etag,
 };
-use neon_app::pages::{AccessChanges, Location, NewPage, PageError};
+use neon_app::pages::{AccessChanges, Location, NewPage, PageError, PageUpdate};
 use neon_app::sync::{
     Broadcaster, ClientId, CloseReason, Next, Outbox, OutboxReceiver, Room, access_feed,
 };
@@ -3230,4 +3234,556 @@ async fn message(receiver: &mut OutboxReceiver) -> Value {
         Next::Send(bytes) => serde_json::from_slice(&bytes).expect("JSON"),
         Next::Close(reason) => panic!("closed: {reason}"),
     }
+}
+
+/// The etags of a row as `by` reads it on its own, by property id.
+async fn etags_of(t: &Team, by: &Principal, row: Uuid) -> BTreeMap<String, String> {
+    t.h.databases
+        .row(by, row)
+        .await
+        .expect("read")
+        .etags
+        .expect("a row read on its own has its etags")
+}
+
+/// A change of `values` that expects `etags`, by property id or name.
+async fn expecting(
+    t: &Team,
+    by: &Principal,
+    row: Uuid,
+    values: Value,
+    etags: &[(String, String)],
+    partial: bool,
+) -> Result<UpdatedRow, DatabaseError> {
+    t.h.databases
+        .update_row_expecting(
+            by,
+            row,
+            self::values(values),
+            Expected {
+                etags: etags.iter().cloned().collect(),
+                partial,
+            },
+        )
+        .await
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn every_property_type_s_etag_holds_while_its_value_does(pool: PgPool) {
+    let mut t = team(pool).await;
+    t.add("Notes", spec(PropertyKind::Text), None).await;
+    t.add("Empty", spec(PropertyKind::Text), None).await;
+    t.add(
+        "Budget",
+        PropertySpec {
+            number_format: Some(NumberFormat::Currency),
+            currency: Some("EUR".into()),
+            ..spec(PropertyKind::Number)
+        },
+        None,
+    )
+    .await;
+    t.add(
+        "Type",
+        spec(PropertyKind::Select),
+        Some(vec![option("Bug"), option("Feature")]),
+    )
+    .await;
+    t.add(
+        "Tags",
+        spec(PropertyKind::MultiSelect),
+        Some(vec![option("UI"), option("API")]),
+    )
+    .await;
+    t.add("Due", spec(PropertyKind::Date), None).await;
+    t.add("At", spec(PropertyKind::Date), None).await;
+    t.add("Owner", spec(PropertyKind::Person), None).await;
+    t.add("Shipped", spec(PropertyKind::Checkbox), None).await;
+    t.add("Link", spec(PropertyKind::Url), None).await;
+    t.add(
+        "ID",
+        PropertySpec {
+            prefix: Some("NW".into()),
+            ..spec(PropertyKind::UniqueId)
+        },
+        None,
+    )
+    .await;
+    t.add("Created", spec(PropertyKind::CreatedTime), None)
+        .await;
+    t.add("Creator", spec(PropertyKind::CreatedBy), None).await;
+    t.add("Edited", spec(PropertyKind::LastEditedTime), None)
+        .await;
+    t.add("Editor", spec(PropertyKind::LastEditedBy), None)
+        .await;
+    let names: Vec<(String, String)> = t
+        .tasks
+        .properties
+        .iter()
+        .map(|p| (p.id.to_string(), p.name.clone()))
+        .collect();
+    let id = |name: &str| t.property(name).to_string();
+    let dee = t.dee.user.id.to_string();
+    let row = t
+        .row(
+            &t.dee,
+            json!({
+                "Name": "Fix login",
+                "Notes": "Steps:\n1. sign in",
+                "Budget": 12.5,
+                "Type": "Bug",
+                "Tags": ["UI", "API"],
+                "Status": "In progress",
+                "Due": {"start": "2026-11-20", "end": "2026-11-30"},
+                "At": {"start": "2026-11-22T14:00:00+02:00"},
+                "Owner": [dee],
+                "Shipped": true,
+                "Link": "https://example.com/issue/1",
+            }),
+        )
+        .await
+        .expect("a row");
+    // A row made has its etags: one for every property, of its value as the row gives it.
+    let made = row.etags.clone().expect("etags");
+    assert_eq!(made.len(), names.len());
+    for (key, name) in &names {
+        assert_eq!(made[key], etag(row.values.get(key)), "{name}");
+    }
+    assert_eq!(made[&id("Empty")], etag(None));
+    assert_ne!(made[&id("Notes")], etag(None));
+
+    // Read again, by anyone who sees the same, the etags are the same.
+    let first = etags_of(&t, &t.ada, row.id).await;
+    assert_eq!(first, made);
+    assert_eq!(etags_of(&t, &t.dee, row.id).await, first);
+
+    // The same values written again in other forms keep their etags: a title or URL with
+    // spaces around, a number with its decimals, options by id or in another case, an
+    // option named twice, a moment at another offset, a person as one id. Only when the
+    // row was last changed tells the write.
+    t.h.time.advance(Duration::from_secs(60));
+    t.update(
+        &t.dee,
+        row.id,
+        json!({
+            "Name": "  Fix login ",
+            "Notes": "Steps:\n1. sign in",
+            "Budget": 12.50,
+            "Type": t.option_id("Type", "Bug").to_string(),
+            "Tags": ["ui", "API", "UI"],
+            "Status": "in progress",
+            "Due": {"start": "2026-11-20", "end": "2026-11-30"},
+            "At": "2026-11-22T12:00:00Z",
+            "Owner": dee,
+            "Shipped": true,
+            "Link": " https://example.com/issue/1 ",
+            "Empty": "",
+        }),
+    )
+    .await
+    .expect("written again");
+    let again = etags_of(&t, &t.ada, row.id).await;
+    for (key, name) in &names {
+        if name == "Edited" {
+            assert_ne!(again[key], first[key], "{name}");
+        } else {
+            assert_eq!(again[key], first[key], "{name}");
+        }
+    }
+
+    // A change to one property changes its etag alone, beside when and by whom.
+    t.h.time.advance(Duration::from_secs(60));
+    t.update(&t.ada, row.id, json!({"Notes": "Steps: none"}))
+        .await
+        .expect("changed");
+    let changed = etags_of(&t, &t.dee, row.id).await;
+    let differ: Vec<&str> = names
+        .iter()
+        .filter(|(key, _)| changed[key] != again[key])
+        .map(|(_, name)| name.as_str())
+        .collect();
+    assert_eq!(differ, ["Notes", "Edited", "Editor"]);
+
+    // Renaming a property or an option keeps the etags: values hold options by id.
+    let ty = t.property("Type");
+    t.h.databases
+        .update_property(
+            &t.ada,
+            t.db(),
+            ty,
+            PropertyChange {
+                name: Some("Kind".into()),
+                options: Some(vec![
+                    ChoiceSpec {
+                        id: Some(t.option_id("Type", "Bug")),
+                        ..option("Defect")
+                    },
+                    ChoiceSpec {
+                        id: Some(t.option_id("Type", "Feature")),
+                        ..option("Feature")
+                    },
+                ]),
+                ..PropertyChange::default()
+            },
+        )
+        .await
+        .expect("renamed");
+    assert_eq!(etags_of(&t, &t.dee, row.id).await, changed);
+
+    // Cleared, a value has the etag of no value; a multi-select in another order is
+    // another value.
+    t.update(
+        &t.ada,
+        row.id,
+        json!({"Notes": null, "Shipped": false, "Tags": ["API", "UI"]}),
+    )
+    .await
+    .expect("changed");
+    let cleared = etags_of(&t, &t.dee, row.id).await;
+    assert_eq!(cleared[&id("Notes")], etag(None));
+    assert_eq!(cleared[&id("Shipped")], etag(None));
+    assert_ne!(cleared[&id("Tags")], changed[&id("Tags")]);
+    assert_eq!(cleared[&ty.to_string()], changed[&ty.to_string()]);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_change_that_expects_etags_leaves_what_changed_since(pool: PgPool) {
+    let mut t = team(pool).await;
+    let notes = t.add("Notes", spec(PropertyKind::Text), None).await;
+    let points = t.add("Points", spec(PropertyKind::Number), None).await;
+    let row = t
+        .row(
+            &t.ada,
+            json!({"Name": "Draft", "Notes": "first", "Points": 1}),
+        )
+        .await
+        .expect("a row");
+    let read = row.etags.clone().expect("etags");
+    let tag = |etags: &BTreeMap<String, String>, id: Uuid| etags[&id.to_string()].clone();
+    let (notes_read, points_read) = (tag(&read, notes), tag(&read, points));
+
+    // Dee changes the notes meanwhile.
+    t.update(&t.dee, row.id, json!({"Notes": "second"}))
+        .await
+        .expect("changed");
+    let after_dee = t.h.databases.row(&t.ada, row.id).await.expect("read");
+
+    // Ada's change expected the notes as she read them: nothing changes, and the conflict
+    // says what they are now.
+    let refused = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "mine", "Points": 2}),
+        &[
+            ("Notes".into(), notes_read.clone()),
+            (points.to_string(), points_read.clone()),
+        ],
+        false,
+    )
+    .await;
+    match refused {
+        Err(DatabaseError::PropertyConflict(conflicts)) => {
+            assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+            assert_eq!(conflicts[0].property.id, notes);
+            assert_eq!(conflicts[0].value, Some(json!("second")));
+            assert_eq!(conflicts[0].etag, etag(Some(&json!("second"))));
+        }
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+    let unchanged = t.h.databases.row(&t.ada, row.id).await.expect("read");
+    assert_eq!(unchanged, after_dee);
+
+    // With partial, the points change and the notes stay Dee's.
+    t.h.time.advance(Duration::from_secs(60));
+    let partial = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "mine", "Points": 2}),
+        &[
+            ("notes".into(), notes_read.clone()),
+            ("Points".into(), points_read.clone()),
+        ],
+        true,
+    )
+    .await
+    .expect("partly changed");
+    assert_eq!(
+        partial
+            .conflicts
+            .iter()
+            .map(|c| c.property.id)
+            .collect::<Vec<_>>(),
+        [notes]
+    );
+    assert_eq!(partial.row.values[&notes.to_string()], json!("second"));
+    assert_eq!(partial.row.values[&points.to_string()], json!(2.0));
+    let now = partial.row.etags.clone().expect("etags");
+    assert_eq!(tag(&now, notes), partial.conflicts[0].etag);
+    assert_eq!(tag(&now, points), etag(Some(&json!(2.0))));
+
+    // Expecting what is there now, the change goes through.
+    let through = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "third"}),
+        &[(notes.to_string(), tag(&now, notes))],
+        false,
+    )
+    .await
+    .expect("changed");
+    assert!(through.conflicts.is_empty());
+    assert_eq!(through.row.values[&notes.to_string()], json!("third"));
+
+    // A property expected need not be changed: it is checked all the same.
+    let now = through.row.etags.clone().expect("etags");
+    let checked = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "fourth"}),
+        &[("Points".into(), points_read.clone())],
+        false,
+    )
+    .await;
+    assert_code(checked, "property_conflict");
+    let checked = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "fourth"}),
+        &[("Points".into(), points_read.clone())],
+        true,
+    )
+    .await
+    .expect("changed");
+    assert_eq!(checked.conflicts[0].property.id, points);
+    assert_eq!(checked.row.values[&notes.to_string()], json!("fourth"));
+
+    // When every value changed meanwhile, partial changes nothing, not even when the row
+    // was last changed.
+    let before = t.h.databases.row(&t.ada, row.id).await.expect("read");
+    t.h.time.advance(Duration::from_secs(60));
+    let nothing = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Notes": "fifth"}),
+        &[("Notes".into(), tag(&now, notes))],
+        true,
+    )
+    .await
+    .expect("answered");
+    assert_eq!(nothing.conflicts.len(), 1);
+    assert_eq!(nothing.conflicts[0].value, Some(json!("fourth")));
+    let after = t.h.databases.row(&t.ada, row.id).await.expect("read");
+    assert_eq!(after, before);
+    assert_eq!(nothing.row, before);
+
+    // Expecting a property empty is expecting the etag of no value.
+    let emptied = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Points": null}),
+        &[("Points".into(), etag(Some(&json!(2.0))))],
+        false,
+    )
+    .await
+    .expect("cleared");
+    assert_eq!(
+        emptied.row.etags.expect("etags")[&points.to_string()],
+        etag(None)
+    );
+    expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Points": 5}),
+        &[("Points".into(), etag(None))],
+        false,
+    )
+    .await
+    .expect("set from empty");
+
+    // A rename through the page is a change of the title like any other.
+    let title = t.property("Name");
+    let title_read = etags_of(&t, &t.ada, row.id).await[&title.to_string()].clone();
+    t.h.pages
+        .update_page(
+            &t.dee,
+            row.id,
+            PageUpdate {
+                title: Some("Renamed by Dee".into()),
+                ..PageUpdate::default()
+            },
+        )
+        .await
+        .expect("renamed");
+    let renamed = expecting(
+        &t,
+        &t.ada,
+        row.id,
+        json!({"Name": "Renamed by Ada"}),
+        &[("Name".into(), title_read)],
+        false,
+    )
+    .await;
+    match renamed {
+        Err(DatabaseError::PropertyConflict(conflicts)) => {
+            assert_eq!(conflicts[0].property.id, title);
+            assert_eq!(conflicts[0].value, Some(json!("Renamed by Dee")));
+        }
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+
+    // What the change expects names properties of the database, each once.
+    for bad in [
+        vec![("Nothing such".to_owned(), etag(None))],
+        vec![
+            ("Notes".to_owned(), etag(None)),
+            (notes.to_string(), etag(None)),
+        ],
+    ] {
+        assert_code(
+            expecting(&t, &t.ada, row.id, json!({"Points": 1}), &bad, true).await,
+            "invalid_input",
+        );
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn etags_are_of_what_the_caller_sees(pool: PgPool) {
+    let mut t = team(pool).await;
+    let owner = t.add("Owner", spec(PropertyKind::Person), None).await;
+    let notes = t.add("Notes", spec(PropertyKind::Text), None).await;
+    let row = t
+        .row(
+            &t.ada,
+            json!({"Name": "Assigned", "Owner": [t.dee.user.id.to_string()], "Notes": "x"}),
+        )
+        .await
+        .expect("a row");
+    let members = etags_of(&t, &t.ada, row.id).await;
+    assert_ne!(members[&owner.to_string()], etag(None));
+
+    // A guest, who knows no other member, reads no person value, and its etag is that of
+    // no value: it tells nothing of whom the row names.
+    shared_with_gus(&t, PageAccess::View).await;
+    let guest = etags_of(&t, &t.gus, row.id).await;
+    assert_eq!(guest[&owner.to_string()], etag(None));
+    assert_eq!(guest[&notes.to_string()], members[&notes.to_string()]);
+    // Viewing, the guest changes nothing, whatever the change expects.
+    assert_code(
+        expecting(
+            &t,
+            &t.gus,
+            row.id,
+            json!({"Notes": "y"}),
+            &[("Notes".into(), guest[&notes.to_string()].clone())],
+            false,
+        )
+        .await,
+        "forbidden",
+    );
+    // Editing, they expect the people as they see them.
+    t.h.pages
+        .change_share(&t.ada, t.db(), t.gus.user.id, PageAccess::Edit)
+        .await
+        .expect("changed");
+    let changed = expecting(
+        &t,
+        &t.gus,
+        row.id,
+        json!({"Notes": "y"}),
+        &[("Owner".into(), etag(None))],
+        false,
+    )
+    .await
+    .expect("changed");
+    assert_eq!(
+        changed.row.values.get(&owner.to_string()),
+        None,
+        "{:?}",
+        changed.row.values
+    );
+
+    // Someone who sees the row through its own share alone has the title's etag alone,
+    // and expecting another property is as naming one that is not there.
+    let hal = t.h.person("hal@example.com").await;
+    t.h.bring_in(&t.ada, t.id, &hal, WorkspaceRole::Guest).await;
+    let title = t.property("Name").to_string();
+    let other = t.made("Other").await;
+    t.h.pages
+        .share_page(&t.ada, other.id, hal.user.id, PageAccess::Edit)
+        .await
+        .expect("shared");
+    let seen = etags_of(&t, &hal, other.id).await;
+    assert_eq!(seen.keys().collect::<Vec<_>>(), [&title]);
+    for name in ["Notes", "Nothing such"] {
+        assert_code(
+            expecting(
+                &t,
+                &hal,
+                other.id,
+                json!({"Name": "Renamed"}),
+                &[(name.into(), etag(None))],
+                false,
+            )
+            .await,
+            "invalid_input",
+        );
+    }
+    expecting(
+        &t,
+        &hal,
+        other.id,
+        json!({"Name": "Renamed"}),
+        &[("Name".into(), seen[&title].clone())],
+        false,
+    )
+    .await
+    .expect("renamed");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_query_gives_etags_when_asked(pool: PgPool) {
+    let mut t = team(pool).await;
+    t.add("Notes", spec(PropertyKind::Text), None).await;
+    let first = t
+        .row(&t.ada, json!({"Name": "One", "Notes": "a"}))
+        .await
+        .expect("a row");
+    t.made("Two").await;
+    let plain =
+        t.h.databases
+            .query(&t.dee, t.db(), QueryInput::default())
+            .await
+            .expect("queried");
+    assert!(plain.rows.iter().all(|row| row.etags.is_none()));
+    let tagged =
+        t.h.databases
+            .query(
+                &t.dee,
+                t.db(),
+                QueryInput {
+                    etags: true,
+                    limit: Some(1),
+                    ..QueryInput::default()
+                },
+            )
+            .await
+            .expect("queried");
+    assert_eq!(tagged.rows.len(), 1);
+    assert_eq!(tagged.rows[0].etags, first.etags);
+    assert_eq!(
+        tagged.rows[0].updated_at,
+        t.h.databases
+            .row(&t.dee, first.id)
+            .await
+            .expect("read")
+            .updated_at
+    );
 }

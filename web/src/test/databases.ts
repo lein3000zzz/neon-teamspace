@@ -197,6 +197,8 @@ export function row(seed: RowSeed, position: string): Row {
     created_by: ada.id,
     last_edited_at: EDITED,
     last_edited_by: ada.id,
+    updated_at: EDITED,
+    content_updated_at: CREATED,
     access: seed.access ?? "edit",
   };
 }

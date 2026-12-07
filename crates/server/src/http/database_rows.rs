@@ -6,10 +6,13 @@
 //! a `POST` only because its filter is too large for a query string, and `write` for the
 //! rest.
 
+use std::collections::BTreeMap;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use neon_app::databases::{
-    GroupMove, NewRow, QueryInput, QueryResult, RowMove, RowView, Task as AppTask,
+    Conflict, Expected, GroupMove, NewRow, QueryInput, QueryResult, RowMove, RowView,
+    Task as AppTask, UpdatedRow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
@@ -18,7 +21,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::AppState;
-use super::databases::{Filter, Sort, StatusGroup};
+use super::databases::{Filter, PropertyKind, Sort, StatusGroup};
 use super::error::{ApiError, ErrorBody};
 use super::extract::{Json as Body, Path, Query};
 use super::pages::{PageAccess, Placement};
@@ -55,10 +58,17 @@ pub struct Row {
     pub created_at: OffsetDateTime,
     /// Absent for guests, as is `last_edited_by`.
     pub created_by: Option<Uuid>,
-    /// When its title, values, place or content last changed.
+    /// When its title, values, place or content last changed: the later of `updated_at`
+    /// and `content_updated_at`.
     #[serde(with = "time::serde::rfc3339")]
     pub last_edited_at: OffsetDateTime,
     pub last_edited_by: Option<Uuid>,
+    /// When its title, values, icon or place last changed.
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    /// When its body last changed.
+    #[serde(with = "time::serde::rfc3339")]
+    pub content_updated_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     pub trashed_at: Option<OffsetDateTime>,
     pub access: PageAccess,
@@ -67,6 +77,13 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Uuid>)]
     pub group: Option<Option<Uuid>>,
+    /// Each property's etag, by property id, those without a value included: a short hash
+    /// of the value as `values` gives it, the same as long as the value is, which a change
+    /// names in `expect` to change only what is still as it was read. Answers about one row
+    /// carry them, and a query's rows when it asks with `etags`; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!({"0193a5b2-0000-7000-8000-0000000000c1": "kq3Hn0Wv1bQyXl2s"}))]
+    pub etags: Option<BTreeMap<String, String>>,
 }
 
 impl From<RowView> for Row {
@@ -84,9 +101,12 @@ impl From<RowView> for Row {
             created_by: row.created_by,
             last_edited_at: row.last_edited_at,
             last_edited_by: row.last_edited_by,
+            updated_at: row.updated_at,
+            content_updated_at: row.content_updated_at,
             trashed_at: row.trashed_at,
             access: row.access.into(),
             group: row.group,
+            etags: row.etags,
         }
     }
 }
@@ -114,6 +134,10 @@ pub struct QueryRows {
     /// and the day a moment falls on. 0 when absent.
     #[serde(default)]
     pub utc_offset_minutes: Option<i16>,
+    /// True to have each row with its `etags`, as a client that keeps the rows and changes
+    /// them later wants; false when absent.
+    #[serde(default)]
+    pub etags: bool,
 }
 
 /// A group of a grouped query.
@@ -168,8 +192,9 @@ impl From<QueryResult> for QueryAnswer {
     description = "The rows of a database the caller sees, out of the trash, as a view has them \
                    or with a filter and sorts of the caller's, a part at a time. Grouped by its \
                    view, they come group by group, a row naming two people once in each \
-                   person's group, with the groups and their counts. The databases reference \
-                   lists the operators each type takes. Needs only the `read` scope.",
+                   person's group, with the groups and their counts. With `etags`, each row has \
+                   its properties' etags, which a change names in `expect`. The databases \
+                   reference lists the operators each type takes. Needs only the `read` scope.",
     params(("id" = Uuid, Path, description = "The database's id.")),
     request_body = QueryRows,
     responses(
@@ -197,6 +222,7 @@ pub(super) async fn query_rows(
         limit: body.limit,
         after: body.after,
         utc_offset_minutes: body.utc_offset_minutes,
+        etags: body.etags,
     };
     Ok(Body(
         state.databases.query(&principal, id, input).await?.into(),
@@ -304,8 +330,8 @@ pub(super) async fn row_by_unique_id(
     path = "/rows/{id}",
     tag = "databases",
     summary = "A row",
-    description = "Its values, for those who see it. One in the trash shows only to those who \
-                   could edit it.",
+    description = "Its values and their etags, for those who see it. One in the trash shows only \
+                   to those who could edit it.",
     params(("id" = Uuid, Path, description = "The row's id: its page's.")),
     responses(
         (status = OK, description = "The row.", body = Row),
@@ -330,6 +356,73 @@ pub struct ChangeRow {
     /// The values to set, by property id or name; null clears one. The others stay.
     #[schema(value_type = Object)]
     pub values: Map<String, Json>,
+    /// The etag each property is expected at, by property id or name, as the row's `etags`
+    /// gave it when it was read: a property at another etag changed since, and is not
+    /// changed. A property this names need not be among `values`, and one it leaves out is
+    /// not checked.
+    #[serde(default)]
+    #[schema(example = json!({"Status": "kq3Hn0Wv1bQyXl2s"}))]
+    pub expect: Option<BTreeMap<String, String>>,
+    /// When a property is not at the etag `expect` names: true to change the values of the
+    /// others and list those in `conflicts`; false or absent to change nothing and answer
+    /// `409 property_conflict`.
+    #[serde(default)]
+    pub partial: bool,
+}
+
+impl ChangeRow {
+    fn expected(&mut self) -> Expected {
+        Expected {
+            etags: self.expect.take().unwrap_or_default(),
+            partial: self.partial,
+        }
+    }
+}
+
+/// A property a change found at another etag than it expected, and left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PropertyConflict {
+    pub id: Uuid,
+    #[schema(example = "Status")]
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: PropertyKind,
+    /// Its value now, as rows give it; null without one.
+    pub value: Option<Json>,
+    /// Its etag now, which `expect` names to change it from this value.
+    #[schema(example = "kq3Hn0Wv1bQyXl2s")]
+    pub etag: String,
+}
+
+impl From<Conflict> for PropertyConflict {
+    fn from(conflict: Conflict) -> Self {
+        Self {
+            id: conflict.property.id,
+            kind: conflict.property.kind().into(),
+            name: conflict.property.name,
+            value: conflict.value,
+            etag: conflict.etag,
+        }
+    }
+}
+
+/// A row after a change to its values, with its etags.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ChangedRow {
+    #[serde(flatten)]
+    pub row: Row,
+    /// With `partial`, the properties found at other etags than `expect` named, which kept
+    /// their values, in the database's order; empty otherwise.
+    pub conflicts: Vec<PropertyConflict>,
+}
+
+impl From<UpdatedRow> for ChangedRow {
+    fn from(updated: UpdatedRow) -> Self {
+        Self {
+            row: updated.row.into(),
+            conflicts: updated.conflicts.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[utoipa::path(
@@ -339,18 +432,22 @@ pub struct ChangeRow {
     summary = "Change a row's values",
     description = "Sets the values the body names and leaves the others, for those who edit the \
                    row: of two changes to one property, the last wins, and changes to different \
-                   properties both hold. The title property's value is the row's title. People \
-                   a person value adds must be members; those it named already stay. Guests \
-                   neither set nor clear people.",
+                   properties both hold. With `expect`, each property it names must be at the \
+                   etag it names, as the caller sees the row: else nothing changes and the \
+                   answer is `409 property_conflict`, listing each such property with its value \
+                   and etag now in the error's `conflicts`; with `partial`, the other values \
+                   change and the answer lists those properties in `conflicts`. The title \
+                   property's value is the row's title. People a person value adds must be \
+                   members; those it named already stay. Guests neither set nor clear people.",
     params(("id" = Uuid, Path, description = "The row's id.")),
     request_body = ChangeRow,
     responses(
-        (status = OK, description = "The row.", body = Row),
-        (status = BAD_REQUEST, description = "invalid_input: no values, a value its property does not take, a property the database lacks or computes, or a person added who is not a member.", body = ErrorBody),
+        (status = OK, description = "The row, with its etags, and the properties left as they were.", body = ChangedRow),
+        (status = BAD_REQUEST, description = "invalid_input: no values, a value its property does not take, a property the database lacks or computes, `expect` naming a property the database lacks or one twice, or a person added who is not a member.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: the caller views it and does not edit it, it is in the trash, or a guest sets or clears people; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found.", body = ErrorBody),
-        (status = CONFLICT, description = "limit_reached: the row's values would take more than 64 KiB.", body = ErrorBody),
+        (status = CONFLICT, description = "property_conflict: a property `expect` names is at another etag, and without `partial` nothing changed; the error's conflicts list each with its value and etag now. limit_reached: the row's values would take more than 64 KiB.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
     security(("session_cookie" = []), ("api_token" = []))
@@ -359,13 +456,14 @@ pub(super) async fn change_row(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(id): Path<Uuid>,
-    Body(body): Body<ChangeRow>,
-) -> Result<Body<Row>, ApiError> {
-    let row = state
+    Body(mut body): Body<ChangeRow>,
+) -> Result<Body<ChangedRow>, ApiError> {
+    let expected = body.expected();
+    let updated = state
         .databases
-        .update_row(&principal, id, body.values)
+        .update_row_expecting(&principal, id, body.values, expected)
         .await?;
-    Ok(Body(row.into()))
+    Ok(Body(updated.into()))
 }
 
 /// A row moving between groups of a view.
@@ -448,12 +546,12 @@ pub(super) async fn move_row(
     ),
     request_body = ChangeRow,
     responses(
-        (status = OK, description = "The row.", body = Row),
-        (status = BAD_REQUEST, description = "invalid_input: not a unique id of this database, or the values as for `PATCH /rows/{id}`.", body = ErrorBody),
+        (status = OK, description = "The row, with its etags, and the properties left as they were.", body = ChangedRow),
+        (status = BAD_REQUEST, description = "invalid_input: not a unique id of this database, or the values or `expect` as for `PATCH /rows/{id}`.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden, as for `PATCH /rows/{id}`; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: the database, or no row of it has the id.", body = ErrorBody),
-        (status = CONFLICT, description = "limit_reached: the row's values would take more than 64 KiB.", body = ErrorBody),
+        (status = CONFLICT, description = "property_conflict, with the error's conflicts, or limit_reached, as for `PATCH /rows/{id}`.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
     security(("session_cookie" = []), ("api_token" = []))
@@ -462,17 +560,18 @@ pub(super) async fn change_row_by_unique_id(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path((id, unique_id)): Path<(Uuid, String)>,
-    Body(body): Body<ChangeRow>,
-) -> Result<Body<Row>, ApiError> {
+    Body(mut body): Body<ChangeRow>,
+) -> Result<Body<ChangedRow>, ApiError> {
     let row = state
         .databases
         .row_by_unique_id(&principal, id, &unique_id)
         .await?;
-    let row = state
+    let expected = body.expected();
+    let updated = state
         .databases
-        .update_row(&principal, row.id, body.values)
+        .update_row_expecting(&principal, row.id, body.values, expected)
         .await?;
-    Ok(Body(row.into()))
+    Ok(Body(updated.into()))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

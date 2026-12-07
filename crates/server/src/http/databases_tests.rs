@@ -1,6 +1,7 @@
 //! Databases over HTTP and WebSocket: the routes, their answers and error codes, the
-//! scopes they need and the origin check, a board queried with a filter and a sort, and
-//! the feed of changes that every client following a database hears, within its limits,
+//! scopes they need and the origin check, a board queried with a filter and a sort, a
+//! client reading rows with their etags and changing them where they are as read, and the
+//! feed of changes that every client following a database hears, within its limits,
 //! agents' feeds following their owners' access.
 
 use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN};
@@ -682,10 +683,12 @@ async fn every_client_following_a_database_hears_each_change(pool: PgPool) {
         let created = follower.next().await;
         assert_eq!(created["type"], "row_created", "{created}");
         assert_eq!(created["row"]["id"], row_id.as_str());
-        // The row as the API has it, but for what each caller may do with it.
+        // The row as the API has it, but for what each caller may do with it and its
+        // etags.
         let mut expected = row.body.clone();
         if let Some(fields) = expected.as_object_mut() {
             fields.remove("access");
+            fields.remove("etags");
         }
         assert_eq!(created["row"], expected);
     }
@@ -1100,4 +1103,256 @@ async fn a_filter_that_does_not_read_says_what_a_condition_holds(pool: PgPool) {
         "{message}"
     );
     assert!(!message.contains("untagged"), "{message}");
+}
+
+/// The etags of a row's properties in a markdown read, by property id.
+fn markdown_etags(read: &Answer) -> serde_json::Map<String, Value> {
+    read.body["properties"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no properties: {}", read.body))
+        .iter()
+        .map(|property| {
+            (
+                property["id"].as_str().expect("an id").to_owned(),
+                property["etag"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_client_reads_rows_with_etags_and_changes_them_where_they_are_as_read(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let made = database(&t.ada, &t.workspace).await;
+    let db = database_id(&made);
+    let base = format!("/api/v1/databases/{db}");
+    for body in [
+        json!({"name": "Points", "type": "number"}),
+        json!({"name": "Owner", "type": "person"}),
+        json!({"name": "Tags", "type": "multi_select", "options": [{"name": "UI"}, {"name": "API"}]}),
+    ] {
+        let added = t.ada.post(&format!("{base}/properties"), body).await;
+        assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    }
+
+    // The database's structure: its properties with their options' ids, and its views with
+    // their layout and the property they group by.
+    let structure = t.dee.get(&base).await.body;
+    let tags = property(&structure, "Tags");
+    let (ui, api) = (
+        option(&structure, "Tags", "UI"),
+        option(&structure, "Tags", "API"),
+    );
+    assert_ne!(ui, api);
+    assert_eq!(structure["views"][1]["layout"], "board");
+    assert_eq!(
+        structure["views"][1]["group"]["property"],
+        property(&structure, "Status")
+    );
+    let (points, owner, status) = (
+        property(&structure, "Points"),
+        property(&structure, "Owner"),
+        property(&structure, "Status"),
+    );
+
+    let dee_id = t.dee.get("/api/v1/account/me").await.body["id"].clone();
+    let row = t
+        .ada
+        .post(
+            &format!("{base}/rows"),
+            json!({"values": {"Name": "Fix login", "Points": 3, "Owner": [dee_id], "Tags": ["UI"]}}),
+        )
+        .await;
+    assert_eq!(row.status, StatusCode::CREATED, "{}", row.body);
+    let row_id = id(&row);
+    // A row has its etags, one for each property, and when its values and its body last
+    // changed.
+    let read = t.dee.get(&format!("/api/v1/rows/{row_id}")).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let etags = read.body["etags"].as_object().expect("etags").clone();
+    assert_eq!(etags.len(), 5, "{etags:?}");
+    assert_eq!(read.body["etags"], row.body["etags"]);
+    for field in ["updated_at", "content_updated_at", "last_edited_at"] {
+        assert!(read.body[field].is_string(), "{field}: {}", read.body);
+    }
+
+    // The row's markdown gives each property with its etag, the same as the row's.
+    let markdown = t.dee.get(&format!("/api/v1/pages/{row_id}/markdown")).await;
+    assert_eq!(markdown.status, StatusCode::OK, "{}", markdown.body);
+    assert_eq!(markdown_etags(&markdown), etags);
+
+    // A query gives etags only when asked.
+    let plain = t.dee.post(&format!("{base}/query"), json!({})).await;
+    assert_eq!(plain.body["rows"][0].get("etags"), None, "{}", plain.body);
+    assert!(plain.body["rows"][0]["updated_at"].is_string());
+    let tagged = t
+        .dee
+        .post(&format!("{base}/query"), json!({"etags": true}))
+        .await;
+    assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
+    assert_eq!(tagged.body["rows"][0]["etags"], json!(etags));
+
+    // Cy changes the points meanwhile.
+    let cy_changed =
+        t.cy.send(
+            Method::PATCH,
+            &format!("/api/v1/rows/{row_id}"),
+            Some(json!({"values": {"Points": 5}})),
+        )
+        .await;
+    assert_eq!(cy_changed.status, StatusCode::OK, "{}", cy_changed.body);
+    assert_eq!(cy_changed.body["conflicts"], json!([]));
+
+    // Dee changes the points and the status, expecting both as she read them: refused,
+    // and nothing changes.
+    let change = |body: Value| {
+        let dee = &t.dee;
+        let uri = format!("/api/v1/rows/{row_id}");
+        async move { dee.send(Method::PATCH, &uri, Some(body)).await }
+    };
+    let refused = change(json!({
+        "values": {"Points": 8, "Status": "Done"},
+        "expect": {"Points": etags[&points], status.clone(): etags[&status]},
+    }))
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code(), "property_conflict");
+    let conflicts = refused.body["error"]["conflicts"].clone();
+    assert_eq!(
+        conflicts,
+        json!([{
+            "id": points,
+            "name": "Points",
+            "type": "number",
+            "value": 5.0,
+            "etag": cy_changed.body["etags"][&points],
+        }])
+    );
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(message.contains("\"Points\""), "{message}");
+    let unchanged = t.dee.get(&format!("/api/v1/rows/{row_id}")).await;
+    assert_eq!(unchanged.body["values"][&status], Value::Null);
+    assert_eq!(unchanged.body["values"][&points], 5.0);
+
+    // With partial, the status changes and the points stay Cy's.
+    let partial = change(json!({
+        "values": {"Points": 8, "Status": "Done"},
+        "expect": {"Points": etags[&points], "Status": etags[&status]},
+        "partial": true,
+    }))
+    .await;
+    assert_eq!(partial.status, StatusCode::OK, "{}", partial.body);
+    assert_eq!(partial.body["conflicts"], conflicts);
+    assert_eq!(partial.body["values"][&points], 5.0);
+    assert_eq!(
+        partial.body["values"][&status],
+        option(&structure, "Status", "Done")
+    );
+    assert_ne!(partial.body["etags"][&status], etags[&status]);
+    assert_eq!(partial.body["title"], "Fix login");
+
+    // By unique id, as by id; expecting what is there now goes through.
+    let by_number = t
+        .dee
+        .send(
+            Method::PATCH,
+            &format!("{base}/rows/1"),
+            Some(json!({
+                "values": {"Tags": ["UI", "API"]},
+                "expect": {"Tags": partial.body["etags"][&tags], "Points": partial.body["etags"][&points]},
+            })),
+        )
+        .await;
+    assert_eq!(by_number.status, StatusCode::OK, "{}", by_number.body);
+    assert_eq!(by_number.body["values"][&tags], json!([ui, api]));
+    let stale = t
+        .dee
+        .send(
+            Method::PATCH,
+            &format!("{base}/rows/1"),
+            Some(json!({"values": {"Tags": []}, "expect": {"Tags": partial.body["etags"][&tags]}})),
+        )
+        .await;
+    assert_eq!(stale.code(), "property_conflict", "{}", stale.body);
+
+    // What expect names is checked: a property the database lacks, or a malformed body.
+    for (body, code) in [
+        (
+            json!({"values": {"Points": 1}, "expect": {"Nothing such": "x"}}),
+            "invalid_input",
+        ),
+        (
+            json!({"values": {"Points": 1}, "expect": {"Points": 3}}),
+            "invalid_input",
+        ),
+        (
+            json!({"values": {"Points": 1}, "partial": "yes"}),
+            "invalid_input",
+        ),
+    ] {
+        let refused = change(body.clone()).await;
+        assert_eq!(refused.code(), code, "{body}: {}", refused.body);
+    }
+
+    // A guest who views the database reads no person value, and the owner's etag is that
+    // of no value; a token with the read scope alone changes nothing.
+    user(&state, "gus@example.com").await;
+    let gus = guest(&app, &t.ada, &t.workspace, "gus@example.com").await;
+    let shared = t
+        .ada
+        .post(
+            &format!("/api/v1/pages/{db}/shares"),
+            json!({"user_id": gus.get("/api/v1/account/me").await.body["id"], "access": "can_view"}),
+        )
+        .await;
+    assert!(shared.status.is_success(), "{}", shared.body);
+    let guest_read = gus.get(&format!("/api/v1/rows/{row_id}")).await;
+    assert_eq!(guest_read.status, StatusCode::OK, "{}", guest_read.body);
+    let member_read = t.dee.get(&format!("/api/v1/rows/{row_id}")).await;
+    assert_ne!(
+        guest_read.body["etags"][&owner],
+        member_read.body["etags"][&owner]
+    );
+    assert_eq!(
+        guest_read.body["etags"][&owner],
+        neon_app::databases::etag(None)
+    );
+    let guest_markdown = gus.get(&format!("/api/v1/pages/{row_id}/markdown")).await;
+    assert_eq!(
+        markdown_etags(&guest_markdown)[&owner],
+        guest_read.body["etags"][&owner]
+    );
+    let refused = gus
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/rows/{row_id}"),
+            Some(json!({"values": {"Points": 1}, "expect": {"Points": member_read.body["etags"][&points]}})),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let reader = t.dee.token(&["read"]).await;
+    let by_reader = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/rows/{row_id}"),
+        &[(AUTHORIZATION.as_str(), &reader)],
+        Some(json!({"values": {"Points": 1}, "expect": {"Points": member_read.body["etags"][&points]}})),
+    )
+    .await;
+    assert_eq!(by_reader.code(), "insufficient_scope", "{}", by_reader.body);
+    // Someone outside the workspace is told nothing of the row or its etags.
+    user(&state, "eve@example.com").await;
+    let eve = Browser::sign_in(&app, "eve@example.com").await;
+    let hidden = eve
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/rows/{row_id}"),
+            Some(json!({"values": {"Points": 1}, "expect": {"Points": "x"}})),
+        )
+        .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
 }

@@ -12,7 +12,7 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use neon_app::databases::{DatabaseService, RowDetails};
+use neon_app::databases::{DatabaseService, RowDetails, etag};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit};
@@ -42,7 +42,8 @@ pub struct PageMarkdown {
     /// replaces a range or the body sends it as its `base`.
     #[schema(example = "AAAAAAAAAAAAAAAAAAAAAA")]
     pub revision: String,
-    /// For a row: each property of its database, in order, with the row's value.
+    /// For a row: each property of its database, in order, with the row's value and its
+    /// etag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<Vec<RowProperty>>,
 }
@@ -61,6 +62,10 @@ pub struct RowProperty {
     /// null without one.
     #[schema(example = "In progress")]
     pub text: Option<String>,
+    /// A short hash of `value`, the same as long as the value is, null included: a change to
+    /// the row names it in `expect` to change the property only while it is as read.
+    #[schema(example = "kq3Hn0Wv1bQyXl2s")]
+    pub etag: String,
 }
 
 impl PageMarkdown {
@@ -74,12 +79,16 @@ impl PageMarkdown {
                 details
                     .properties
                     .into_iter()
-                    .map(|(property, text)| RowProperty {
-                        value: details.row.values.get(&property.id.to_string()).cloned(),
-                        kind: property.kind().into(),
-                        id: property.id,
-                        name: property.name,
-                        text,
+                    .map(|(property, text)| {
+                        let value = details.row.values.get(&property.id.to_string()).cloned();
+                        RowProperty {
+                            etag: etag(value.as_ref()),
+                            value,
+                            kind: property.kind().into(),
+                            id: property.id,
+                            name: property.name,
+                            text,
+                        }
                     })
                     .collect()
             }),
@@ -242,8 +251,9 @@ pub(crate) async fn page_markdown(
     summary = "A page's content as markdown",
     description = "Its blocks as markdown, each block's id on a line of its own before it, \
                    `<!-- block <id> -->`, which the edits name, and for a row its properties \
-                   with their values; and the revision they are at, which an edit replacing \
-                   blocks names as its base. A database has no body of its own: read its rows.",
+                   with their values and etags, which `PATCH /rows/{id}` names in `expect`; and \
+                   the revision they are at, which an edit replacing blocks names as its base. A \
+                   database has no body of its own: read its rows.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     responses(
         (status = OK, description = "The page and its markdown.", body = PageMarkdown),
