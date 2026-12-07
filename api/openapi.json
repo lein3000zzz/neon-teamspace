@@ -8136,7 +8136,7 @@
           "pages"
         ],
         "summary": "Edit a page's content",
-        "description": "Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.",
+        "description": "Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. merge, an edit's only operation, takes a copy of the page edited elsewhere with the markdown it was made from, and merges it into the page as it is now: what the copy changed applies where the page did not change it meanwhile, and a block both changed apart keeps the page's version with the copy's right after it, flagged with a thread of comments by the caller. It is never refused for what changed meanwhile, and answers with the markdown it left. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.",
         "operationId": "edit_markdown",
         "parameters": [
           {
@@ -8172,7 +8172,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.",
+            "description": "invalid_input: no operations or more than 50, a merge beside other operations, a merge's base or markdown holding more than 20000 blocks, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8212,7 +8212,7 @@
             }
           },
           "409": {
-            "description": "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed.",
+            "description": "edit_conflict: the page is no longer at base, and the edit replaces blocks; base_unrelated: a merge's base is not this page's, none of its blocks in the page or its history and none of its text in the page; nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19030,6 +19030,15 @@
         },
         "additionalProperties": false
       },
+      "ConflictKind": {
+        "type": "string",
+        "description": "How the page and the copy changed a block apart.",
+        "enum": [
+          "changed",
+          "deleted_in_copy",
+          "deleted_in_page"
+        ]
+      },
       "ConnectedAppInfo": {
         "type": "object",
         "description": "A client a person connected: one identity, how far it reaches, some scopes.",
@@ -20302,6 +20311,29 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Merges a copy of the page into it as it is now: `base` is the markdown with block\nids the copy was made from, as reading gave it, and `markdown` the copy now, with or\nwithout those lines. What the copy changed since `base` applies where the page did\nnot change it meanwhile; a block both changed apart keeps the page's version with the\ncopy's right after it, flagged with a thread of comments. An edit's only operation;\nit needs no `base` revision. Each of `base` and `markdown` holds at most 20000 blocks.",
+            "required": [
+              "base",
+              "markdown",
+              "op"
+            ],
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "markdown": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "merge"
+                ]
+              }
+            }
           }
         ],
         "description": "One change to a page's blocks. Markdown may hold the lines naming blocks that reading\nit gives; they are left out."
@@ -20317,14 +20349,14 @@
               "string",
               "null"
             ],
-            "description": "The revision of the page the operations were made from, as reading it or the last\nedit answered. Needed by `replace_range` and `replace_body`, which are refused with\n`edit_conflict` once the page is at another revision."
+            "description": "The revision of the page the operations were made from, as reading it or the last\nedit answered. Needed by `replace_range` and `replace_body`, which are refused with\n`edit_conflict` once the page is at another revision. A merge does without it."
           },
           "operations": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EditOperation"
             },
-            "description": "Made in order, all or none: 1 to 50."
+            "description": "Made in order, all or none: 1 to 50, or one `merge`."
           }
         },
         "additionalProperties": false
@@ -20336,7 +20368,10 @@
           "added",
           "removed",
           "removed_ids",
-          "replaced"
+          "replaced",
+          "changed",
+          "moved",
+          "conflicts"
         ],
         "properties": {
           "added": {
@@ -20345,6 +20380,27 @@
               "type": "string"
             },
             "description": "The ids of the blocks it added, in order, those under them left out."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the blocks a merge changed in place, in order: they keep their ids,\ncolours and comments. Empty for other operations."
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeConflict"
+            },
+            "description": "The blocks a merge found changed in the page and in the copy apart, in order. Empty\nfor other operations."
+          },
+          "moved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the blocks a merge moved, in order. Empty for other operations."
           },
           "removed": {
             "type": "integer",
@@ -20373,6 +20429,14 @@
           "results"
         ],
         "properties": {
+          "markdown": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "After a merge, the page's markdown with block ids as the merge left it, before any\nother change: what the copy now holds, and the `base` of its next merge. Null for\nother edits.",
+            "example": "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n"
+          },
           "page": {
             "$ref": "#/components/schemas/Page"
           },
@@ -20388,7 +20452,7 @@
               "string",
               "null"
             ],
-            "description": "The page's revision after the edit, when it was made on its `base`: the next edit\nmay name it without reading again. Null otherwise, as the page may hold changes the\ncaller has not read."
+            "description": "The page's revision after the edit, when it was made on its `base`, or merged: the\nnext edit may name it without reading again. Null otherwise, as the page may hold\nchanges the caller has not read."
           }
         }
       },
@@ -21700,6 +21764,38 @@
           "sees_page": {
             "type": "boolean",
             "description": "Off, a mention of them tells them nothing: share the page with them first."
+          }
+        }
+      },
+      "MergeConflict": {
+        "type": "object",
+        "description": "A block a merge found changed in the page and in the copy merged, each another way.",
+        "required": [
+          "kind",
+          "block_id"
+        ],
+        "properties": {
+          "block_id": {
+            "type": "string",
+            "description": "The block flagged: the page's own, which stays, or for `deleted_in_page` the copy's\nversion, put back."
+          },
+          "copy_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `changed`, the copy's version, written right after the page's."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ConflictKind"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The thread of comments flagging it, started by the caller: on the block, or on the\npage for a block without text. Null when none could be started, as when the caller\ncomments too fast; the merge stands all the same."
           }
         }
       },

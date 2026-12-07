@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. merge, an edit's only operation, takes a copy of the page edited elsewhere with the markdown it was made from, and merges it into the page as it is now: what the copy changed applies where the page did not change it meanwhile, and a block both changed apart keeps the page's version with the copy's right after it, flagged with a thread of comments by the caller. It is never refused for what changed meanwhile, and answers with the markdown it left. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -3569,6 +3569,11 @@ export interface components {
             property: string;
             value?: components["schemas"]["Value"] | null;
         };
+        /**
+         * @description How the page and the copy changed a block apart.
+         * @enum {string}
+         */
+        ConflictKind: "changed" | "deleted_in_copy" | "deleted_in_page";
         /** @description A client a person connected: one identity, how far it reaches, some scopes. */
         ConnectedAppInfo: {
             /** @description How far it reaches. */
@@ -4112,21 +4117,38 @@ export interface components {
             markdown: string;
             /** @enum {string} */
             op: "replace_body";
+        } | {
+            base: string;
+            markdown: string;
+            /** @enum {string} */
+            op: "merge";
         };
         EditPage: {
             /**
              * @description The revision of the page the operations were made from, as reading it or the last
              *     edit answered. Needed by `replace_range` and `replace_body`, which are refused with
-             *     `edit_conflict` once the page is at another revision.
+             *     `edit_conflict` once the page is at another revision. A merge does without it.
              */
             base?: string | null;
-            /** @description Made in order, all or none: 1 to 50. */
+            /** @description Made in order, all or none: 1 to 50, or one `merge`. */
             operations: components["schemas"]["EditOperation"][];
         };
         /** @description What one operation did. */
         EditResult: {
             /** @description The ids of the blocks it added, in order, those under them left out. */
             added: string[];
+            /**
+             * @description The ids of the blocks a merge changed in place, in order: they keep their ids,
+             *     colours and comments. Empty for other operations.
+             */
+            changed: string[];
+            /**
+             * @description The blocks a merge found changed in the page and in the copy apart, in order. Empty
+             *     for other operations.
+             */
+            conflicts: components["schemas"]["MergeConflict"][];
+            /** @description The ids of the blocks a merge moved, in order. Empty for other operations. */
+            moved: string[];
             /** @description How many blocks it removed, those under them left out. */
             removed: number;
             /** @description The ids of the blocks it removed, in order, those under them left out. */
@@ -4136,13 +4158,21 @@ export interface components {
         };
         /** @description What an edit did. */
         EditedPage: {
+            /**
+             * @description After a merge, the page's markdown with block ids as the merge left it, before any
+             *     other change: what the copy now holds, and the `base` of its next merge. Null for
+             *     other edits.
+             * @example <!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->
+             *     # Plan
+             */
+            markdown?: string | null;
             page: components["schemas"]["Page"];
             /** @description What each operation did, in order. */
             results: components["schemas"]["EditResult"][];
             /**
-             * @description The page's revision after the edit, when it was made on its `base`: the next edit
-             *     may name it without reading again. Null otherwise, as the page may hold changes the
-             *     caller has not read.
+             * @description The page's revision after the edit, when it was made on its `base`, or merged: the
+             *     next edit may name it without reading again. Null otherwise, as the page may hold
+             *     changes the caller has not read.
              */
             revision?: string | null;
         };
@@ -4678,6 +4708,24 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description Off, a mention of them tells them nothing: share the page with them first. */
             sees_page: boolean;
+        };
+        /** @description A block a merge found changed in the page and in the copy merged, each another way. */
+        MergeConflict: {
+            /**
+             * @description The block flagged: the page's own, which stays, or for `deleted_in_page` the copy's
+             *     version, put back.
+             */
+            block_id: string;
+            /** @description For `changed`, the copy's version, written right after the page's. */
+            copy_id?: string | null;
+            kind: components["schemas"]["ConflictKind"];
+            /**
+             * Format: uuid
+             * @description The thread of comments flagging it, started by the caller: on the block, or on the
+             *     page for a block without text. Null when none could be started, as when the caller
+             *     comments too fast; the merge stands all the same.
+             */
+            thread_id?: string | null;
         };
         Meta: {
             /**
@@ -12540,7 +12588,7 @@ export interface operations {
                     "application/json": components["schemas"]["EditedPage"];
                 };
             };
-            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
+            /** @description invalid_input: no operations or more than 50, a merge beside other operations, a merge's base or markdown holding more than 20000 blocks, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12576,7 +12624,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. */
+            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; base_unrelated: a merge's base is not this page's, none of its blocks in the page or its history and none of its text in the page; nothing changed. */
             409: {
                 headers: {
                     [name: string]: unknown;
