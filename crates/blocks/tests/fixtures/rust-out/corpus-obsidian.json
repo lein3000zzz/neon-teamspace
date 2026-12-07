@@ -61,7 +61,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Wikilinks: [[Note]], [[Note|an alias]], [[Note#Heading]], [[Note^block-id]] and an image ![[diagram.png]].",
+        "text": "$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$",
         "styles": {}
       }
     ],
@@ -78,7 +78,7 @@
     "content": [
       {
         "type": "text",
-        "text": "A footnote[^1], and another[^note].",
+        "text": "$$\n\\begin{aligned}\na &= b + c \\\\\nd &= e\n\\end{aligned}\n$$",
         "styles": {}
       }
     ],
@@ -95,7 +95,7 @@
     "content": [
       {
         "type": "text",
-        "text": "[^1]: The first footnote.",
+        "text": "Solve $5x + 2 =\n17$ for $x$.",
         "styles": {}
       }
     ],
@@ -103,6 +103,92 @@
   },
   {
     "id": "block-7",
+    "type": "bulletListItem",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "An item with math:",
+        "styles": {}
+      }
+    ],
+    "children": [
+      {
+        "id": "block-8",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "$$\n\\int_0^1 x \\, dx\n$$",
+            "styles": {}
+          }
+        ],
+        "children": []
+      }
+    ]
+  },
+  {
+    "id": "block-9",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Wikilinks: [[Note]], [[Note|an alias]], [[Note#Heading]], [[Note^block-id]] and an image ![[diagram.png]].",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-10",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "A footnote[^1], and another[^note].",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-11",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "[^1]: The first footnote.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-12",
     "type": "paragraph",
     "props": {
       "backgroundColor": "default",
@@ -119,7 +205,7 @@
     "children": []
   },
   {
-    "id": "block-8",
+    "id": "block-13",
     "type": "paragraph",
     "props": {
       "backgroundColor": "default",
@@ -136,7 +222,7 @@
     "children": []
   },
   {
-    "id": "block-9",
+    "id": "block-14",
     "type": "paragraph",
     "props": {
       "backgroundColor": "default",
@@ -160,7 +246,7 @@
     "children": []
   },
   {
-    "id": "block-10",
+    "id": "block-15",
     "type": "bulletListItem",
     "props": {
       "backgroundColor": "default",
@@ -177,7 +263,7 @@
     "children": []
   },
   {
-    "id": "block-11",
+    "id": "block-16",
     "type": "bulletListItem",
     "props": {
       "backgroundColor": "default",
@@ -194,7 +280,7 @@
     "children": []
   },
   {
-    "id": "block-12",
+    "id": "block-17",
     "type": "checkListItem",
     "props": {
       "backgroundColor": "default",
@@ -212,7 +298,7 @@
     "children": []
   },
   {
-    "id": "block-13",
+    "id": "block-18",
     "type": "paragraph",
     "props": {
       "backgroundColor": "default",
@@ -236,7 +322,7 @@
     "children": []
   },
   {
-    "id": "block-14",
+    "id": "block-19",
     "type": "callout",
     "props": {
       "kind": "tip",
@@ -264,7 +350,24 @@
     ],
     "children": [
       {
-        "id": "block-15",
+        "id": "block-20",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "$$\ne^{i\\pi} + 1 = 0\n$$",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "block-21",
         "type": "callout",
         "props": {
           "kind": "example",

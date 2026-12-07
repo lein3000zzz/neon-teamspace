@@ -1722,3 +1722,92 @@ fn a_callout_title_keeps_obsidians_wikilinks_and_math_as_written() {
         assert_eq!(to_markdown(&read), markdown, "case {case}");
     }
 }
+
+#[test]
+fn math_across_lines_comes_back_as_obsidian_wrote_it() {
+    for markdown in [
+        "$$\n\\sum_{i=1}^n i\n$$\n",
+        "$$\n\\begin{aligned}\na &= b + c \\\\\nd &= e\n\\end{aligned}\n$$\n",
+        "Solve $5x + 2 =\n17$ for $x$.\n",
+        "Before\\\n$$\n  x = \\frac{1}{2}\n$$\\\nafter, $$ y $$ and $$z $$\n",
+        "> [!note] Math\n> $$\n> \\sum_{i=1}^n i\n> $$\n",
+        "> $$\n> a\n> $$\n",
+        "- $$\n  \\sum_{i=1}^n i\n  $$\n- An item\n\n  $$\n  x\n  $$\n",
+        "1. $a\n   b$ and $c\n   d$\n",
+    ] {
+        let read = kept(markdown);
+        let breaks = read
+            .walk()
+            .filter_map(|block| block.kind.inline_content())
+            .flat_map(to_pieces)
+            .filter(|piece| matches!(piece, Piece::Break))
+            .count();
+        assert!(breaks > 0, "{markdown:?} holds line breaks");
+    }
+    // A break math does not hold is written as one, and math whose lines would read as
+    // something else is escaped.
+    for (content, markdown) in [
+        ("$$\n- a\n$$", "\\$\\$\\\n\\- a\\\n\\$\\$\n"),
+        ("a\nb $c$", "a\\\nb $c$\n"),
+        ("$$\n\n$$", "\\$\\$\\\n\\\n\\$\\$\n"),
+    ] {
+        let document = doc(vec![paragraph(text(content))]);
+        assert_eq!(to_markdown(&document), markdown, "{content:?}");
+        assert_eq!(from_markdown(markdown), document, "{content:?}");
+    }
+}
+
+#[test]
+fn generated_math_across_lines_comes_back_as_obsidian_wrote_it_in_every_block() {
+    const LINES: [&str; 10] = [
+        "\\sum_{i=1}^n i",
+        "a &= b + c \\\\",
+        "\\begin{aligned}",
+        "\\end{aligned}",
+        "x = \\frac{1}{2}",
+        "f(x) = x^2",
+        "\\{a\\} \\cup [b, c)",
+        "|x| * y_1 + y_2",
+        "a == b, ==c==",
+        "  \\text{indented} ~ <x>",
+    ];
+    let mut rng = Lcg(5);
+    let line = |rng: &mut Lcg| LINES[rng.next(LINES.len() as u64) as usize];
+    for case in 0..1000 {
+        let mut body: Vec<String> = Vec::new();
+        if rng.next(2) == 0 {
+            body.push("$$".into());
+            for _ in 0..1 + rng.next(4) {
+                body.push(line(&mut rng).into());
+            }
+            body.push("$$".into());
+        } else {
+            // Inline math opens before, and closes after, something other than whitespace.
+            body.push(format!("Solve $x{}", line(&mut rng)));
+            for _ in 0..rng.next(3) {
+                body.push(line(&mut rng).into());
+            }
+            body.push(format!("{}x$ for $x$.", line(&mut rng)));
+        }
+        let quoted = || {
+            body.iter()
+                .map(|line| format!("> {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let markdown = match rng.next(4) {
+            0 => body.join("\n"),
+            1 => quoted(),
+            2 => format!("> [!info] Math\n{}", quoted()),
+            _ => body
+                .iter()
+                .enumerate()
+                .map(|(index, line)| format!("{}{line}", if index == 0 { "- " } else { "  " }))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        } + "\n";
+        let read = from_markdown(&markdown);
+        assert_eq!(to_markdown(&read), markdown, "case {case}");
+        assert_eq!(from_markdown(&to_markdown(&read)), read, "case {case}");
+    }
+}

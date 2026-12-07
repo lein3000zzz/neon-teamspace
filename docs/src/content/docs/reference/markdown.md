@@ -119,7 +119,7 @@ back the same:
 
 | Syntax | Example |
 |---|---|
-| Math | `$\frac{a}{b}$`, `$$\sum_{i=1}^n i$$` |
+| Math | `$\frac{a}{b}$`, `$$\sum_{i=1}^n i$$`, and display math on lines of its own |
 | Wikilinks and embeds of files | `[[Note]]`, `[[Note\|alias]]`, `[[Note#Heading]]`, `![[diagram.png]]` |
 | Footnotes | `[^1]`, and `[^1]: The note.` |
 | Block references | `^block-id` |
@@ -130,6 +130,22 @@ back the same:
 
 Nothing inside math or a wikilink reads as markdown. A comment's text does, so `%%*a*%%` keeps
 its italic.
+
+Math may go on over several lines, as Obsidian writes display math:
+
+```markdown
+$$
+\begin{aligned}
+a &= b + c \\
+d &= e
+\end{aligned}
+$$
+```
+
+Its line breaks are line breaks of the block's text, written as line endings alone, without
+the `\` other line breaks end with. Inside a quote, a callout or a list item, its lines carry
+the `> ` or the indentation the block's other lines do. Where a line of it would read as
+something else, such as `- a`, which starts a list, the whole is escaped as text.
 
 ## Escaping
 

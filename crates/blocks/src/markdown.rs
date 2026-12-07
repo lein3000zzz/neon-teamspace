@@ -96,7 +96,9 @@
 //! background of another colour is not written.
 //!
 //! Math, `$…$` and `$$…$$`, and wikilinks, `[[…]]`, are text, kept exactly as they are
-//! written: backslashes and markdown inside them are not read. So are footnotes, block
+//! written: backslashes and markdown inside them are not read. Math may go on over several
+//! lines, as Obsidian writes display math, `$$` on lines of their own: its line breaks are
+//! the text's, written as line endings alone, without `\`. So are footnotes, block
 //! references, `%%comments%%` and Dataview: Neon gives them no meaning, and writes them back
 //! as they were. The writer escapes `$`, `[`, `]`, `==` and the like only where they would
 //! read as something else.

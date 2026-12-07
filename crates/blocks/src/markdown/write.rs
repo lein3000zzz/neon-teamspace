@@ -588,7 +588,8 @@ fn mention_markdown(mention: &Mention) -> String {
 
 /// The lines of a block's inline content. A line break becomes `\` at the end of the line,
 /// or `<br>` where a backslash would not make one: at the start or end of the content, and
-/// where the context is one line.
+/// where the context is one line. A break inside math, as Obsidian writes display math on
+/// lines of its own, is the end of the line alone, where the math reads back so.
 fn inline(content: &[Inline], context: Context) -> Vec<String> {
     let mut lines: Vec<Vec<Segment>> = vec![Vec::new()];
     for piece in to_pieces(content) {
@@ -614,16 +615,39 @@ fn inline(content: &[Inline], context: Context) -> Vec<String> {
         dollars: dollars(&lines),
         ..context
     };
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| render_line(line, context))
-        .collect();
+    // Whether the break after each line is inside math, and written as a line ending alone.
+    let mut in_math = vec![false; lines.len()];
+    let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
+    let mut groups = math_groups(&lines, context).into_iter().peekable();
+    let mut index = 0;
+    while index < lines.len() {
+        let Some(group) = groups.next_if(|group| group.start == index) else {
+            rendered.push(render_line(&lines[index], context));
+            index += 1;
+            continue;
+        };
+        match render_math_lines(&lines[group.clone()], context) {
+            Some(written) => {
+                in_math[group.start..group.end - 1].fill(true);
+                rendered.extend(written);
+            }
+            None => rendered.extend(
+                lines[group.clone()]
+                    .iter()
+                    .map(|line| render_line(line, context)),
+            ),
+        }
+        index = group.end;
+    }
     let last = rendered.len() - 1;
     let mut out: Vec<String> = Vec::new();
     let mut current = rendered[0].clone();
     for (index, line) in rendered.iter().enumerate().skip(1) {
         let edge = (index == last && line.is_empty()) || (index == 1 && rendered[0].is_empty());
-        if context.one_line || edge {
+        if in_math[index - 1] {
+            out.push(std::mem::take(&mut current));
+            current.clone_from(line);
+        } else if context.one_line || edge {
             current.push_str("<br>");
             current.push_str(line);
         } else {
@@ -634,6 +658,70 @@ fn inline(content: &[Inline], context: Context) -> Vec<String> {
     }
     out.push(current);
     out
+}
+
+/// The lines math joins, where a block's text holds math across its line breaks: each group
+/// from the line a span of math starts in to the line it ends in, spans that share a line in
+/// one group. Each is a guess, which [`render_math_lines`] confirms.
+fn math_groups(lines: &[Vec<Segment>], context: Context) -> Vec<Range<usize>> {
+    if context.one_line || context.dollars != Dollars::Guard || lines.len() < 2 {
+        return Vec::new();
+    }
+    // The lines' text, a break between each two, and the line each character is on.
+    let mut chars: Vec<char> = Vec::new();
+    let mut line_of: Vec<usize> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            chars.push('\n');
+            line_of.push(index - 1);
+        }
+        for segment in line {
+            match segment {
+                Segment::Text(text, _) => chars.extend(text.chars()),
+                Segment::Mention(_) => chars.push('@'),
+            }
+        }
+        line_of.resize(chars.len(), index);
+    }
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let span = match chars[at] {
+            '$' => math(&chars[at..], context),
+            _ => None,
+        };
+        let Some(len) = span else {
+            at += 1;
+            continue;
+        };
+        let (first, last) = (line_of[at], line_of[at + len - 1]);
+        if first < last {
+            match groups.last_mut() {
+                Some(group) if group.end > first => group.end = last + 1,
+                _ => groups.push(first..last + 1),
+            }
+        }
+        at += len;
+    }
+    groups
+}
+
+/// The lines math joins written as one line with that math as it is, the breaks in it line
+/// endings alone, then cut at them; `None` where that does not read back as the same lines.
+fn render_math_lines(lines: &[Vec<Segment>], context: Context) -> Option<Vec<String>> {
+    let mut joined: Vec<Segment> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            joined.push(Segment::Text("\n".to_owned(), Marks::default()));
+        }
+        joined.extend(line.iter().cloned());
+    }
+    let written = render_line(&joined, context);
+    if !reads_back(&written, &joined, context.starts_lines) {
+        return None;
+    }
+    let cut: Vec<String> = written.split('\n').map(str::to_owned).collect();
+    (cut.len() == lines.len()).then_some(cut)
 }
 
 /// Whether markdown could read math in a block's lines if their `$` were written as they are:
@@ -1343,19 +1431,24 @@ fn verbatim(chars: &[char], edges: Edges, context: Context) -> Vec<bool> {
 }
 
 /// The length of the math that starts `rest`, `$…$` or `$$…$$`, as pulldown-cmark's math
-/// extension reads it: an opening `$` before something other than whitespace, a closing one
-/// after something other than whitespace, no other `$` between them, and the braces between
-/// them balanced. Not in a table cell where it holds a `|`.
+/// extension reads it: no other `$` between its delimiters, and the braces between them
+/// balanced; for inline math, `$…$`, an opening `$` before something other than whitespace
+/// and a closing one after something other than whitespace. Display math, `$$…$$`, may hold
+/// whitespace at its edges, line breaks included. Not in a table cell where it holds a `|`.
 fn math(rest: &[char], context: Context) -> Option<usize> {
-    let open = if rest.get(1) == Some(&'$') { 2 } else { 1 };
-    if rest.get(open).is_none_or(char::is_ascii_whitespace) {
+    let display = rest.get(1) == Some(&'$');
+    let open = if display { 2 } else { 1 };
+    if rest
+        .get(open)
+        .is_none_or(|c| !display && c.is_ascii_whitespace())
+    {
         return None;
     }
     let close = (open..rest.len()).find(|&i| rest[i] == '$')?;
-    if open == 2 && rest.get(close + 1) != Some(&'$') {
+    if display && rest.get(close + 1) != Some(&'$') {
         return None;
     }
-    if open == 1 && rest[close - 1].is_ascii_whitespace() {
+    if !display && rest[close - 1].is_ascii_whitespace() {
         return None;
     }
     let content = &rest[open..close];

@@ -232,7 +232,9 @@ CommonMark would not read a style's delimiters as meant, as in `a**(b)**c`, the 
 parsing it.
 
 Math, `$…$` and `$$…$$`, and wikilinks, `[[…]]`, read as the text they are written with,
-backslashes and all, and are written back as they are. Elsewhere the writer escapes `[`, `]`,
+backslashes and all, and are written back as they are. Math over several lines, as display
+math with `$$` on lines of its own, holds line breaks, which the writer ends its lines with
+alone, without `\`, where the lines read back as the same math. Elsewhere the writer escapes `[`, `]`,
 `$`, `==`, and `#` at a line's start only where they would read as syntax: it writes a line
 with them as they are, reads the line back, and escapes them when it does not read as the same
 content. So Obsidian's tags, footnotes, block references, comments and task states come back
