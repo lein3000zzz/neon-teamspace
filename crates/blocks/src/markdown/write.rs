@@ -267,15 +267,7 @@ fn callout(props: &CalloutProps, content: &[Inline], children: &[Block], ids: bo
         .collect();
     if !title.is_empty() {
         header.push(' ');
-        header.push_str(&escape_text(
-            &title,
-            Edges {
-                first: true,
-                last: true,
-                ..Edges::default()
-            },
-            Context::inline(),
-        ));
+        header.push_str(&callout_title(&title));
     }
     let mut lines = vec![header];
     lines.extend(inline(content, Context::lines()));
@@ -285,6 +277,22 @@ fn callout(props: &CalloutProps, content: &[Inline], children: &[Block], ids: bo
         lines.extend(nested);
     }
     lines.iter().map(quoted).collect()
+}
+
+/// A callout's title, plain text, as other text on one line is written, so that Obsidian's
+/// wikilinks and math in it stay as they are; where that would not read back as the title,
+/// with every character markdown would read as syntax escaped.
+fn callout_title(title: &str) -> String {
+    let written = single_line(&Inline::plain(title), Context::inline());
+    if super::parse::callout_title(&written) == title {
+        return written;
+    }
+    let edges = Edges {
+        first: true,
+        last: true,
+        ..Edges::default()
+    };
+    escape_text(title, edges, Context::inline())
 }
 
 /// An embed: `![[Title]]{page:<id>}`, the title with `\`, `[`, `]` and `|` escaped by a

@@ -1535,7 +1535,7 @@ fn callout_header(inner: &mut Vec<Md<'_>>) -> Option<(CalloutProps, bool)> {
     if !after.is_empty() && !after.starts_with(char::is_whitespace) {
         return None;
     }
-    let title = plain_text(&inline_from_markdown(after.trim()));
+    let title = callout_title(after);
     lines.remove(0);
     let has_text = match lines.first_mut() {
         Some(line) => {
@@ -1549,6 +1549,12 @@ fn callout_header(inner: &mut Vec<Md<'_>>) -> Option<(CalloutProps, bool)> {
     };
     let props = CalloutProps { kind, title, fold };
     Some((props, has_text))
+}
+
+/// The title the rest of a callout's first line gives it, after its type and fold: the plain
+/// text of what is left once whitespace around it is cut.
+pub(super) fn callout_title(rest: &str) -> String {
+    plain_text(&inline_from_markdown(rest.trim()))
 }
 
 /// A callout of the blocks after its first line: when `has_text`, the first is its text,

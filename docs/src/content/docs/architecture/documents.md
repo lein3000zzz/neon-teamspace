@@ -328,8 +328,8 @@ Markdown cannot hold everything a page can. Writing drops:
 - the nesting of children under blocks other than list items, toggles, quotes and callouts,
   and under a quote whose first child is a paragraph, which are written after their parent at
   its level;
-- the styles of a callout's title, and the other name its kind was written with, such as
-  `tldr`;
+- the styles of a callout's title, which is plain text, links and mentions in it reading as
+  their text, and the other name its kind was written with, such as `tldr`;
 - a link without text, which the editor cannot hold either;
 - the words of a code block's language after its first, as in `c sharp`, since the info
   string's first word is the language;

@@ -152,8 +152,9 @@
 //! - A numbered list item that restarts at 1 right after another numbered list.
 //! - Whitespace at the edges of bold, italic, strikethrough and highlighted text, which is
 //!   written outside the style.
-//! - The styles of a callout's title, which is plain text, and the name a callout's kind
-//!   was written with when it is another of Obsidian's names for it.
+//! - The styles of a callout's title, which is plain text, links and mentions in it reading
+//!   as their text, and the name a callout's kind was written with when it is another of
+//!   Obsidian's names for it.
 //! - Nesting deeper than [`MAX_DEPTH`] levels of blocks. Reading, a quote or list item that
 //!   would be deeper is left out, its content read at its parent's level; a toggle, quote or
 //!   list item at the last level holds no children, which follow it there instead; and a line

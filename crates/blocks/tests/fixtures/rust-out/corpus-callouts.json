@@ -349,6 +349,34 @@
   },
   {
     "id": "block-22",
+    "type": "callout",
+    "props": {
+      "kind": "info",
+      "title": "See [[Roadmap]], [[Roadmap|the plan]] and $e^{i\\pi}$",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "A title keeps wikilinks and math as written.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-23",
+    "type": "callout",
+    "props": {
+      "kind": "tip",
+      "title": "Costs $5",
+      "fold": "none"
+    },
+    "content": [],
+    "children": []
+  },
+  {
+    "id": "block-24",
     "type": "quote",
     "props": {
       "backgroundColor": "default",

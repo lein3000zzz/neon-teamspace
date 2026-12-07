@@ -1672,3 +1672,53 @@ fn a_wikilink_may_hold_a_lone_closing_bracket() {
     let read = kept("[[a]b]] and [[c]d]]\n");
     assert_eq!(read, doc(vec![paragraph(text("[[a]b]] and [[c]d]]"))]));
 }
+
+#[test]
+fn a_callout_title_keeps_obsidians_wikilinks_and_math_as_written() {
+    let read = kept(
+        "> [!info] See [[Roadmap]] and $x$\n> Text\n\n\
+         > [!tip] Costs $5\n\n\
+         > [!note]- ![[Diagram.png]] and [[a|b]]\n",
+    );
+    assert_eq!(
+        read,
+        doc(vec![
+            callout(
+                CalloutKind::Info,
+                "See [[Roadmap]] and $x$",
+                CalloutFold::None,
+                text("Text")
+            ),
+            callout(CalloutKind::Tip, "Costs $5", CalloutFold::None, Vec::new()),
+            callout(
+                CalloutKind::Note,
+                "![[Diagram.png]] and [[a|b]]",
+                CalloutFold::Closed,
+                Vec::new()
+            ),
+        ])
+    );
+    // Whatever the title, it reads back as itself.
+    const WORDS: [&str; 24] = [
+        "word", " ", "=", "==", "$", "$x$", "$$", "[[", "]]", "[[N]]", "[", "]", "![[N]]", "#",
+        "\\", "!", "[!note]", "*", "_", "`", "<", "&x", "-", "+",
+    ];
+    let mut rng = Lcg(7);
+    for case in 0..2000 {
+        let mut title = String::new();
+        for _ in 0..1 + rng.next(6) {
+            title.push_str(WORDS[rng.next(WORDS.len() as u64) as usize]);
+        }
+        let title = title.trim().to_owned();
+        let document = doc(vec![callout(
+            CalloutKind::Info,
+            &title,
+            CalloutFold::Open,
+            text("Text"),
+        )]);
+        let markdown = to_markdown(&document);
+        let read = from_markdown(&markdown);
+        assert_eq!(read, document, "case {case}: {markdown:?}");
+        assert_eq!(to_markdown(&read), markdown, "case {case}");
+    }
+}

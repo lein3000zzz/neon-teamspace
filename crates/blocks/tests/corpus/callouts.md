@@ -55,4 +55,9 @@
 > > [!tip] A callout in a callout
 > > Nested.
 
+> [!info] See [[Roadmap]], [[Roadmap|the plan]] and $e^{i\pi}$
+> A title keeps wikilinks and math as written.
+
+> [!tip] Costs $5
+
 > [!custom] A type Neon does not know stays a quote

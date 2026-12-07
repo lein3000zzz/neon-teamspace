@@ -85,8 +85,9 @@ A callout is a quote whose first line names its kind, as Obsidian writes it:
   `attention` as `warning`, `fail` and `missing` as `failure`, `error` as `danger`, and `cite`
   as `quote`. The writer gives the kind's own name, in lower case.
 - `+` right after the brackets makes it fold, open at first; `-`, closed at first.
-- The rest of the line is its title, as plain text: styles in it are dropped. Without one, the
-  editor shows the kind's name.
+- The rest of the line is its title, as plain text: styles in it are dropped, and links and
+  mentions read as their text. Wikilinks and math in it are kept as written, as in any other
+  text. Without a title, the editor shows the kind's name.
 - The lines after it, up to a line of `>` alone, are its text. The blocks after that line are
   its children.
 - A kind Neon does not know, such as `[!custom]`, leaves the quote a quote, written back as it
@@ -170,7 +171,8 @@ MCP](/docs/guides/agents-over-mcp/#block-ids) has how edits use them.
 
 Writing leaves out block ids, colours but a highlight's, alignment but a table column's, empty
 paragraphs without their ids, the nesting of children under blocks other than list items,
-toggles, quotes and callouts, a callout title's styles, the name a callout's kind was written
+toggles, quotes and callouts, a callout title's styles, links and mentions, which read as
+their text, the name a callout's kind was written
 with, a table's widths and spans, and whitespace at the edges of styled text, which moves
 outside the style. [Page documents](/docs/architecture/documents/#what-markdown-loses) has the
 whole list. Reading what was written and writing it again gives the same markdown, so a page
