@@ -619,6 +619,50 @@ fn colours_stay_on_an_edited_block() {
 }
 
 #[test]
+fn a_comment_anchored_in_an_edited_block_stays_on_its_text() {
+    let page = Page::new("Keep this sentence, and change its end.\n");
+    let base = page.base();
+    let id = page.id_of("Keep");
+    // An inline comment over "this sentence": where its range starts and ends.
+    let (start, end) = {
+        let fragment = fragment(&page.doc);
+        let txn = page.doc.transact();
+        use yrs::{IndexedSequence as _, XmlFragment as _, XmlOut};
+        let Some(XmlOut::Element(group)) = fragment.first_child() else {
+            panic!("a group");
+        };
+        let Some(XmlOut::Element(container)) = group.first_child() else {
+            panic!("a block");
+        };
+        let Some(XmlOut::Element(content)) = container.first_child() else {
+            panic!("its content");
+        };
+        let Some(XmlOut::Text(text)) = content.first_child() else {
+            panic!("its text");
+        };
+        (
+            text.sticky_index(&txn, 5, yrs::Assoc::After)
+                .expect("a start"),
+            text.sticky_index(&txn, 18, yrs::Assoc::After)
+                .expect("an end"),
+        )
+    };
+    page.merge(&base, "Keep this sentence, and change its ending here.\n");
+    let txn = page.doc.transact();
+    let (from, to) = (
+        start.get_offset(&txn).expect("there").index,
+        end.get_offset(&txn).expect("there").index,
+    );
+    assert_eq!(
+        (from, to),
+        (5, 18),
+        "the range still covers \"this sentence\""
+    );
+    drop(txn);
+    assert_eq!(page.id_of("ending"), id);
+}
+
+#[test]
 fn a_base_from_another_page_is_refused() {
     let page = Page::new(PLAN);
     let other = Page::named(
