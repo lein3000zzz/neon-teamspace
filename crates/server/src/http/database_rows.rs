@@ -58,12 +58,18 @@ pub struct Row {
     pub created_at: OffsetDateTime,
     /// Absent for guests, as is `last_edited_by`.
     pub created_by: Option<Uuid>,
-    /// When its title, values, place or content last changed: the later of `updated_at`
-    /// and `content_updated_at`.
+    /// When its title, values, icon, place, cover, font, width or body last changed: the
+    /// later of `updated_at` and `content_updated_at`. Like `updated_at`, it does not move
+    /// when a change to the database's properties rewrites values.
     #[serde(with = "time::serde::rfc3339")]
     pub last_edited_at: OffsetDateTime,
     pub last_edited_by: Option<Uuid>,
-    /// When its title, values, icon or place last changed.
+    /// When the row last changed through itself or its page: its title, values, icon,
+    /// place, cover, font or width. A change to the database's properties that rewrites
+    /// values, as a new type, deleted options, a deleted property or a new unique id prefix
+    /// do, does not move it: read the rows again when the properties change, and compare
+    /// `etags` to find which values did. A body edit moves `content_updated_at` instead, and
+    /// with it a last edited time property's value.
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     /// When its body last changed.

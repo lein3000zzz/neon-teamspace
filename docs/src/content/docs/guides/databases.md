@@ -145,10 +145,13 @@ curl -X POST "$NEON/api/v1/databases/$DATABASE/rows" \
 
 A row answers with its `values` by property id, its `title`, its `number` and `unique_id`,
 its `position` among the rows, who made and last changed it and when, and `access`, what the
-caller may do with it. `updated_at` is when its title, values, icon or place last changed,
-`content_updated_at` when its body did, and `last_edited_at` the later of the two. A row read
-or changed on its own also has its
-[etags](#values-someone-changed-meanwhile). `GET /api/v1/rows/{id}` reads one.
+caller may do with it. `updated_at` is when the row last changed through itself or its page:
+its title, values, icon, place, cover, font or width. `content_updated_at` is when its body
+did, and `last_edited_at` the later of the two. A change to the database's properties that
+rewrites values, as a new type, deleted options, a deleted property or a new unique id prefix
+do, moves neither, so a client that keeps rows reads them again when the properties change.
+A row read or changed on its own also has its [etags](#values-someone-changed-meanwhile),
+which tell which values changed. `GET /api/v1/rows/{id}` reads one.
 
 `PATCH /api/v1/rows/{id}` changes values: those it names, `null` clearing one, and no others.
 Values are plain data rather than a live document: of two changes to one property, the last
