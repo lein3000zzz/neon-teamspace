@@ -424,6 +424,30 @@ fn merging_the_same_copy_again_changes_nothing() {
 }
 
 #[test]
+fn a_copy_holding_the_merge_s_result_merges_again_as_no_change() {
+    // As when the copy took the merge's markdown but not its new base, and is sent again
+    // with the old one.
+    let page = Page::new(PLAN);
+    let base = page.base();
+    page.retype(
+        "Third paragraph.",
+        "Third, rewritten in the page at much greater length than the copy's small edit.",
+    );
+    let first = page.merge(
+        &base,
+        &strip(&base).replace("Third paragraph.", "Third paragraph!"),
+    );
+    assert_eq!(first.conflicts.len(), 1, "{first:?}");
+    let after = page.markdown();
+    for copy in [page.base(), strip(&page.base())] {
+        let (again, changed) = page.merge_changes(&base, &copy);
+        assert!(!changed, "{}", page.markdown());
+        assert_eq!(again, Applied::default());
+        assert_eq!(page.markdown(), after);
+    }
+}
+
+#[test]
 fn a_typo_fixed_deep_in_a_list_changes_that_item_alone() {
     let outline =
         "- Top\n  - Middle\n    - Deep, with a tpyo\n    - Beside it\n  - Other\n- Next\n";
@@ -1104,6 +1128,22 @@ fn random_edits_on_both_sides_lose_nothing_and_merge_again_as_no_change() {
                 .all(|conflict| conflict.kind == ConflictKind::DeletedInCopy),
             "seed {seed}: {again:?}"
         );
+        // So does the copy once it took the merge's markdown, sent with the old base, while
+        // what its blocks hold tells them apart.
+        let mut held = HashSet::new();
+        let apart = page
+            .read()
+            .walk()
+            .filter(|block| !super::is_empty_paragraph(block))
+            .all(|block| held.insert(super::own_markdown(&block.kind)));
+        if apart {
+            let (again, update) = page.merge_update(&base, &merged, true).expect("merged");
+            assert!(
+                update == Update::EMPTY_V1 && again.conflicts.is_empty(),
+                "seed {seed}: {again:?}\nbase:\n{base}\npage:\n{page_markdown}\ncopy:\n{copy}\nafter one:\n{first_base}\nafter two:\n{}",
+                page.base()
+            );
+        }
         // The result reads strictly.
         assert!(read_doc(&page.doc).is_ok());
     }

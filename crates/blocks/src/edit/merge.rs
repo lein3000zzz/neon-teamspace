@@ -11,10 +11,12 @@
 //! their ids, which its lines naming blocks give. The copy's are the base's by id when it
 //! kept those lines, else by what they hold: a longest common sequence of the two, then
 //! blocks the copy holds the same elsewhere, which it moved, then, between the blocks that
-//! pair, blocks of the same type or alike, which it edited. A block the copy holds that the
-//! base does not is one it added; one the base holds that the copy does not, one it deleted.
-//! Formatting markdown writes another way, such as `*` bullets or `__bold__`, is the same
-//! markdown once read, so it is no change.
+//! pair, blocks of the same type or alike, which it edited. A block the copy holds as the
+//! page changed one, as when it took the markdown a merge left, is that one, wherever it is,
+//! when no other block of the page or the copy holds the same. A block the copy holds that
+//! the base does not is one it added; one the base holds that the copy does not, one it
+//! deleted. Formatting markdown writes another way, such as `*` bullets or `__bold__`, is the
+//! same markdown once read, so it is no change.
 //!
 //! **What applies.** Each change of the copy's to a block the page left alone applies: text
 //! edited in place, keeping the block's id, its colours and whatever markdown does not show,
@@ -425,31 +427,79 @@ fn match_live(base: &Side<'_>, live: &Live) -> Vec<Option<usize>> {
 }
 
 /// What a block of the base or the copy is matched by: its id, when both have it, else its
-/// markdown.
+/// markdown, or, for a block of the copy that took the page's edit of one of the base's, that
+/// one, by its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key<'a> {
     Id(&'a str),
     Text(&'a str),
+    Took(usize),
 }
 
-/// The base's block each of the copy's is: see [the module docs](self).
-fn match_copy(base: &Side<'_>, copy: &Side<'_>) -> Vec<Option<usize>> {
+/// The base's block each of the copy's is: see [the module docs](self). `base_live` and
+/// `live_base` pair the base's blocks with the page's, so a block the copy holds as the page
+/// changed one is that one.
+fn match_copy(
+    base: &Side<'_>,
+    copy: &Side<'_>,
+    live: &Live,
+    base_live: &[Option<usize>],
+    live_base: &[Option<usize>],
+) -> Vec<Option<usize>> {
     let base_ids: HashSet<&str> = (0..base.nodes.len()).filter_map(|b| base.id(b)).collect();
     let copy_ids: HashSet<&str> = (0..copy.nodes.len()).filter_map(|n| copy.id(n)).collect();
-    let base_key = |b: usize| match base.id(b) {
-        Some(id) if copy_ids.contains(id) => Key::Id(id),
-        _ => Key::Text(&base.nodes[b].key),
-    };
-    let copy_key = |n: usize| match copy.id(n) {
-        Some(id) if base_ids.contains(id) => Key::Id(id),
-        _ => Key::Text(&copy.nodes[n].key),
-    };
+    let base_named = |b: usize| base.id(b).is_some_and(|id| copy_ids.contains(id));
+    let copy_named = |n: usize| copy.id(n).is_some_and(|id| base_ids.contains(id));
     let old: Vec<usize> = (0..base.nodes.len())
         .filter(|&b| !base.nodes[b].empty)
         .collect();
     let new: Vec<usize> = (0..copy.nodes.len())
         .filter(|&n| !copy.nodes[n].empty)
         .collect();
+
+    // As the page changed them: a block the copy holds as the page changed one took that
+    // edit, as when the copy took the markdown a merge left, and is that one, when no other
+    // block of the page or the copy holds the same.
+    let changed_into = |b: usize| -> Option<&str> {
+        base_live[b]
+            .map(|l| live.nodes[l].key.as_str())
+            .filter(|key| !base.nodes[b].empty && !base_named(b) && *key != base.nodes[b].key)
+    };
+    let changed: HashSet<&str> = old.iter().filter_map(|&b| changed_into(b)).collect();
+    let mut in_page: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (l, node) in live.nodes.iter().enumerate() {
+        if changed.contains(node.key.as_str()) {
+            in_page.entry(node.key.as_str()).or_default().push(l);
+        }
+    }
+    let mut in_copy: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &n in &new {
+        let key = copy.nodes[n].key.as_str();
+        if !copy_named(n) && changed.contains(key) {
+            in_copy.entry(key).or_default().push(n);
+        }
+    }
+    let mut took: Vec<Option<usize>> = vec![None; copy.nodes.len()];
+    let mut taker: Vec<Option<usize>> = vec![None; base.nodes.len()];
+    for (key, page) in &in_page {
+        if let ([l], Some([n])) = (page.as_slice(), in_copy.get(key).map(Vec::as_slice))
+            && let Some(b) = live_base[*l]
+            && changed_into(b).is_some()
+        {
+            took[*n] = Some(b);
+            taker[b] = Some(*n);
+        }
+    }
+    let base_key = |b: usize| match (taker[b], base.id(b)) {
+        (Some(_), _) => Key::Took(b),
+        (None, Some(id)) if copy_ids.contains(id) => Key::Id(id),
+        _ => Key::Text(&base.nodes[b].key),
+    };
+    let copy_key = |n: usize| match (took[n], copy.id(n)) {
+        (Some(b), _) => Key::Took(b),
+        (None, Some(id)) if base_ids.contains(id) => Key::Id(id),
+        _ => Key::Text(&copy.nodes[n].key),
+    };
     let mut copy_base: Vec<Option<usize>> = vec![None; copy.nodes.len()];
     let mut base_copy: Vec<Option<usize>> = vec![None; base.nodes.len()];
     fn pair(base_copy: &mut [Option<usize>], copy_base: &mut [Option<usize>], b: usize, n: usize) {
@@ -1118,7 +1168,7 @@ impl<'p, 'a> Plan<'p, 'a> {
                 live_base[*l] = Some(b);
             }
         }
-        let copy_base = match_copy(base, copy);
+        let copy_base = match_copy(base, copy, live, &base_live, &live_base);
         let mut base_copy = vec![None; base.nodes.len()];
         for (n, b) in copy_base.iter().enumerate() {
             if let Some(b) = b {
