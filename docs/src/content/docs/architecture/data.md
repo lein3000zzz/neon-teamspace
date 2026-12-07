@@ -228,8 +228,10 @@ transaction or a later one, however the transactions committed, so a listing fro
 finds it. [Pages](/docs/guides/pages/#listing-every-page) has the API.
 
 `client_refs` keeps the keys clients name requests by, each with its caller, the SHA-256 of
-the request, and its answer once given, for a day; while the request runs, it turns the key's
-other requests away until a deadline past which the request counts as lost. The hourly
+the request, and its answer once given, for a day: an edit's without the page's markdown,
+which an edit sent again reads anew, so no key keeps a copy of a page. While the request
+runs, it turns the key's other requests away until a deadline past which the request counts
+as lost. The hourly
 cleanup deletes the expired ones. [Sending a request
 again](/docs/guides/pages/#sending-a-request-again) has the rules.
 
