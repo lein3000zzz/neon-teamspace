@@ -1460,7 +1460,9 @@ impl<'p, 'a> Plan<'p, 'a> {
 
 /// The kind a block of the page takes when the copy edited it and the page did not: the
 /// copy's, with each prop the copy left as the base has it kept as the page has it, so its
-/// colours and whatever else markdown does not show stay.
+/// colours and whatever else markdown does not show stay. A prop the copy and the base both
+/// lack, such as an image's width, which markdown never writes, is the page's, for a block
+/// whose type the copy kept.
 fn carry(live: &BlockKind, base: &BlockKind, copy: &BlockKind) -> BlockKind {
     let props = |kind: &BlockKind| match serde_json::to_value(kind) {
         Ok(serde_json::Value::Object(mut object)) => match object.remove("props") {
@@ -1474,11 +1476,24 @@ fn carry(live: &BlockKind, base: &BlockKind, copy: &BlockKind) -> BlockKind {
         (props(live), props(base), serde_json::to_value(copy))
         && let Some(serde_json::Value::Object(props)) = carried.get_mut("props")
     {
-        for (name, value) in props.iter_mut() {
-            if was.get(name) == Some(value)
-                && let Some(kept) = kept.get(name)
-            {
-                *value = kept.clone();
+        if live.name() == copy.name() {
+            let names: HashSet<String> = kept.keys().chain(props.keys()).cloned().collect();
+            for name in names {
+                if was.get(&name) != props.get(&name) {
+                    continue;
+                }
+                match kept.get(&name) {
+                    Some(value) => props.insert(name, value.clone()),
+                    None => props.remove(&name),
+                };
+            }
+        } else {
+            for (name, value) in props.iter_mut() {
+                if was.get(name) == Some(value)
+                    && let Some(kept) = kept.get(name)
+                {
+                    *value = kept.clone();
+                }
             }
         }
         if let Ok(merged) = serde_json::from_value(serde_json::Value::Object(carried)) {

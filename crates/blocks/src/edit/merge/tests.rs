@@ -12,7 +12,10 @@ use super::super::{Applied, Edit, EditError, apply};
 use super::{ConflictKind, Merge};
 use crate::ids::SequentialIds;
 use crate::markdown::{to_markdown, to_markdown_with_ids, try_from_markdown_with_ids};
-use crate::model::{Block, BlockKind, Document, Inline, StyledText, Styles, TextProps};
+use crate::model::{
+    Block, BlockKind, Document, ImageProps, Inline, NumberedListItemProps, StyledText, Styles,
+    TextProps,
+};
 use crate::ydoc::{Deadline, fragment, read_doc, replace};
 
 /// A page in a live document, its blocks given ids `block-1` and on.
@@ -640,6 +643,60 @@ fn colours_stay_on_an_edited_block() {
         ),
         ("Highlighted", Some("yellow"))
     );
+}
+
+#[test]
+fn what_markdown_does_not_show_stays_on_an_edited_block() {
+    // An image resized in the page, whose caption the copy changes.
+    let page = Page::of(&[Block::new(BlockKind::Image {
+        props: ImageProps {
+            name: "Diagram".into(),
+            url: "https://example.com/diagram.png".into(),
+            caption: "The old caption".into(),
+            preview_width: Some(300.0),
+            ..ImageProps::default()
+        },
+    })]);
+    let base = page.base();
+    let applied = page.merge(
+        &base,
+        &strip(&base).replace("The old caption", "A new caption"),
+    );
+    assert_eq!(applied.changed.len(), 1, "{applied:?}");
+    let BlockKind::Image { props } = page.read().blocks.remove(0).kind else {
+        panic!("an image");
+    };
+    assert_eq!(
+        (props.caption.as_str(), props.preview_width),
+        ("A new caption", Some(300.0))
+    );
+
+    // A numbered list that starts again at 1 right after another, whose first item the copy
+    // edits.
+    let item = |text: &str, start| {
+        Block::new(BlockKind::NumberedListItem {
+            props: NumberedListItemProps {
+                start,
+                ..NumberedListItemProps::default()
+            },
+            content: vec![Inline::Text(StyledText {
+                text: text.into(),
+                styles: Styles::default(),
+            })],
+        })
+    };
+    let page = Page::of(&[
+        item("Alpha", None),
+        item("Beta", None),
+        item("Gamma", Some(1)),
+    ]);
+    let base = page.base();
+    page.merge(&base, &strip(&base).replace("Gamma", "Gamma, edited"));
+    let BlockKind::NumberedListItem { props, .. } = page.read().blocks.remove(2).kind else {
+        panic!("a numbered item");
+    };
+    assert_eq!(props.start, Some(1));
+    assert!(page.markdown().contains("Gamma, edited"));
 }
 
 #[test]
