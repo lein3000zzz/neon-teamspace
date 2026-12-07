@@ -218,8 +218,10 @@ The list comes in parts of up to 1000 pages, `limit` asking for fewer. An answer
 may have more, and passing it back as `after` gets the next part, the listing going on as it
 began. Every part holds the same `cursor`: once the listing is read to its end, passing that
 as `changed_since` to a later listing gets only the pages changed since this one began. A
-page changes with its title, icon, cover, style, place, trash or content, and a row with its
-values too. Such a listing may give a page again that did not change, and gives some it gave
+page changes with its title, icon, cover, style, place, trash or content, a row with its
+values too, and a database with its properties and views. A change to a property that
+rewrites the rows' values, a new type, an option removed or the property deleted, changes
+those rows as well. Such a listing may give a page again that did not change, and gives some it gave
 already: compare `updated_at` and `content_seq` with what is held.
 
 `complete` says whether a listing holds every page the caller sees. It is true without

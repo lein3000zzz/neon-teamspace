@@ -2090,6 +2090,201 @@ async fn a_listing_gives_databases_rows_when_asked_and_a_row_changes_with_its_va
     assert!(!listed_ids(&changed).contains(&row));
 }
 
+/// When a listed page's title, place or values last changed.
+fn updated_at_of(pages: &[ListedPage], id: Uuid) -> time::OffsetDateTime {
+    pages
+        .iter()
+        .find(|listed| listed.view.page.id == id)
+        .unwrap_or_else(|| panic!("{id} listed"))
+        .view
+        .page
+        .updated_at
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_database_and_its_rows_change_with_its_properties_and_views(pool: PgPool) {
+    use neon_app::databases::ViewChange;
+    use neon_app::databases::{NewDatabase, NewProperty, NewRow, PropertyChange, PropertySpec};
+    use neon_domain::databases::{ChoiceSpec, PropertyKind};
+
+    let t = team(pool).await;
+    let databases = &t.h.databases;
+    let spec = |kind| PropertySpec {
+        kind,
+        number_format: None,
+        currency: None,
+        prefix: None,
+    };
+    let choice = |id, name: &str| ChoiceSpec {
+        id,
+        name: name.to_owned(),
+        hue: None,
+        group: None,
+    };
+    let created = databases
+        .create_database(
+            &t.ada,
+            t.id,
+            Location::Teamspace(t.general),
+            Placement::Last,
+            NewDatabase {
+                title: "Tasks".to_owned(),
+                icon: None,
+                inline: false,
+            },
+        )
+        .await
+        .expect("created");
+    let tasks = created.page.page.id;
+    let view = created.views[0].id;
+    let property = |name: &str, kind, options| NewProperty {
+        name: name.to_owned(),
+        spec: spec(kind),
+        options,
+        placement: Placement::Last,
+    };
+    let notes = databases
+        .add_property(&t.ada, tasks, property("Notes", PropertyKind::Text, None))
+        .await
+        .expect("added")
+        .id;
+    let tag = databases
+        .add_property(
+            &t.ada,
+            tasks,
+            property(
+                "Tag",
+                PropertyKind::Select,
+                Some(vec![choice(None, "Bug"), choice(None, "Chore")]),
+            ),
+        )
+        .await
+        .expect("added");
+    let chore = tag
+        .ty
+        .options()
+        .iter()
+        .find(|option| option.name == "Chore")
+        .expect("an option")
+        .id;
+    let row = databases
+        .create_row(
+            &t.ada,
+            tasks,
+            NewRow {
+                values: json!({"Name": "Fix login", "Notes": "3", "Tag": "Bug"})
+                    .as_object()
+                    .cloned()
+                    .expect("an object"),
+                placement: Placement::Last,
+                group: None,
+            },
+        )
+        .await
+        .expect("created")
+        .id;
+    let (all, mut cursor, _) = listing(&t, &t.ada, None, true, None).await;
+    let mut row_at = updated_at_of(&all, row);
+    let mut database_at = updated_at_of(&all, tasks);
+
+    // Each change to the schema moves the database's updated_at on, and a row's too when it
+    // changes the row's values: a client comparing what it holds finds them.
+    let changes: [(&str, bool); 6] = [
+        ("a property's type, converting its values", true),
+        ("an option removed, cleared from the rows", true),
+        ("a property deleted with its values", true),
+        ("a property renamed", false),
+        ("a property moved", false),
+        ("a view renamed", false),
+    ];
+    for (index, (change, rows_change)) in changes.into_iter().enumerate() {
+        t.h.time.advance(Duration::from_secs(1));
+        match index {
+            0 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        notes,
+                        PropertyChange {
+                            spec: Some(spec(PropertyKind::Number)),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("retyped");
+            }
+            1 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        tag.id,
+                        PropertyChange {
+                            options: Some(vec![choice(Some(chore), "Chore")]),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("an option removed");
+            }
+            2 => {
+                databases
+                    .delete_property(&t.ada, tasks, notes)
+                    .await
+                    .expect("deleted");
+            }
+            3 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        tag.id,
+                        PropertyChange {
+                            name: Some("Kind".to_owned()),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("renamed");
+            }
+            4 => {
+                databases
+                    .move_property(&t.ada, tasks, tag.id, Placement::First)
+                    .await
+                    .expect("moved");
+            }
+            _ => {
+                databases
+                    .update_view(
+                        &t.ada,
+                        tasks,
+                        view,
+                        ViewChange {
+                            name: Some("Everything".to_owned()),
+                            ..ViewChange::default()
+                        },
+                    )
+                    .await
+                    .expect("renamed");
+            }
+        }
+        let (changed, next, _) = listing(&t, &t.ada, Some(&cursor), true, None).await;
+        let database_now = updated_at_of(&changed, tasks);
+        assert!(database_now > database_at, "{change}: the database");
+        database_at = database_now;
+        if rows_change {
+            let row_now = updated_at_of(&changed, row);
+            assert!(row_now > row_at, "{change}: the row");
+            row_at = row_now;
+        } else {
+            let (whole, _, _) = listing(&t, &t.ada, None, true, None).await;
+            assert_eq!(updated_at_of(&whole, row), row_at, "{change}: the row");
+        }
+        cursor = next;
+    }
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
     let t = team(pool).await;
