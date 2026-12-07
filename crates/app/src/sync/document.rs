@@ -614,7 +614,11 @@ impl Document {
     /// refused before they are made. With `base`,
     /// the revision the edit's author read, an edit that may remove blocks is refused once
     /// the document is at another revision, and one made on that revision tells the one it
-    /// leaves.
+    /// leaves. As an append is, the change is logged at once rather than after the usual
+    /// pause, so what the caller hears was made, or keeps as made with a `client_ref`,
+    /// outlives the server stopping; when the database fails then, it stays in memory and
+    /// is logged again later, as every edit is. Refused too when the page turns out to be
+    /// gone as it is logged.
     async fn edit(
         &mut self,
         author: Uuid,
@@ -665,6 +669,10 @@ impl Document {
                 .broadcast(Room::Page(self.page_id), message, None);
             self.writers.add(&before, &after, Some(author));
             self.queue(changed, author);
+            self.flush().await;
+            if self.gone {
+                return Err(Unedited::Gone);
+            }
         }
         if let Err(refused) = &made {
             error!(

@@ -1026,21 +1026,47 @@ async fn an_edit_opens_the_document_nobody_has_open_and_it_is_saved(pool: PgPool
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_is_logged_before_it_answers(pool: PgPool) {
+    let t = team(pool.clone()).await;
+    // A long pause before logging: an edit logs at once all the same, so what its caller
+    // hears was made, or keeps as made with a client_ref, outlives the server stopping.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        ..quick()
+    });
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("typed by Dee").await.expect("taken");
+    sync.edit(&t.ada, t.page, append("Kept"), None)
+        .await
+        .expect("edited");
+    let logged = rows(&pool, t.page).await;
+    assert_eq!(
+        logged.iter().map(|(author, _)| *author).collect::<Vec<_>>(),
+        [Some(t.dee.user.id), Some(t.ada.user.id)]
+    );
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool: PgPool) {
     let t = team(pool).await;
     let before = neon_store::documents::content_seq(&t.h.pool, t.page)
         .await
         .expect("read");
-    // Nothing is logged before the server stops, which saves the document as a snapshot.
+    // Nothing typed is logged before the server stops, which saves the document as a
+    // snapshot.
     let sync = t.sync(Limits {
         persist_delay: Duration::from_secs(3600),
         idle_unload: Duration::from_secs(3600),
         ..Limits::default()
     });
-    sync.edit(&t.ada, t.page, append("Saved as the server stops"), None)
-        .await
-        .expect("edited");
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada").await;
+    ada.write("Saved as the server stops").await.expect("taken");
+    // Read after it, so the document has taken it in.
+    let typed = text_of(&sync, &t.dee, t.page).await;
+    assert!(typed.contains("Saved as the server stops"), "{typed}");
     sync.shutdown().await;
+    drop(ada);
     let saved = neon_store::documents::saved(&t.h.pool, t.page)
         .await
         .expect("read");
@@ -1054,10 +1080,7 @@ async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool:
 
     // The next server reads the document whole, and logs past it.
     let other = t.sync(quick());
-    assert_eq!(
-        text_of(&other, &t.dee, t.page).await,
-        "Saved as the server stops"
-    );
+    assert_eq!(text_of(&other, &t.dee, t.page).await, typed);
     other
         .edit(&t.ada, t.page, append("Then more"), None)
         .await

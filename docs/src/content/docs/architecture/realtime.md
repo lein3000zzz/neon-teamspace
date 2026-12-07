@@ -257,7 +257,10 @@ mentions as it is made, from its maker; an import records them and tells nobody.
 An update the server applies waits a quarter of a second, or until 256 KiB of them wait, and
 is then logged in `page_updates` with the others in one statement, in order, each with its
 author. Consecutive updates of one author merge into one row, so typing logs a row per pause
-rather than per key.
+rather than per key. An edit of the server's, or blocks it appends, are logged at once, with
+whatever waits before them, before the edit answers: what its caller hears was made, and what
+a [`client_ref`](/docs/guides/pages/#sending-a-request-again) keeps as made, outlives the
+server stopping.
 
 Once 500 updates, or 4 MiB of them, are logged after the latest snapshot, and whenever a
 document unloads or the server stops, the whole document is saved as a snapshot in one
