@@ -256,6 +256,31 @@ describe("the live editor", () => {
     expect(blockAttribute(blocks, 0, "title")).toBe("Mind the gap");
   });
 
+  it("draws a callout of a kind or fold it does not know as Obsidian reads it", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      callout("block-1", { kind: "bogus", title: "", fold: "sideways" }, "Unknown"),
+      callout("block-2", { kind: "TLDR", title: "", fold: "closed" }, "Another name"),
+      callout("block-3", { kind: "constructor", title: "", fold: "none" }, "Not a kind"),
+    ]);
+    renderApp(PATH);
+    const region = within(await screen.findByRole("region", { name: "Page content" }));
+    await waitFor(() => expect(region.getByText("Unknown")).toBeInTheDocument());
+
+    const box = (text: string) => region.getByText(text).closest(".callout");
+    expect(box("Unknown")).toHaveAttribute("data-callout", "note");
+    expect(box("Unknown")).toHaveAttribute("data-fold", "none");
+    expect(box("Unknown")).toHaveAttribute("data-open");
+    expect(box("Not a kind")).toHaveAttribute("data-callout", "note");
+    expect(box("Another name")).toHaveAttribute("data-callout", "abstract");
+    expect(region.getAllByRole("button", { name: "Callout: Note" })).toHaveLength(2);
+    expect(region.getByRole("button", { name: "Callout: Abstract" })).toBeInTheDocument();
+  });
+
   it("puts a callout and an embedded page in from the slash menu", async () => {
     // The slash menu keeps where its trigger is as a DOMRect's JSON, which jsdom's lack.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect());

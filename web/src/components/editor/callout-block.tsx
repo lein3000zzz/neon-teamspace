@@ -30,7 +30,9 @@ import { strings } from "@/lib/strings";
 import { useEditorPage } from "./editor-page";
 import {
   calloutBlockConfig,
+  calloutFoldOf,
   calloutFolds,
+  calloutKindOf,
   calloutKinds,
   type CalloutFold,
   type CalloutKind,
@@ -64,8 +66,8 @@ export const CALLOUT_ICONS: Record<CalloutKind, LucideIcon> = {
 const shown = new Map<string, { fold: CalloutFold; open: boolean }>();
 
 /** Whether a callout shows its content now: always, unless it folds. */
-export function calloutOpen(block: { id: string; props: { fold: CalloutFold } }): boolean {
-  const { fold } = block.props;
+export function calloutOpen(block: { id: string; props: { fold: string } }): boolean {
+  const fold = calloutFoldOf(block.props.fold);
   if (fold === "none") {
     return true;
   }
@@ -92,7 +94,9 @@ export const calloutBlock = createReactBlockSpec(calloutBlockConfig, {
     return <div ref={contentRef} className="callout-text" />;
   },
   renderFrame: function CalloutFrame({ block, editor, slotRef }) {
-    const { kind, title, fold } = block.props;
+    const { title } = block.props;
+    const kind = calloutKindOf(block.props.kind);
+    const fold = calloutFoldOf(block.props.fold);
     const [, redraw] = useReducer((count: number) => count + 1, 0);
     const open = calloutOpen(block);
     const editable = useEditorPage().editable;

@@ -124,6 +124,12 @@ too, by its path, and tests the crate against an editor with the same schema. A 
 in an editor without one of these blocks would lose it, as y-prosemirror deletes what the
 schema lacks.
 
+BlockNote does not hold a prop to the values its schema lists: pasted HTML or another client
+can give a callout any `kind` or `fold`. The editor and the server both read another of
+Obsidian's names for a kind, in any case, as that kind, any other `kind` as `note`, and a
+`fold` that is none of the three as `none`, so such a callout shows, exports and is searched as
+that, with its children.
+
 ## The model
 
 The crate's `Document` is a list of `Block`s, each with an optional id, its type with that

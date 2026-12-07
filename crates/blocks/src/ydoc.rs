@@ -647,13 +647,16 @@ pub(crate) fn read_kind<T: ReadTxn>(
                 view_id: attrs.optional_string("viewId")?,
             },
         },
+        // As the editor shows a callout of a kind or fold its schema lacks, which pasted HTML
+        // or another client may give it: another of Obsidian's names for a kind as that kind,
+        // any other as a note, and a fold that is none of the three as one that does not fold.
         "callout" => BlockKind::Callout {
             props: CalloutProps {
-                kind: CalloutKind::parse(&attrs.string("kind", CalloutKind::Note.as_str())?)
-                    .ok_or_else(|| attrs.invalid("kind"))?,
+                kind: CalloutKind::from_type(&attrs.string("kind", CalloutKind::Note.as_str())?)
+                    .unwrap_or_default(),
                 title: attrs.string("title", "")?,
                 fold: CalloutFold::parse(&attrs.string("fold", CalloutFold::None.as_str())?)
-                    .ok_or_else(|| attrs.invalid("fold"))?,
+                    .unwrap_or_default(),
             },
             content: inline()?,
         },
@@ -1639,24 +1642,53 @@ mod tests {
             .with_id("e"),
         ]);
         assert_eq!(round_trip(&document), document);
+    }
 
-        for (attribute, value) in [("kind", "tldr"), ("fold", "shut")] {
+    #[test]
+    fn a_callout_of_a_kind_or_fold_the_schema_lacks_reads_as_the_editor_shows_it() {
+        // Another of Obsidian's names reads as the kind it names, and a name nobody gives a
+        // kind as a note; a fold that is none of the three, as one that does not fold.
+        let cases = [
+            ("tldr", "open", CalloutKind::Abstract, CalloutFold::Open),
+            (
+                "Warning",
+                "closed",
+                CalloutKind::Warning,
+                CalloutFold::Closed,
+            ),
+            ("x", "shut", CalloutKind::Note, CalloutFold::None),
+        ];
+        for (kind, fold, read_kind, read_fold) in cases {
             let doc = Doc::with_client_id(1);
             let fragment = fragment(&doc);
             {
                 let mut txn = doc.transact_mut();
                 let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
                 let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                container.insert_attribute(&mut txn, "id", "c");
                 let element = container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
-                element.insert_attribute(&mut txn, attribute, value);
+                element.insert_attribute(&mut txn, "kind", kind);
+                element.insert_attribute(&mut txn, "fold", fold);
+                let children = container.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+                let child = children.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                child.insert_attribute(&mut txn, "id", "p");
+                child.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
             }
-            assert_eq!(
-                read_doc(&doc),
-                Err(ReadError::InvalidAttribute {
-                    node: "callout",
-                    attribute,
+            let expected = Document::new(vec![
+                Block::new(BlockKind::Callout {
+                    props: CalloutProps {
+                        kind: read_kind,
+                        title: String::new(),
+                        fold: read_fold,
+                    },
+                    content: Vec::new(),
                 })
-            );
+                .with_id("c")
+                .with_children(vec![Block::paragraph("").with_id("p")]),
+            ]);
+            assert_eq!(read_doc(&doc), Ok(expected.clone()), "{kind} {fold}");
+            let lenient = read_lenient(&doc.transact(), &fragment);
+            assert_eq!((lenient.document, lenient.dropped), (expected, 0));
         }
     }
 

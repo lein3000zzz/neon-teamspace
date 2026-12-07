@@ -53,6 +53,42 @@ export const calloutFolds = ["none", "open", "closed"] as const;
 
 export type CalloutFold = (typeof calloutFolds)[number];
 
+/** Obsidian's other names for callout kinds, each with the kind it names; neon-blocks has the same. */
+const calloutAliases = new Map<string, CalloutKind>([
+  ["summary", "abstract"],
+  ["tldr", "abstract"],
+  ["hint", "tip"],
+  ["important", "tip"],
+  ["check", "success"],
+  ["done", "success"],
+  ["help", "question"],
+  ["faq", "question"],
+  ["caution", "warning"],
+  ["attention", "warning"],
+  ["fail", "failure"],
+  ["missing", "failure"],
+  ["error", "danger"],
+  ["cite", "quote"],
+]);
+
+/**
+ * The kind a callout shows as, whatever its `kind` holds: BlockNote does not
+ * check a prop's value against its `values` when it reads pasted HTML or
+ * another client's change, so the editor and neon-blocks both read another
+ * of Obsidian's names for a kind, in any case, as that kind, and anything
+ * else as a note.
+ */
+export function calloutKindOf(value: unknown): CalloutKind {
+  const name = typeof value === "string" ? value.toLowerCase() : "";
+  const known = calloutKinds.find((kind) => kind === name);
+  return known ?? calloutAliases.get(name) ?? "note";
+}
+
+/** How a callout folds, whatever its `fold` holds: as one that does not, unless it is one of the three. */
+export function calloutFoldOf(value: unknown): CalloutFold {
+  return calloutFolds.find((fold) => fold === value) ?? "none";
+}
+
 /**
  * A callout: a box of one of Obsidian's kinds, with an optional title, which
  * may fold. Its content is its text, and its children are inside it.
