@@ -164,7 +164,17 @@ export const calloutBlock = createReactBlockSpec(calloutBlockConfig, {
               onChange={(next) => change({ title: next })}
             />
           ) : (
-            <span className="callout-title">{title === "" ? name : title}</span>
+            <span className="callout-title">
+              {title === "" ? (
+                name
+              ) : (
+                <>
+                  {/* The kind shows by its icon and colours, which a screen reader cannot. */}
+                  <span className="sr-only">{name}: </span>
+                  {title}
+                </>
+              )}
+            </span>
           )}
           {fold !== "none" && (
             <button

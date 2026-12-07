@@ -510,6 +510,33 @@ describe("the live editor", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Roadmap" })).toBeInTheDocument();
   });
 
+  it("names a callout's kind to a reader who only views the page", async () => {
+    fakeWorkspaces({ role: "member" });
+    fakePages({
+      pages: [
+        page(
+          { id: PAGE_IDS.roadmap, title: "Roadmap", teamspace: TEAMSPACE_IDS.open, access: "view" },
+          "a0",
+        ),
+      ],
+    });
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      callout("block-1", { kind: "warning", title: "Mind the gap", fold: "none" }, "Careful"),
+    ]);
+    renderApp(PATH);
+
+    expect(await content()).toHaveAttribute("contenteditable", "false");
+    const region = within(await screen.findByRole("region", { name: "Page content" }));
+    await waitFor(() => expect(region.getByText("Mind the gap")).toBeInTheDocument());
+    // The kind is in the title's text, for those who cannot see its icon and colours.
+    expect(region.getByText("Mind the gap")).toHaveTextContent("Warning: Mind the gap");
+    expect(region.getByText("Warning:")).toHaveClass("sr-only");
+    expect(region.queryByRole("button", { name: /^Callout:/ })).toBeNull();
+  });
+
   it("names the others who have the page open", async () => {
     fakeWorkspaces();
     fakePages();
