@@ -1916,7 +1916,7 @@ async fn a_listing_comes_in_parts_and_from_its_cursor_lists_what_changed_since(p
             Err(PageError::InvalidInput(_))
         ));
     }
-    for bad in ["", "not a cursor", "12.nothex", "-1.0123456789abcdef"] {
+    for bad in ["", "not a cursor", "12.nothex", "-1.aaaabbbbccccdddd"] {
         assert!(matches!(
             t.h.pages
                 .list_pages(

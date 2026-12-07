@@ -279,7 +279,7 @@ mod tests {
     fn progress(since: Option<i64>, rows: bool) -> Progress {
         Progress {
             began: 7_310,
-            access: "0123456789abcdef".to_owned(),
+            access: "aaaabbbbccccdddd".to_owned(),
             since,
             rows,
             last: None,
@@ -303,9 +303,9 @@ mod tests {
         }
         assert_eq!(
             progress(Some(7_000), true).continuation(last),
-            "7310.0123456789abcdef.7000.rows.0193a5b2-0000-7000-8000-0000000000a1"
+            "7310.aaaabbbbccccdddd.7000.rows.0193a5b2-0000-7000-8000-0000000000a1"
         );
-        assert_eq!(progress(None, false).cursor(), "7310.0123456789abcdef");
+        assert_eq!(progress(None, false).cursor(), "7310.aaaabbbbccccdddd");
     }
 
     #[test]
@@ -314,30 +314,30 @@ mod tests {
         for bad in [
             String::new(),
             "7310".to_owned(),
-            "7310.0123456789abcdef.all.pages".to_owned(),
-            format!("7310.0123456789abcdef.all.pages.{id}.more"),
-            format!("x.0123456789abcdef.all.pages.{id}"),
-            format!("-1.0123456789abcdef.all.pages.{id}"),
-            format!("7310.0123456789ABCDEF.all.pages.{id}"),
+            "7310.aaaabbbbccccdddd.all.pages".to_owned(),
+            format!("7310.aaaabbbbccccdddd.all.pages.{id}.more"),
+            format!("x.aaaabbbbccccdddd.all.pages.{id}"),
+            format!("-1.aaaabbbbccccdddd.all.pages.{id}"),
+            format!("7310.AAAABBBBCCCCDDDD.all.pages.{id}"),
             format!("7310.0123.all.pages.{id}"),
-            format!("7310.0123456789abcdef.some.pages.{id}"),
-            format!("7310.0123456789abcdef.all.rowz.{id}"),
-            format!("7310.0123456789abcdef.all.pages.nope"),
-            format!("99999999999999999999.0123456789abcdef.all.pages.{id}"),
+            format!("7310.aaaabbbbccccdddd.some.pages.{id}"),
+            format!("7310.aaaabbbbccccdddd.all.rowz.{id}"),
+            format!("7310.aaaabbbbccccdddd.all.pages.nope"),
+            format!("99999999999999999999.aaaabbbbccccdddd.all.pages.{id}"),
             "1".repeat(MAX_TOKEN + 1),
         ] {
             assert!(Progress::resume(&bad).is_err(), "{bad:?}");
         }
         assert_eq!(
-            read_cursor("7310.0123456789abcdef").ok(),
-            Some((7_310, "0123456789abcdef".to_owned()))
+            read_cursor("7310.aaaabbbbccccdddd").ok(),
+            Some((7_310, "aaaabbbbccccdddd".to_owned()))
         );
         for bad in [
             "",
             "7310",
             "7310.",
-            ".0123456789abcdef",
-            "+7.0123456789abcdef",
+            ".aaaabbbbccccdddd",
+            "+7.aaaabbbbccccdddd",
             "7310.xyz",
         ] {
             assert!(read_cursor(bad).is_err(), "{bad:?}");
