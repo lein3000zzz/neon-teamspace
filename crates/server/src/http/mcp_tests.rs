@@ -364,6 +364,7 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
     assert_eq!(me["workspace"]["id"], ws.as_str());
     assert_eq!(me["workspace"]["role"], "member");
     assert_eq!(me["scopes"], json!(["read", "write"]));
+    assert_eq!(me["markdown_dialect"], 1);
     let me = ada_client.ok("whoami", json!({})).await;
     assert_eq!(me["identity"]["kind"], "human");
     assert_eq!(me["identity"]["display_name"], "ada");

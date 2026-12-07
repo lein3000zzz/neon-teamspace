@@ -2084,7 +2084,7 @@ export interface paths {
         };
         /**
          * Whom the request acts as
-         * @description Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.
+         * @description Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, how far an OAuth token reaches, and the version of the markdown pages are read and written in. Unlike `/account`, it answers every credential, an agent's token too.
          */
         get: operations["whoami"];
         put?: never;
@@ -6409,6 +6409,14 @@ export interface components {
             credential: components["schemas"]["CredentialKind"];
             /** @description A person, or an agent or integration with the person it acts for. */
             identity: components["schemas"]["Person"];
+            /**
+             * Format: int32
+             * @description The version of the markdown pages are read and written in, which grows by one
+             *     whenever the same markdown comes to mean something else: a client that keeps pages
+             *     as markdown and knows an older one should read them again, or stop writing.
+             * @example 1
+             */
+            markdown_dialect: number;
             /** @description A session has every scope its role allows; a token, its own. */
             scopes: components["schemas"]["Scope"][];
             workspace?: components["schemas"]["BoundWorkspace"] | null;

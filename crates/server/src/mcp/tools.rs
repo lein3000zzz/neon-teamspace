@@ -218,7 +218,7 @@ pub(crate) const TOOLS: [Spec; 26] = [
         description: "Whom this connection acts as: the identity, a person or an agent with the \
                       person it acts for, its scopes, and the workspace it works in with its \
                       role there, or, on a connection to several, its access: list_workspaces \
-                      names them.",
+                      names them; and markdown_dialect, the version of the pages' markdown.",
         offered: Offer::Every,
         writes: false,
         destructive: false,

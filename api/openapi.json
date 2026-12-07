@@ -10950,7 +10950,7 @@
           "account"
         ],
         "summary": "Whom the request acts as",
-        "description": "Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.",
+        "description": "Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, how far an OAuth token reaches, and the version of the markdown pages are read and written in. Unlike `/account`, it answers every credential, an agent's token too.",
         "operationId": "whoami",
         "responses": {
           "200": {
@@ -25929,7 +25929,8 @@
         "required": [
           "identity",
           "credential",
-          "scopes"
+          "scopes",
+          "markdown_dialect"
         ],
         "properties": {
           "access": {
@@ -25949,6 +25950,13 @@
           "identity": {
             "$ref": "#/components/schemas/Person",
             "description": "A person, or an agent or integration with the person it acts for."
+          },
+          "markdown_dialect": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version of the markdown pages are read and written in, which grows by one\nwhenever the same markdown comes to mean something else: a client that keeps pages\nas markdown and knows an older one should read them again, or stop writing.",
+            "example": 1,
+            "minimum": 0
           },
           "scopes": {
             "type": "array",

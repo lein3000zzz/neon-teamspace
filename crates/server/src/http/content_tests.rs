@@ -474,6 +474,12 @@ async fn recent_pages_and_whom_a_request_acts_as(pool: PgPool) {
     assert_eq!(me.body["identity"]["display_name"], "dee");
     assert_eq!(me.body["credential"], "session");
     assert_eq!(me.body["workspace"], Value::Null);
+    // Whatever the credential, the version of the markdown pages are read and written in.
+    assert_eq!(me.body["markdown_dialect"], 1);
+    assert_eq!(
+        me.body["markdown_dialect"],
+        neon_blocks::markdown::MARKDOWN_DIALECT
+    );
 
     // A token bound to the workspace, as a member; an agent's, as the agent of its owner.
     let made = t
@@ -505,6 +511,7 @@ async fn recent_pages_and_whom_a_request_acts_as(pool: PgPool) {
     assert_eq!(me.body["identity"]["owner"]["display_name"], "cy");
     assert_eq!(me.body["workspace"]["role"], "member");
     assert_eq!(me.body["scopes"], json!(["read", "write"]));
+    assert_eq!(me.body["markdown_dialect"], 1);
 }
 
 /// A limiter that refuses every edit of pages' content.
