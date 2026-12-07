@@ -815,10 +815,11 @@ async fn a_file_sent_again_with_its_client_ref_is_kept_once(pool: PgPool) {
         count
     };
 
-    let first = keyed("image", "shot-1", "diagram.png", &png()).await;
+    let first = keyed("image", "shot-1", "C:\\shots\\diagram.png", &png()).await;
     assert_eq!(first.status, StatusCode::CREATED, "{}", first.json());
+    assert_eq!(first.json()["name"], "diagram.png");
     assert!(first.headers.get("idempotent-replayed").is_none());
-    let again = keyed("image", "shot-1", "diagram.png", &png()).await;
+    let again = keyed("image", "shot-1", "C:\\shots\\diagram.png", &png()).await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.json());
     assert_eq!(
         again

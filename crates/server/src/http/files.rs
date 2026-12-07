@@ -343,9 +343,16 @@ pub(super) async fn upload_file(
         }
         ClientRefClaim::Answered { status, body } => {
             let first: Json = serde_json::from_slice(&body).map_err(|_| ApiError::internal())?;
+            let media = first
+                .get("content_type")
+                .and_then(Json::as_str)
+                .and_then(domain::MediaType::parse)
+                .ok_or_else(ApiError::internal)?;
             let again = sent_file(&state, request).await?;
+            // The name as the first upload kept it, cleaned of a path and the like.
             let same = again.as_ref().is_some_and(|(name, sha256)| {
-                first.get("name").and_then(Json::as_str) == Some(name.as_str())
+                first.get("name").and_then(Json::as_str)
+                    == Some(domain::clean_name(name, media).as_str())
                     && first.get("sha256").and_then(Json::as_str) == Some(sha256.as_str())
             });
             if !same {
