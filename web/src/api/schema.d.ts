@@ -2671,7 +2671,7 @@ export interface paths {
         };
         /**
          * List a workspace's pages
-         * @description Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, when its title, icon, cover, style or place changed, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.
+         * @description Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, `updated_at`, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page: compare each with what is held, as `updated_at` does not move with a trash, a restore or a move of a page above. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.
          */
         get: operations["list_workspace_pages"];
         put?: never;
@@ -4666,7 +4666,9 @@ export interface components {
             trashed_at?: string | null;
             /**
              * Format: date-time
-             * @description When its title, icon, cover, style or place last changed.
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
              */
             updated_at: string;
         };
@@ -5054,7 +5056,9 @@ export interface components {
             trashed_with?: string | null;
             /**
              * Format: date-time
-             * @description When its title, icon, cover, style or place last changed.
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
              */
             updated_at: string;
             /** Format: uuid */
@@ -6062,7 +6066,9 @@ export interface components {
             title: string;
             /**
              * Format: date-time
-             * @description When its title, icon, cover, style or place last changed.
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
              */
             updated_at: string;
         };

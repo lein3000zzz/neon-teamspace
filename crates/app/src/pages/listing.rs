@@ -2,11 +2,12 @@
 //! caller may see, in the trash or not, flat, in the order of their ids, a part at a time;
 //! and, from a cursor an earlier listing gave, only the pages changed since.
 //!
-//! Each page comes with when its title, icon, cover, style or place last changed, the
-//! number of its document's latest change, and when it went to the trash, so a client finds
-//! renames, moves, trashes and edits without reading each page. Whom a page shows to is the
-//! rules' to say, as for every read: the candidates come from the store, and the rules keep
-//! those the caller may see, an agent only what its owner sees too.
+//! Each page comes with its place and title, `updated_at`, the number of its document's
+//! latest change, and when it went to the trash, so a client that compares each of them with
+//! what it holds finds renames, moves, trashes and edits without reading each page:
+//! `updated_at` alone does not move with a trash, a restore or a move of a page above. Whom a
+//! page shows to is the rules' to say, as for every read: the candidates come from the store,
+//! and the rules keep those the caller may see, an agent only what its owner sees too.
 //!
 //! A cursor names the oldest transaction running as the listing began, as
 //! [`oldest_running`](neon_store::pages::oldest_running) gives it, and what decides which

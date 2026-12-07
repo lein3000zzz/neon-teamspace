@@ -44,7 +44,9 @@ pub struct TreePage {
     pub icon: Option<String>,
     /// How many pages are under it, out of the trash, rows left out.
     pub child_count: i64,
-    /// When its title, icon, cover, style or place last changed.
+    /// When its title, icon, cover or style last changed, or it moved, and for a row its
+    /// values, for a database its properties and views; not with a trash, a restore, a move
+    /// of a page above it, or fresh positions given to its siblings.
     pub updated_at: OffsetDateTime,
     /// The number of its document's latest change, which grows with every change to it.
     pub content_seq: i64,

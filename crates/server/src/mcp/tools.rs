@@ -589,8 +589,9 @@ pub(crate) const TOOLS: [Spec; 26] = [
         description: concat!(
             "Every page and database of the workspace this connection sees, flat, those in the \
              trash too (with trashed_at), a part at a time: pass `next` back as `after`. Each \
-             has its place, title, updated_at, when its title, icon, style or place last \
-             changed, and content_seq, which grows whenever its content changes. With \
+             has its place, title, updated_at and content_seq, which grows whenever its \
+             content changes: compare each with what you hold, as updated_at does not move \
+             with a trash, a restore or a move of a page above. With \
              changed_since, the `cursor` an earlier list_pages gave, only the pages changed \
              since; when complete is true it lists every page instead, as after a change to \
              what you may see. rows: true lists databases' rows too.",

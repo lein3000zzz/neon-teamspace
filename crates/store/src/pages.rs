@@ -815,7 +815,9 @@ pub struct TreeNode {
     pub icon: Option<String>,
     /// How many of its subpages are out of the trash, rows left out.
     pub child_count: i64,
-    /// When its title, icon, cover, style or place last changed.
+    /// When its title, icon, cover or style last changed, or it moved, and for a row its
+    /// values, for a database its properties and views; not with a trash, a restore, a move
+    /// of a page above it, or fresh positions given to its siblings.
     pub updated_at: OffsetDateTime,
     /// The number of its document's latest change; see
     /// [`content_seq`](crate::documents::content_seq).

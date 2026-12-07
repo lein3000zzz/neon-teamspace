@@ -187,8 +187,9 @@ out of the trash answers `403 forbidden`. Once a page has been in the trash for
 
 Three routes list pages as a tree, each page then the pages under it, siblings in order.
 Each entry has the page's id, `parent_id`, place, title and icon, `child_count`, the number
-of pages under it out of the trash, `access`, `updated_at`, when its title, icon, cover,
-style or place last changed, and `content_seq`, the number of its content's latest change.
+of pages under it out of the trash, `access`, `updated_at`, when its title, icon, cover or
+style last changed or it moved, or for a database its properties and views, and
+`content_seq`, the number of its content's latest change.
 `content_seq` grows whenever the content changes, and only then, a moment after the change
 is made; a page whose content never changed since it was made has 0.
 
@@ -221,8 +222,11 @@ as `changed_since` to a later listing gets only the pages changed since this one
 page changes with its title, icon, cover, style, place, trash or content, a row with its
 values too, and a database with its properties and views. A change to a property that
 rewrites the rows' values, a new type, an option removed or the property deleted, changes
-those rows as well. Such a listing may give a page again that did not change, and gives some it gave
-already: compare `updated_at` and `content_seq` with what is held.
+those rows as well. Such a listing may give a page again that did not change: compare each
+listed field with what is held, `parent_id`, `teamspace_id` or `owner_id`, `position`,
+`title`, `icon`, `trashed_at` and `content_seq`. `updated_at` alone misses some changes: it
+does not move with a trash, a restore, a move of a page above, or fresh positions given to a
+page's siblings when their keys grow long.
 
 `complete` says whether a listing holds every page the caller sees. It is true without
 `changed_since`, and also with it once what decides which pages the caller sees changed
