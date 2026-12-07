@@ -322,7 +322,10 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       properties with their values. Images are `![name](url)` and other files \
                       `:::file [name](url)`, `:::video` or `:::audio`; a url \
                       /api/v1/files/{id} is a file kept on this server, which GET with the same \
-                      token reads. Upload one with POST /api/v1/pages/{id}/files. A database \
+                      token reads. Upload one with POST /api/v1/pages/{id}/files. A callout is \
+                      a quote opening `> [!kind] Title`, a highlight `==text==`, and another \
+                      page shown in this one `![[Title]]{page:<id>}`; written `![[Title]]` \
+                      alone, it shows the one page of that title you see. A database \
                       itself has no body: use get_database and query_database. With \
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
@@ -1582,12 +1585,23 @@ async fn create_page(
     given: CreatePageArguments,
 ) -> Result<Json, ToolError> {
     let at = location(given.parent_id, given.teamspace_id, given.private)?;
+    let workspace_id = new_page_workspace(
+        s,
+        principal,
+        given.workspace_id,
+        given.parent_id,
+        given.teamspace_id,
+    )
+    .await?;
     let content = match &given.markdown {
-        Some(markdown) => s
-            .sync
-            .first_snapshot(&read_markdown(markdown)?)
-            .await
-            .map_err(refused)?,
+        Some(markdown) => {
+            let mut document = read_markdown(markdown)?;
+            s.pages
+                .resolve_embeds(principal, workspace_id, &mut document.blocks)
+                .await
+                .map_err(refused)?;
+            s.sync.first_snapshot(&document).await.map_err(refused)?
+        }
         None => None,
     };
     let new = NewPage {
@@ -1598,14 +1612,6 @@ async fn create_page(
         content,
     };
     let placement = given.placement.map(Into::into).unwrap_or_default();
-    let workspace_id = new_page_workspace(
-        s,
-        principal,
-        given.workspace_id,
-        given.parent_id,
-        given.teamspace_id,
-    )
-    .await?;
     let created = s
         .pages
         .create_page(principal, workspace_id, at, placement, new)

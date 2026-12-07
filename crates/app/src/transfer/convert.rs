@@ -9,8 +9,8 @@
 
 use neon_blocks::markdown::{from_markdown, to_markdown};
 use neon_blocks::{
-    Block, BlockKind, Document, HeadingProps, Inline, TableCell, TableContent, TableProps,
-    TableRow, TextProps,
+    Block, BlockKind, Document, EmbedProps, HeadingProps, Inline, TableCell, TableContent,
+    TableProps, TableRow, TextProps,
 };
 use std::collections::HashMap;
 
@@ -64,6 +64,35 @@ fn parse_entry(entry: Entry, deadline: Deadline) -> Result<Parsed, TransferError
         path: entry.path,
         folder: entry.folder,
     })
+}
+
+/// The titles the pages' blocks embed pages by alone, `![[Title]]`, each once, in the order
+/// they first come.
+pub(super) fn embed_titles(pages: &[Parsed]) -> Vec<String> {
+    let mut titles: Vec<String> = Vec::new();
+    preorder(pages, &mut |page| {
+        if let Some(document) = &page.document {
+            for title in neon_blocks::embeds::embed_titles(&document.blocks) {
+                if !titles.contains(&title) {
+                    titles.push(title);
+                }
+            }
+        }
+    });
+    titles
+}
+
+/// Turns each paragraph of the pages that embeds a page by title alone into an embed of the
+/// page `found` has for the title in lower case, when it has one.
+pub(super) fn resolve_embeds(pages: &mut [Parsed], found: &HashMap<String, EmbedProps>) {
+    for page in pages {
+        if let Some(document) = &mut page.document {
+            neon_blocks::embeds::resolve_embeds(&mut document.blocks, &mut |title| {
+                found.get(&title.to_lowercase()).cloned()
+            });
+        }
+        resolve_embeds(&mut page.children, found);
+    }
 }
 
 /// A file of an upload a page shows.

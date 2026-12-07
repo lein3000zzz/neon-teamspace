@@ -1636,3 +1636,81 @@ async fn an_append_to_a_page_deleted_as_it_is_logged_is_not_found(pool: PgPool) 
     );
     sync.shutdown().await;
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer_sees(
+    pool: PgPool,
+) {
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let workspace =
+        t.h.pages
+            .page(&t.ada, t.page)
+            .await
+            .expect("read")
+            .page
+            .workspace_id;
+    let page = |location: Location, title: &str| {
+        let h = &t.h;
+        let ada = &t.ada;
+        let title = title.to_owned();
+        async move {
+            h.pages
+                .create_page(
+                    ada,
+                    workspace,
+                    location,
+                    Placement::Last,
+                    NewPage {
+                        title,
+                        ..NewPage::default()
+                    },
+                )
+                .await
+                .expect("created")
+                .page
+        }
+    };
+    let roadmap = page(Location::Under(t.page), "Roadmap").await;
+    page(Location::Under(t.page), "Twice").await;
+    page(Location::Under(t.page), "twice").await;
+    // Ada's own private page, which Dee may not see.
+    page(Location::Private, "Secret").await;
+
+    sync.edit(
+        &t.dee,
+        t.page,
+        append(
+            "![[Roadmap]]\n\n![[ROADMAP|the plan]]\n\n![[Twice]]\n\n![[Secret]]\n\n\
+             ![[Nowhere]]\n\nText ![[Roadmap]]\n",
+        ),
+        None,
+    )
+    .await
+    .expect("edited");
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    let embed = neon_blocks::BlockKind::Embed {
+        props: neon_blocks::EmbedProps {
+            page_id: roadmap.id.to_string(),
+            title: "Roadmap".to_owned(),
+        },
+    };
+    let kinds: Vec<_> = document
+        .blocks
+        .iter()
+        .map(|block| block.kind.clone())
+        .collect();
+    let text = |text: &str| Block::paragraph(text).kind;
+    assert_eq!(
+        kinds,
+        [
+            embed.clone(),
+            embed,
+            text("![[Twice]]"),
+            text("![[Secret]]"),
+            text("![[Nowhere]]"),
+            text("Text ![[Roadmap]]"),
+        ]
+    );
+    sync.shutdown().await;
+}

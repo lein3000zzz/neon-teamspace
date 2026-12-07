@@ -8,8 +8,9 @@
 //! the editor writes, so the server can export, import and index pages, and apply edits to a
 //! live document. [`markdown`] converts a `Document` to and from GitHub-flavoured markdown,
 //! with a small extension for blocks markdown has no syntax for. [`diff`] compares two
-//! versions of a document block by block, for a page's history, and [`anchors`] finds where
-//! the ranges of text inline threads of comments are on stand in a document.
+//! versions of a document block by block, for a page's history, [`anchors`] finds where
+//! the ranges of text inline threads of comments are on stand in a document, and [`embeds`]
+//! finds the pages markdown embeds by title alone, for the server to name.
 //!
 //! Like `neon-domain`, it does no I/O and has no async code.
 
@@ -17,6 +18,7 @@ mod align;
 pub mod anchors;
 pub mod diff;
 pub mod edit;
+pub mod embeds;
 mod files;
 mod ids;
 mod inline;

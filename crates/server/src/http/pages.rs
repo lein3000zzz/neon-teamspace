@@ -369,7 +369,9 @@ pub struct CreatePage {
     summary = "Create a page",
     description = "Under a page the caller edits, at the top of a teamspace they are in, or as \
                    one of their private pages, which guests have none of. The caller edits it. \
-                   It starts with the content of `markdown`, if any. Nothing goes under a \
+                   It starts with the content of `markdown`, if any, where a paragraph that \
+                   is `![[Title]]` alone embeds the one page of that title the caller sees. \
+                   Nothing goes under a \
                    database or a row: a database's subpages are its rows, added at \
                    `/databases/{id}/rows`.",
     params(("id" = Uuid, Path, description = "The workspace's id.")),
@@ -395,10 +397,12 @@ pub(super) async fn create_page(
     let location = location(body.parent_id, body.teamspace_id, body.private)?;
     let content = match &body.markdown {
         Some(markdown) => {
+            let mut document = super::content::read_markdown(markdown)?;
             state
-                .sync
-                .first_snapshot(&super::content::read_markdown(markdown)?)
-                .await?
+                .pages
+                .resolve_embeds(&principal, id, &mut document.blocks)
+                .await?;
+            state.sync.first_snapshot(&document).await?
         }
         None => None,
     };

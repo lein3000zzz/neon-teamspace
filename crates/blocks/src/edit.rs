@@ -119,6 +119,18 @@ impl Edit {
         }
     }
 
+    /// The blocks it writes, if any.
+    pub fn blocks_mut(&mut self) -> Option<&mut Vec<Block>> {
+        match self {
+            Self::Append { blocks }
+            | Self::InsertAfter { blocks, .. }
+            | Self::ReplaceRange { blocks, .. }
+            | Self::ReplaceBody { blocks }
+            | Self::Restore { blocks } => Some(blocks),
+            Self::FindReplace { .. } => None,
+        }
+    }
+
     /// A short name, for logs and metric labels.
     pub fn name(&self) -> &'static str {
         match self {

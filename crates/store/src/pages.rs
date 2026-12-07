@@ -617,12 +617,46 @@ pub async fn titled_for(
     text: &str,
     limit: i64,
 ) -> sqlx::Result<Vec<Uuid>> {
-    let pattern = format!(
-        "%{}%",
-        text.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let pattern = format!("%{}%", like_escaped(text));
+    titled_like(executor, workspace_id, user_id, guest, &pattern, limit).await
+}
+
+/// As [`titled_for`], those whose titles are `title`, ignoring case.
+pub async fn titled_exactly_for(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    guest: bool,
+    title: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<Uuid>> {
+    titled_like(
+        executor,
+        workspace_id,
+        user_id,
+        guest,
+        &like_escaped(title),
+        limit,
+    )
+    .await
+}
+
+/// Text that `ILIKE ... ESCAPE '\'` matches as it is.
+fn like_escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// As [`titled_for`], those whose titles match the `ILIKE` pattern.
+async fn titled_like(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    guest: bool,
+    pattern: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar!(
         r#"WITH RECURSIVE shared (id, depth) AS (
                SELECT s.page_id, 0 FROM page_shares s

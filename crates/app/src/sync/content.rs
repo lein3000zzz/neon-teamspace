@@ -176,12 +176,14 @@ impl SyncService {
     /// Makes `edits` to a page's blocks, in order, all or none, through its live document,
     /// which opens for them if nobody has the page open, on the [`revision`] `base` when
     /// one is given; edits that may remove blocks need it. They count as the principal's
-    /// change of the page, and against their rate of edits.
+    /// change of the page, and against their rate of edits. A paragraph of theirs that
+    /// embeds a page by title alone, `![[Title]]`, embeds the page of that title the
+    /// principal sees: see [`PageService::resolve_embeds`](crate::pages::PageService::resolve_embeds).
     pub async fn edit(
         &self,
         principal: &Principal,
         page_id: Uuid,
-        edits: Vec<Edit>,
+        mut edits: Vec<Edit>,
         base: Option<String>,
     ) -> Result<Edited, ContentError> {
         self.observe("edit", async {
@@ -198,6 +200,12 @@ impl SyncService {
                 .within_nodes(nodes)
                 .map_err(ContentError::TooManyNodes)?;
             let view = self.editable(principal, page_id).await?;
+            for blocks in edits.iter_mut().filter_map(Edit::blocks_mut) {
+                self.inner
+                    .pages
+                    .resolve_embeds(principal, view.page.workspace_id, blocks)
+                    .await?;
+            }
             let parts: Vec<&'static str> = edits.iter().map(Edit::name).collect();
             let made = self
                 .apply(

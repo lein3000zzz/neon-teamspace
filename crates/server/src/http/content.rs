@@ -243,7 +243,10 @@ pub(crate) async fn page_markdown(
     description = "Its blocks as markdown, each block's id on a line of its own before it, \
                    `<!-- block <id> -->`, which the edits name, and for a row its properties \
                    with their values; and the revision they are at, which an edit replacing \
-                   blocks names as its base. A database has no body of its own: read its rows.",
+                   blocks names as its base. The markdown is Neon's dialect, version 2: \
+                   GitHub-flavoured markdown with callouts, highlights and page embeds as \
+                   Obsidian writes them, and Obsidian's math and wikilinks kept as written. A \
+                   database has no body of its own: read its rows.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     responses(
         (status = OK, description = "The page and its markdown.", body = PageMarkdown),
@@ -276,9 +279,11 @@ pub(super) async fn get_markdown(
                    markdown shows. replace_range and replace_body need base, the revision the \
                    markdown they were made from was read at: once the page is at another, they \
                    are refused, as they would remove what was added or changed since. Editing \
-                   needs edit access to the page, out of the trash. A page holds at most 16 \
-                   MiB. Each user has 100 edits at once, through this route and MCP together, \
-                   then two a second.",
+                   needs edit access to the page, out of the trash. A paragraph that is \
+                   `![[Title]]` alone embeds the one page of that title out of the trash the \
+                   caller sees in the workspace, its case aside, and stays text otherwise. A \
+                   page holds at most 16 MiB. Each user has 100 edits at once, through this \
+                   route and MCP together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(

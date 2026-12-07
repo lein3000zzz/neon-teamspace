@@ -11,7 +11,9 @@
 //!   markdown, as blocks, for the first snapshot of its document. Other files of a zip that
 //!   a page's blocks or the links of its text lead to by a relative path become files of
 //!   the first page that shows them, as uploads do, their links the files' paths; the rest
-//!   are left out, and the answer lists them.
+//!   are left out, and the answer lists them. A paragraph that is `![[Title]]` alone embeds
+//!   the one page of that title the caller sees in the workspace before the import, as an
+//!   edit's does, and stays text otherwise.
 //! - **Exporting** writes a page's markdown file, its title as its first heading; a zip of a
 //!   page's file and those of the pages under it, each page's in the folder of the page it
 //!   is under; or a zip of a teamspace's pages. Content comes from the live document when
@@ -391,6 +393,16 @@ impl TransferService {
                     Ok((contents, parsed))
                 })
                 .await?;
+                let mut parsed = parsed;
+                let titles = convert::embed_titles(&parsed);
+                if !titles.is_empty() {
+                    let found = self
+                        .inner
+                        .pages
+                        .embedded_pages(&ticket.principal, ticket.workspace_id, &titles)
+                        .await?;
+                    convert::resolve_embeds(&mut parsed, &found);
+                }
                 let links = convert::links(&parsed, &contents.files);
                 let prepared = self
                     .import_files(&ticket, &bytes, &mut contents, links, deadline, &hold)

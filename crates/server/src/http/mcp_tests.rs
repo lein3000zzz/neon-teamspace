@@ -2376,6 +2376,62 @@ async fn the_tools_refuse_markdown_nested_deeper_than_blocks_may(pool: PgPool) {
     finish(&state, server).await;
 }
 
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_tools_read_and_write_callouts_highlights_and_embeds(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let ws = t.workspace.clone();
+    let general = general(&t.ada, &ws).await;
+    let roadmap = page(&t, "Roadmap", "Goals").await;
+    let embed = format!("![[Roadmap]]{{page:{roadmap}}}");
+
+    // Over the API, a page made with markdown embeds the page its title names.
+    let host = page(&t, "Host", "![[Roadmap]]\n\n![[Nowhere]]").await;
+    let read = t.ada.get(&format!("/api/v1/pages/{host}/markdown")).await;
+    assert_eq!(
+        plain(read.body["markdown"].as_str().expect("markdown")).trim(),
+        format!("{embed}\n\n![[Nowhere]]")
+    );
+
+    let (token, _) = agent_of(&t.cy, &ws, "Scout").await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+    let made = client
+        .ok(
+            "create_page",
+            json!({
+                "teamspace_id": general,
+                "title": "Notes",
+                "markdown": "> [!TIP]+ Remember\n> ==this== and $\\{x\\}$\n\n![[roadmap|the plan]]",
+            }),
+        )
+        .await;
+    assert_eq!(
+        plain(made["markdown"].as_str().expect("markdown")).trim(),
+        format!("> [!tip]+ Remember\n> ==this== and $\\{{x\\}}$\n\n{embed}")
+    );
+    let notes = made["page"]["id"].as_str().expect("an id").to_owned();
+    client
+        .ok(
+            "edit_page",
+            json!({"page_id": notes, "operations": [
+                {"op": "append", "markdown": "![[Roadmap]]\n\n> [!faq]- Why\n> Because"},
+            ]}),
+        )
+        .await;
+    let read = client.ok("read_page", json!({"page_id": notes})).await;
+    assert_eq!(
+        plain(read["markdown"].as_str().expect("markdown")).trim(),
+        format!(
+            "> [!tip]+ Remember\n> ==this== and $\\{{x\\}}$\n\n{embed}\n\n{embed}\n\n\
+             > [!question]- Why\n> Because"
+        )
+    );
+    client.close().await;
+    finish(&state, server).await;
+}
+
 /// Sends `body` to `/mcp` as it is, with `headers` alone.
 async fn exact(
     app: &Router,
