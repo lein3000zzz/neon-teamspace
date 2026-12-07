@@ -1,6 +1,6 @@
 ---
 title: Databases
-description: Databases and their rows, properties and views, querying them, moving cards across a board, unique ids, following changes live, and exports, with the API for all of it.
+description: Databases and their rows, properties and views, querying them, changing values where they are as read, moving cards across a board, unique ids, following changes live, and exports, with the API for all of it.
 ---
 
 A database is a page whose subpages are its **rows**. Each row is a page of its own, with a
@@ -87,7 +87,9 @@ curl -X POST "$NEON/api/v1/workspaces/$WORKSPACE/databases" \
 A new database has two properties, `Name`, its title, and `Status`, with the options Not
 started, In progress and Done, and two views, `Table` and `Board`, a board grouped by
 status. The answer, and `GET /api/v1/databases/{id}`, hold its page, its properties and its
-views, each with its id.
+views, each with its id. Each property has its `type`, and a select, multi-select or status
+its options with their ids. Each view has its `layout`, and the property it groups by in
+`group`. A client keeping a copy of the database reads this, then queries the rows.
 
 ## Properties
 
@@ -143,11 +145,16 @@ curl -X POST "$NEON/api/v1/databases/$DATABASE/rows" \
 
 A row answers with its `values` by property id, its `title`, its `number` and `unique_id`,
 its `position` among the rows, who made and last changed it and when, and `access`, what the
-caller may do with it. `GET /api/v1/rows/{id}` reads one.
+caller may do with it. `updated_at` is when its title, values, icon or place last changed,
+`content_updated_at` when its body did, and `last_edited_at` the later of the two. A row read
+or changed on its own also has its
+[etags](#values-someone-changed-meanwhile). `GET /api/v1/rows/{id}` reads one.
 
 `PATCH /api/v1/rows/{id}` changes values: those it names, `null` clearing one, and no others.
 Values are plain data rather than a live document: of two changes to one property, the last
-wins, and two people changing different properties of a row at once both keep theirs.
+wins, and two people changing different properties of a row at once both keep theirs. A
+change that names the values it expects to find is refused instead of overwriting one changed
+since, as [the next section](#values-someone-changed-meanwhile) describes.
 Changes to a row's values are checked against the schema as it is when they are saved:
 while one is saved, changes to the schema wait for it, and it for them. Computed properties
 take no value, and a value its property does not take answers `400 invalid_input`. A person
@@ -155,6 +162,52 @@ value names members of the workspace: someone a change adds who is not one answe
 `400 invalid_input`, while people a row names already stay as they are, members or not, until
 a change takes them off. A row's values take at most **64 KiB** together, as JSON: a change
 that would make them larger answers `409 limit_reached`.
+
+### Values someone changed meanwhile
+
+A client that keeps a copy of rows, such as one that syncs them with files, should change a
+value only while it is still the one it read. Otherwise it overwrites what someone changed
+meanwhile. Each property of a row has an **etag** for this: a short hash of its value as
+`values` gives it. A property without a value has the etag of no value. The etag stays the
+same as long as the value does, so the same value written in another form keeps it, such as
+an option by name rather than by id, or a moment at another offset. Renaming the property or
+one of its options keeps it too.
+
+Etags hash what the caller sees. A guest gets the etag of no value for a person property.
+Someone who sees a row through its own share alone gets the title's etag alone.
+
+- `GET /api/v1/rows/{id}` has `etags` by property id, and so do the answers to adding,
+  changing, moving and claiming a row.
+- `GET /api/v1/pages/{id}/markdown` of a row and MCP's `read_page` give each property its
+  `etag`.
+- A query with `"etags": true` has them on every row. Without it, rows leave them out.
+
+`PATCH /api/v1/rows/{id}` and `PATCH /api/v1/databases/{id}/rows/NW-42` take `expect`, the
+etag each property should be at, by property id or name. A property in `expect` need not be
+among `values`; the server checks it all the same.
+
+```sh
+curl -X PATCH "$NEON/api/v1/rows/$ROW" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"values": {"Status": "Done", "Points": 5},
+       "expect": {"Status": "kq3Hn0Wv1bQyXl2s", "Points": "N7m1cTq0d6ZkV2aR"}}'
+```
+
+When every property `expect` names is at its etag, the change goes through as any other.
+When one is not, someone changed it since it was read. By default nothing changes, and the
+answer is `409 property_conflict`. Its error lists each such property in `conflicts`, with
+its `id`, `name` and `type`, and its `value` and `etag` now.
+
+With `"partial": true`, the other properties' values change and the conflicting ones keep
+theirs. The answer is then the row with its new etags, and its `conflicts` lists the
+properties left alone. If every value the change sets is among them, the server writes
+nothing. It holds the row's values and its page from the check to the write, so it also
+catches a rename made meanwhile through the page's own route. An `expect` that names a
+property the database lacks, or names one twice, answers `400 invalid_input`.
+
+The answer to a `PATCH` always has `conflicts`, empty when there were none. MCP's
+`update_row` takes `expect` and `partial` too, and its refusal carries `conflicts` in the
+error.
 
 ### Numbers and unique ids
 
@@ -252,7 +305,8 @@ lists the `groups` with how many rows passed the filter in each, the hidden ones
 rows are left out. A row naming two people is in both their groups, once in each.
 
 `limit` is 1 to 1000 rows, 100 unless set, and `next` is where the next part starts: pass it
-back as `after`. A cursor is a place in the answer, which is worked out afresh for each part,
+back as `after`. `"etags": true` adds each row's
+[etags](#values-someone-changed-meanwhile). A cursor is a place in the answer, which is worked out afresh for each part,
 so rows that change between two parts may move between them. `utc_offset_minutes` is the
 caller's offset from UTC, which days are told at: what `today` is, and which day a moment
 falls on.

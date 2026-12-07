@@ -225,7 +225,7 @@ and is answered `forbidden`.
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `read_page` | `page_id`; `version_id` | The page, its blocks as markdown with their ids, and the `revision` they are at; for a row, its `properties`, each with `id`, `name`, `type`, `value` as rows give it, and `text` as people read it. With `version_id`, that version of the page instead, read-only, its `markdown` and `blocks`, with no revision to edit from, for an agent that may edit the page. |
+| `read_page` | `page_id`; `version_id` | The page, its blocks as markdown with their ids, and the `revision` they are at; for a row, its `properties`, each with `id`, `name`, `type`, `value` as rows give it, `text` as people read it, and its `etag`, which `update_row` takes in `expect`. With `version_id`, that version of the page instead, read-only, its `markdown` and `blocks`, with no revision to edit from, for an agent that may edit the page. |
 | `list_versions` | `page_id`; `limit` 1 to 100, `after` | The page's [history](/docs/guides/history/), the latest first: each version's `id`, when its latest change was made, its `authors`, and how many blocks they `added`, `changed` and `removed`. Only for an agent that may edit the page, as its owner may; one that only views it is answered `forbidden`. |
 | `create_page` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `title`, `icon`, `markdown`, `placement` | Makes the page, its content the blocks of `markdown`, and answers as `read_page` does. |
 | `edit_page` | `page_id`, `operations`, `base` | Makes the operations, in order, all or none; see [Editing](#editing-a-page). |
@@ -255,11 +255,11 @@ with `inline` and `embed` adds that line at the end of the parent page; without 
 | Tool | Arguments | What it does |
 |---|---|---|
 | `get_database` | `database_id` | Its page, properties, each with `id`, `name`, `type` and options, and views, each with its filter, sorts and grouping. |
-| `query_database` | `database_id`; `view_id`, `filter`, `sorts`, `limit` 1 to 1000, `after`, `utc_offset_minutes` | Its rows, as a view has them or with a filter and sorts of the caller's, a part at a time. `next` passed as `after` gives the next part. |
+| `query_database` | `database_id`; `view_id`, `filter`, `sorts`, `limit` 1 to 1000, `after`, `utc_offset_minutes`, `etags` | Its rows, as a view has them or with a filter and sorts of the caller's, a part at a time. `next` passed as `after` gives the next part. With `etags: true`, each row has its properties' etags. |
 | `create_database` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `inline`, `embed`, `title`, `icon`, `placement` | Makes one with a `Name`, a `Status` and two views; inline under `parent_id`, with `embed` its block at the end of that page. |
 | `add_property` | `database_id`, `name`, `type`; `options`, `number_format`, `currency`, `prefix`, `placement` | Adds a property, as the [databases reference](/docs/reference/databases/) lists the types, such as a person property for a board an agent claims tasks on. |
 | `create_row` | `database_id`; `values`, `placement` | Adds a row with its values. |
-| `update_row` | `row_id`, or `database_id` and `unique_id`; `values` | Sets the values named; `null` clears one. |
+| `update_row` | `row_id`, or `database_id` and `unique_id`; `values`, `expect`, `partial` | Sets the values named; `null` clears one. With `expect`, only where each property it names is still at the etag it names; see [Values someone changed meanwhile](/docs/guides/databases/#values-someone-changed-meanwhile). |
 | `claim_task` | `row_id`, or `database_id` and `unique_id`; `person_property` | Claims the row; see [Claiming a task](#claiming-a-task). |
 
 Values name properties by id or name, and options by name or id. A title, text or URL is a
