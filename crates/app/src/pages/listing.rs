@@ -322,7 +322,7 @@ mod tests {
             format!("7310.0123.all.pages.{id}"),
             format!("7310.aaaabbbbccccdddd.some.pages.{id}"),
             format!("7310.aaaabbbbccccdddd.all.rowz.{id}"),
-            format!("7310.aaaabbbbccccdddd.all.pages.nope"),
+            "7310.aaaabbbbccccdddd.all.pages.nope".to_owned(),
             format!("99999999999999999999.aaaabbbbccccdddd.all.pages.{id}"),
             "1".repeat(MAX_TOKEN + 1),
         ] {
