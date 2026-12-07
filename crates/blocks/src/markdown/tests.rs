@@ -5,10 +5,10 @@ use super::{
 };
 use crate::inline::{Marks, Piece, to_inline, to_pieces};
 use crate::model::{
-    Block, BlockKind, CheckListItemProps, CodeBlockProps, DatabaseProps, Document, FileProps,
-    HeadingProps, ImageProps, Inline, Link, Mention, MentionKind, NumberedListItemProps,
-    QuoteProps, StyledText, Styles, TableCell, TableCellProps, TableContent, TableProps, TableRow,
-    TextAlignment, TextProps,
+    Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps, CodeBlockProps,
+    DatabaseProps, Document, EmbedProps, FileProps, HIGHLIGHT_COLOR, HeadingProps, ImageProps,
+    Inline, Link, Mention, MentionKind, NumberedListItemProps, QuoteProps, StyledText, Styles,
+    TableCell, TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps,
 };
 
 fn text(text: &str) -> Vec<Inline> {
@@ -117,7 +117,7 @@ fn headings() {
             heading(3, "C# and # signs #", false),
             heading(6, "Six", false),
         ]),
-        "# One\n\n### C# and \\# signs \\#\n\n###### Six\n",
+        "# One\n\n### C# and # signs \\#\n\n###### Six\n",
     );
 }
 
@@ -218,7 +218,7 @@ fn escapes() {
     both_ways(
         &document,
         "\\# not a heading\n\n\\- not a list\n\n2024\\. a year\n\n\
-         \\*stars\\* \\_under\\_ snake_case \\[brackets\\] \\<tag> a\\\\b \\~tilde\\~ AT\\&T\n\n\
+         \\*stars\\* \\_under\\_ snake_case [brackets] \\<tag> a\\\\b \\~tilde\\~ AT\\&T\n\n\
          \\:::toggle not a toggle\n\n\\:::\n\n&#32; leading and trailing &#32;\n",
     );
 }
@@ -589,6 +589,9 @@ fn char_marks(content: &[Inline]) -> Vec<(char, Marks)> {
                 marks.styles.bold = false;
                 marks.styles.italic = false;
                 marks.styles.strike = false;
+                if marks.styles.background_color.as_deref() == Some(HIGHLIGHT_COLOR) {
+                    marks.styles.background_color = None;
+                }
             }
             (c, marks)
         })
@@ -1172,4 +1175,464 @@ fn comments_read_as_inline_content_alone() {
         vec![link("https://example.com", "a link"), plain(" first")]
     );
     assert!(inline_from_markdown("").is_empty());
+}
+
+fn highlight() -> Styles {
+    Styles {
+        background_color: Some(HIGHLIGHT_COLOR.into()),
+        ..Styles::default()
+    }
+}
+
+fn callout(kind: CalloutKind, title: &str, fold: CalloutFold, content: Vec<Inline>) -> Block {
+    Block::new(BlockKind::Callout {
+        props: CalloutProps {
+            kind,
+            title: title.into(),
+            fold,
+        },
+        content,
+    })
+}
+
+fn quote(content: &str) -> Block {
+    Block::new(BlockKind::Quote {
+        props: QuoteProps::default(),
+        content: text(content),
+    })
+}
+
+fn embed(page_id: &str, title: &str) -> Block {
+    Block::new(BlockKind::Embed {
+        props: EmbedProps {
+            page_id: page_id.into(),
+            title: title.into(),
+        },
+    })
+}
+
+/// Reads markdown, and checks that writing what it read gives the same markdown back.
+#[track_caller]
+fn kept(markdown: &str) -> Document {
+    let read = from_markdown(markdown);
+    assert_eq!(to_markdown(&read), markdown, "written back");
+    read
+}
+
+#[test]
+fn obsidian_syntax_comes_back_as_it_was_written() {
+    let markdown = "#tag at the start, and a #tag later\n\n\
+         Math $\\frac{a}{b}$ and $\\{x\\}$, and $$\\sum_{i=1}^n i$$ too\n\n\
+         Links [[Note]], [[Note|an alias]], [[Note#Heading]] and [[Note^block]], an image \
+         ![[diagram.png]]\n\n\
+         A footnote[^1] and a block ^block-id\n\n\
+         [^1]: The note.\n\n\
+         A %%comment%% stays, 100% and a=b too\n\n\
+         - [/] a task Obsidian marks in progress\n\n\
+         Prices: $5 and $10\n";
+    let read = kept(markdown);
+    assert_eq!(
+        read.blocks[1],
+        paragraph(text(
+            "Math $\\frac{a}{b}$ and $\\{x\\}$, and $$\\sum_{i=1}^n i$$ too"
+        ))
+    );
+    assert_eq!(
+        read.blocks[2],
+        paragraph(text(
+            "Links [[Note]], [[Note|an alias]], [[Note#Heading]] and [[Note^block]], an image \
+             ![[diagram.png]]"
+        ))
+    );
+}
+
+#[test]
+fn text_that_would_read_as_the_dialect_is_escaped() {
+    let document = doc(vec![
+        paragraph(text("a == b, a==b and ==not a highlight==")),
+        paragraph(text("=")),
+        paragraph(text("$x$ costs $5")),
+        paragraph(text(
+            "[link](https://example.com) and [[x]](y) and ![alt](x.png)",
+        )),
+        paragraph(text(
+            "![[Title]]{page:0193a5b2-0000-7000-8000-0000000000a1}",
+        )),
+        paragraph(text("[ref]: https://example.com")),
+        bullet("[x] not a task"),
+        bullet("[ ]"),
+        quote("[!note] not a callout"),
+        heading(2, "Ends in #", false),
+        heading(2, "#tag in a heading", false),
+    ]);
+    let markdown = to_markdown(&document);
+    assert_eq!(
+        markdown,
+        "a \\== b, a\\==b and \\==not a highlight\\==\n\n\
+         \\=\n\n\
+         $x$ costs \\$5\n\n\
+         \\[link\\](https://example.com) and [[x]](y) and !\\[alt\\](x.png)\n\n\
+         !\\[\\[Title\\]\\]{page:0193a5b2-0000-7000-8000-0000000000a1}\n\n\
+         \\[ref\\]: https://example.com\n\n\
+         - \\[x\\] not a task\n\
+         - \\[ \\]\n\n\
+         > \\[!note\\] not a callout\n\n\
+         ## Ends in \\#\n\n\
+         ## #tag in a heading\n"
+    );
+    assert_eq!(from_markdown(&markdown), document);
+}
+
+#[test]
+fn highlights_are_double_equals() {
+    let document = doc(vec![paragraph(vec![
+        styled("plain ", Styles::default()),
+        styled("marked", highlight()),
+        styled(" and ", Styles::default()),
+        styled(
+            "bold",
+            Styles {
+                bold: true,
+                ..highlight()
+            },
+        ),
+        styled(" mid", Styles::default()),
+        styled("word", highlight()),
+        styled("s, ", Styles::default()),
+        styled(
+            "red",
+            Styles {
+                background_color: Some("red".into()),
+                ..Styles::default()
+            },
+        ),
+    ])]);
+    let markdown = to_markdown(&document);
+    assert_eq!(
+        markdown,
+        "plain ==marked== and **==bold==** mid==word==s, red\n"
+    );
+    let read = from_markdown(&markdown);
+    assert_eq!(
+        read,
+        doc(vec![paragraph(vec![
+            styled("plain ", Styles::default()),
+            styled("marked", highlight()),
+            styled(" and ", Styles::default()),
+            styled(
+                "bold",
+                Styles {
+                    bold: true,
+                    ..highlight()
+                },
+            ),
+            styled(" mid", Styles::default()),
+            styled("word", highlight()),
+            styled("s, red", Styles::default()),
+        ])])
+    );
+}
+
+#[test]
+fn highlights_read_as_obsidian_reads_them() {
+    let content = |markdown: &str| match from_markdown(markdown).blocks.as_slice() {
+        [block] => block.kind.inline_content().unwrap_or_default().to_vec(),
+        other => panic!("{markdown}: {other:?}"),
+    };
+    assert_eq!(content("a == b =="), text("a == b =="));
+    assert_eq!(content("\\==a=="), text("==a=="));
+    assert_eq!(content("===a==="), text("===a==="));
+    assert_eq!(content("==a\nb=="), vec![styled("a b", highlight())]);
+    assert_eq!(
+        content("<mark>a</mark> ==`b`=="),
+        vec![
+            styled("a", highlight()),
+            styled(" ", Styles::default()),
+            styled(
+                "b",
+                Styles {
+                    code: true,
+                    ..Styles::default()
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        content("==a **b** [c](https://example.com)=="),
+        vec![
+            styled("a ", highlight()),
+            styled(
+                "b",
+                Styles {
+                    bold: true,
+                    ..highlight()
+                }
+            ),
+            styled(" ", highlight()),
+            Inline::Link(Link {
+                href: "https://example.com".into(),
+                content: vec![StyledText {
+                    text: "c".into(),
+                    styles: highlight(),
+                }],
+            }),
+        ]
+    );
+}
+
+#[test]
+fn callouts_are_obsidians() {
+    let markdown = "> [!note]\n> Just text\n\n\
+         > [!warning]+ Mind the gap\n> First line\\\n> second line\n>\n> - a child\n>\n\
+         > > [!tip]- Nested\n> > Folded\n\n\
+         > [!quote]\n>\n> A child paragraph\n";
+    let document = doc(vec![
+        callout(CalloutKind::Note, "", CalloutFold::None, text("Just text")),
+        callout(
+            CalloutKind::Warning,
+            "Mind the gap",
+            CalloutFold::Open,
+            text("First line\nsecond line"),
+        )
+        .with_children(vec![
+            bullet("a child"),
+            callout(
+                CalloutKind::Tip,
+                "Nested",
+                CalloutFold::Closed,
+                text("Folded"),
+            ),
+        ]),
+        callout(CalloutKind::Quote, "", CalloutFold::None, Vec::new())
+            .with_children(vec![paragraph(text("A child paragraph"))]),
+    ]);
+    both_ways(&document, markdown);
+}
+
+#[test]
+fn callout_types_read_in_any_case_and_by_any_name_obsidian_gives_them() {
+    let kinds = [
+        ("NOTE", CalloutKind::Note),
+        ("summary", CalloutKind::Abstract),
+        ("TLDR", CalloutKind::Abstract),
+        ("hint", CalloutKind::Tip),
+        ("important", CalloutKind::Tip),
+        ("check", CalloutKind::Success),
+        ("done", CalloutKind::Success),
+        ("help", CalloutKind::Question),
+        ("faq", CalloutKind::Question),
+        ("caution", CalloutKind::Warning),
+        ("attention", CalloutKind::Warning),
+        ("fail", CalloutKind::Failure),
+        ("missing", CalloutKind::Failure),
+        ("error", CalloutKind::Danger),
+        ("cite", CalloutKind::Quote),
+    ];
+    for (name, kind) in kinds {
+        let read = from_markdown(&format!("> [!{name}] Title\n> Text"));
+        assert_eq!(
+            read,
+            doc(vec![callout(
+                kind,
+                "Title",
+                CalloutFold::None,
+                text("Text")
+            )]),
+            "{name}"
+        );
+        assert_eq!(
+            to_markdown(&read),
+            format!("> [!{}] Title\n> Text\n", kind.as_str())
+        );
+    }
+    for kind in CalloutKind::ALL {
+        assert_eq!(CalloutKind::parse(kind.as_str()), Some(kind));
+        assert_eq!(CalloutKind::from_type(kind.as_str()), Some(kind));
+    }
+}
+
+#[test]
+fn a_callout_title_is_plain_text_and_other_quotes_stay_quotes() {
+    assert_eq!(
+        from_markdown("> [!info] A **bold** `title` with [a link](https://example.com)"),
+        doc(vec![callout(
+            CalloutKind::Info,
+            "A bold title with a link",
+            CalloutFold::None,
+            Vec::new()
+        )])
+    );
+    let title = "[x] *a* $b$ #c ==d== |e| \\f";
+    let written = to_markdown(&doc(vec![callout(
+        CalloutKind::Bug,
+        title,
+        CalloutFold::None,
+        Vec::new(),
+    )]));
+    assert_eq!(
+        from_markdown(&written),
+        doc(vec![callout(
+            CalloutKind::Bug,
+            title,
+            CalloutFold::None,
+            Vec::new()
+        )]),
+        "{written}"
+    );
+    // A type Neon does not know, an escaped one, and one with something right after it.
+    let custom = kept("> [!custom] Title\n");
+    assert_eq!(custom, doc(vec![quote("[!custom] Title")]));
+    assert_eq!(
+        from_markdown("> \\[!note] Title"),
+        doc(vec![quote("[!note] Title")])
+    );
+    assert_eq!(from_markdown("> [!note]x"), doc(vec![quote("[!note]x")]));
+}
+
+#[test]
+fn embeds_name_the_page_they_show() {
+    let id = "0193a5b2-0000-7000-8000-0000000000a1";
+    both_ways(
+        &doc(vec![
+            embed(id, "Roadmap"),
+            embed(id, "A [title] with | and \\"),
+            embed("", ""),
+        ]),
+        &format!(
+            "![[Roadmap]]{{page:{id}}}\n\n\
+             ![[A \\[title\\] with \\| and \\\\]]{{page:{id}}}\n\n\
+             ![[]]{{page:}}\n"
+        ),
+    );
+    // Without a page, it is the wikilink it is written as.
+    assert_eq!(
+        kept("![[Roadmap]]\n\n![[Roadmap|alias]]\n"),
+        doc(vec![
+            paragraph(text("![[Roadmap]]")),
+            paragraph(text("![[Roadmap|alias]]")),
+        ])
+    );
+    // Among the lines of a paragraph, it is a block of its own.
+    assert_eq!(
+        from_markdown(&format!("Before\n![[Roadmap]]{{page:{id}}}\nafter")),
+        doc(vec![
+            paragraph(text("Before")),
+            embed(id, "Roadmap"),
+            paragraph(text("after")),
+        ])
+    );
+    assert_eq!(
+        from_markdown(&format!("![[Roadmap]]{{page:{id}}} and more")),
+        doc(vec![paragraph(text(&format!(
+            "![[Roadmap]]{{page:{id}}} and more"
+        )))])
+    );
+}
+
+#[test]
+fn math_wikilinks_and_brackets_are_escaped_where_they_would_not_read_back() {
+    let document = doc(vec![
+        paragraph(vec![Inline::Link(Link {
+            href: "https://example.com".into(),
+            content: vec![StyledText {
+                text: "[[inside]] a link".into(),
+                styles: Styles::default(),
+            }],
+        })]),
+        paragraph(text("$a{$ and $b$")),
+        Block::new(BlockKind::Table {
+            props: TableProps::default(),
+            content: TableContent {
+                column_widths: vec![None],
+                header_rows: Some(1),
+                header_cols: None,
+                rows: vec![TableRow {
+                    cells: vec![TableCell {
+                        content: text("[[a|b]] $c|d$"),
+                        props: TableCellProps::default(),
+                    }],
+                }],
+            },
+        }),
+    ]);
+    let markdown = to_markdown(&document);
+    assert_eq!(from_markdown(&markdown), document, "{markdown}");
+    assert_eq!(to_markdown(&from_markdown(&markdown)), markdown);
+}
+
+#[test]
+fn generated_obsidian_text_survives_in_every_block_that_holds_text() {
+    const WORDS: [&str; 34] = [
+        "word", " ", "=", "==", "$", "$x$", "$$", "{", "}", "[[", "]]", "[[N]]", "[", "]", "[^1]",
+        "^id", "%%", "#", "#tag", "|", "\\", "\\{", "!", "[!note]", "[ ]", ":", "(x)", "*", "_",
+        "`", "~", "<", "&x", "1.",
+    ];
+    let blocks: [fn(Vec<Inline>) -> Block; 5] = [
+        paragraph,
+        |content| {
+            Block::new(BlockKind::Heading {
+                props: HeadingProps::default(),
+                content,
+            })
+        },
+        |content| {
+            Block::new(BlockKind::BulletListItem {
+                props: TextProps::default(),
+                content,
+            })
+        },
+        |content| {
+            Block::new(BlockKind::Quote {
+                props: QuoteProps::default(),
+                content,
+            })
+        },
+        |content| callout(CalloutKind::Info, "", CalloutFold::None, content),
+    ];
+    let mut rng = Lcg(11);
+    for case in 0..4000 {
+        let mut pieces = Vec::new();
+        for _ in 0..1 + rng.next(5) {
+            let mut marks = Marks::default();
+            marks.styles.bold = rng.next(4) == 0;
+            marks.styles.italic = rng.next(5) == 0;
+            marks.styles.code = rng.next(10) == 0;
+            if rng.next(3) == 0 {
+                marks.styles.background_color = Some(HIGHLIGHT_COLOR.into());
+            }
+            if rng.next(6) == 0 {
+                marks.link = Some("https://example.com/".into());
+            }
+            let mut text = String::new();
+            for _ in 0..1 + rng.next(4) {
+                text.push_str(WORDS[rng.next(WORDS.len() as u64) as usize]);
+            }
+            pieces.push(Piece::Text { text, marks });
+            if rng.next(12) == 0 {
+                pieces.push(Piece::Break);
+            }
+        }
+        let content = to_inline(pieces);
+        let block = blocks[rng.next(blocks.len() as u64) as usize](content.clone());
+        let heading = matches!(block.kind, BlockKind::Heading { .. });
+        let document = doc(vec![block]);
+        let markdown = to_markdown(&document);
+        let read = from_markdown(&markdown);
+        let read_content = match read.blocks.as_slice() {
+            [block] => block.kind.inline_content().unwrap_or_default().to_vec(),
+            other => panic!("case {case}: {markdown:?} read as {other:?}"),
+        };
+        let expected = char_marks(&content);
+        let actual = char_marks(&read_content);
+        if heading {
+            // A heading is one line: its breaks are `<br>`, which read back as breaks too.
+            assert_eq!(actual.len(), expected.len(), "case {case}: {markdown:?}");
+        }
+        assert_eq!(actual, expected, "case {case}: {markdown:?}");
+        assert_eq!(
+            to_markdown(&read),
+            markdown,
+            "case {case}: stable after one pass"
+        );
+    }
 }

@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 
 use neon_blocks::markdown::{from_markdown, to_markdown, to_markdown_with_ids};
 use neon_blocks::{
-    Block, BlockKind, Document, FileProps, ImageProps, Inline, Link, SequentialIds, StyledText,
-    TableCell, TableCellProps, TextAlignment, fragment, read_doc, replace,
+    Block, BlockKind, Document, FileProps, HIGHLIGHT_COLOR, ImageProps, Inline, Link,
+    SequentialIds, StyledText, TableCell, TableCellProps, TextAlignment, fragment, read_doc,
+    replace,
 };
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
@@ -267,6 +268,10 @@ fn the_fixtures_cover_every_block_type_and_style() {
                     (s.code, "code"),
                     (s.text_color.is_some(), "textColor"),
                     (s.background_color.is_some(), "backgroundColor"),
+                    (
+                        s.background_color.as_deref() == Some(HIGHLIGHT_COLOR),
+                        "highlight",
+                    ),
                 ] {
                     if on {
                         styles.insert(style);
@@ -291,6 +296,8 @@ fn the_fixtures_cover_every_block_type_and_style() {
         "audio",
         "file",
         "database",
+        "callout",
+        "embed",
     ]);
     let all_styles = BTreeSet::from([
         "bold",
@@ -300,6 +307,7 @@ fn the_fixtures_cover_every_block_type_and_style() {
         "code",
         "textColor",
         "backgroundColor",
+        "highlight",
         "link",
         "mention",
     ]);
@@ -348,6 +356,7 @@ fn view(blocks: &[Block]) -> Vec<Block> {
                 | BlockKind::NumberedListItem { .. }
                 | BlockKind::CheckListItem { .. }
                 | BlockKind::ToggleListItem { .. }
+                | BlockKind::Callout { .. }
         ) || matches!(&block.kind, BlockKind::Heading { props, .. } if props.is_toggleable);
         let kind = view_kind(&block.kind);
         let empty = matches!(&kind, BlockKind::Paragraph { content, .. } if content.is_empty());
@@ -363,12 +372,15 @@ fn view(blocks: &[Block]) -> Vec<Block> {
     out
 }
 
-/// Runs without colours, merged where they differed only in colour.
+/// Runs without colours, but for the highlight's background, merged where they differed only
+/// in colour.
 fn view_inline(content: &[Inline]) -> Vec<Inline> {
     let strip = |text: &StyledText| {
         let mut text = text.clone();
         text.styles.text_color = None;
-        text.styles.background_color = None;
+        if text.styles.background_color.as_deref() != Some(HIGHLIGHT_COLOR) {
+            text.styles.background_color = None;
+        }
         text
     };
     let colourless: Vec<Inline> = content
@@ -475,6 +487,21 @@ fn view_kind(kind: &BlockKind) -> BlockKind {
                 caption: props.caption.clone(),
                 ..FileProps::default()
             };
+        }
+        BlockKind::Callout { props, content } => {
+            props.title = props
+                .title
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            *content = view_inline(content);
+        }
+        BlockKind::Embed { props } => {
+            props.title = props
+                .title
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
         }
         BlockKind::CodeBlock { .. } | BlockKind::Divider { .. } | BlockKind::Database { .. } => {}
     }

@@ -27,11 +27,11 @@ mod ydoc;
 
 pub use ids::{IdSource, SequentialIds};
 pub use model::{
-    AudioProps, Block, BlockKind, CheckListItemProps, CodeBlockProps, DEFAULT_COLOR,
-    DEFAULT_LANGUAGE, DatabaseProps, Document, FileProps, HeadingProps, ImageProps, Inline, Link,
-    Mention, MentionKind, MentionProps, NoProps, NumberedListItemProps, QuoteProps, StyledText,
-    Styles, TableCell, TableCellProps, TableContent, TableProps, TableRow, TextAlignment,
-    TextProps, nodes,
+    AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
+    CodeBlockProps, DEFAULT_COLOR, DEFAULT_LANGUAGE, DatabaseProps, Document, EmbedProps,
+    FileProps, HIGHLIGHT_COLOR, HeadingProps, ImageProps, Inline, Link, Mention, MentionKind,
+    MentionProps, NoProps, NumberedListItemProps, QuoteProps, StyledText, Styles, TableCell,
+    TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps, nodes,
 };
 pub use ydoc::{
     AppendRefused, Deadline, FRAGMENT, Lenient, MAX_WALK, MentionItem, NotADocument, ReadError,

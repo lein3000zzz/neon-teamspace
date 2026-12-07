@@ -51,7 +51,8 @@ impl BlockKind {
             | Self::NumberedListItem { content, .. }
             | Self::CheckListItem { content, .. }
             | Self::ToggleListItem { content, .. }
-            | Self::Quote { content, .. } => vec![content],
+            | Self::Quote { content, .. }
+            | Self::Callout { content, .. } => vec![content],
             Self::Table { content, .. } => content
                 .rows
                 .iter_mut()

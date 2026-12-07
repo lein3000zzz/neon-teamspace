@@ -46,10 +46,10 @@ use yrs::{
 use crate::ids::IdSource;
 use crate::inline::{Marks, Piece, to_inline, to_pieces};
 use crate::model::{
-    AudioProps, Block, BlockKind, CheckListItemProps, CodeBlockProps, DEFAULT_COLOR, DatabaseProps,
-    Document, FileProps, HeadingProps, ImageProps, Inline, Mention, MentionKind, NoProps,
-    NumberedListItemProps, QuoteProps, TableCell, TableCellProps, TableContent, TableProps,
-    TableRow, TextAlignment, TextProps,
+    AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
+    CodeBlockProps, DEFAULT_COLOR, DatabaseProps, Document, EmbedProps, FileProps, HeadingProps,
+    ImageProps, Inline, Mention, MentionKind, NoProps, NumberedListItemProps, QuoteProps,
+    TableCell, TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps,
 };
 
 /// The name of the `XmlFragment` that holds a page's blocks, which the web app passes to
@@ -647,13 +647,29 @@ pub(crate) fn read_kind<T: ReadTxn>(
                 view_id: attrs.optional_string("viewId")?,
             },
         },
+        "callout" => BlockKind::Callout {
+            props: CalloutProps {
+                kind: CalloutKind::parse(&attrs.string("kind", CalloutKind::Note.as_str())?)
+                    .ok_or_else(|| attrs.invalid("kind"))?,
+                title: attrs.string("title", "")?,
+                fold: CalloutFold::parse(&attrs.string("fold", CalloutFold::None.as_str())?)
+                    .ok_or_else(|| attrs.invalid("fold"))?,
+            },
+            content: inline()?,
+        },
+        "embed" => BlockKind::Embed {
+            props: EmbedProps {
+                page_id: attrs.string("pageId", "")?,
+                title: attrs.string("title", "")?,
+            },
+        },
         _ => return Err(ReadError::UnknownBlock(name.to_owned())),
     })
 }
 
 /// The block type's name, if it is one of the schema's.
 fn static_name(name: &str) -> Option<&'static str> {
-    const NAMES: [&str; 15] = [
+    const NAMES: [&str; 17] = [
         "paragraph",
         "heading",
         "bulletListItem",
@@ -669,6 +685,8 @@ fn static_name(name: &str) -> Option<&'static str> {
         "audio",
         "file",
         "database",
+        "callout",
+        "embed",
     ];
     NAMES.into_iter().find(|known| *known == name)
 }
@@ -1102,6 +1120,16 @@ pub(crate) fn write_kind(txn: &mut TransactionMut<'_>, element: &XmlElementRef, 
         BlockKind::Database { props } => {
             attrs.set("databaseId", props.database_id.as_str());
             attrs.optional_string("viewId", props.view_id.as_deref());
+        }
+        BlockKind::Callout { props, content } => {
+            attrs.set("kind", props.kind.as_str());
+            attrs.set("title", props.title.as_str());
+            attrs.set("fold", props.fold.as_str());
+            write_inline(txn, element, content);
+        }
+        BlockKind::Embed { props } => {
+            attrs.set("pageId", props.page_id.as_str());
+            attrs.set("title", props.title.as_str());
         }
     }
 }
@@ -1581,12 +1609,55 @@ mod tests {
             let mut txn = doc.transact_mut();
             let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
             let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
-            container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+            container.push_back(&mut txn, XmlElementPrelim::empty("column"));
         }
         assert_eq!(
             read_doc(&doc),
-            Err(ReadError::UnknownBlock("callout".into()))
+            Err(ReadError::UnknownBlock("column".into()))
         );
+    }
+
+    #[test]
+    fn callouts_and_embeds_hold_their_props_in_attributes() {
+        let document = Document::new(vec![
+            Block::new(BlockKind::Callout {
+                props: CalloutProps {
+                    kind: CalloutKind::Warning,
+                    title: "Mind the gap".into(),
+                    fold: CalloutFold::Closed,
+                },
+                content: Inline::plain("Its text"),
+            })
+            .with_id("c")
+            .with_children(vec![Block::paragraph("inside").with_id("p")]),
+            Block::new(BlockKind::Embed {
+                props: EmbedProps {
+                    page_id: "0193a5b2-0000-7000-8000-0000000000a1".into(),
+                    title: "Roadmap".into(),
+                },
+            })
+            .with_id("e"),
+        ]);
+        assert_eq!(round_trip(&document), document);
+
+        for (attribute, value) in [("kind", "tldr"), ("fold", "shut")] {
+            let doc = Doc::with_client_id(1);
+            let fragment = fragment(&doc);
+            {
+                let mut txn = doc.transact_mut();
+                let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+                let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                let element = container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+                element.insert_attribute(&mut txn, attribute, value);
+            }
+            assert_eq!(
+                read_doc(&doc),
+                Err(ReadError::InvalidAttribute {
+                    node: "callout",
+                    attribute,
+                })
+            );
+        }
     }
 
     #[test]
@@ -1649,8 +1720,8 @@ mod tests {
                 .expect("a group");
             // An unknown block between the two, and one under the first.
             let unknown = group.insert(&mut txn, 1, XmlElementPrelim::empty(BLOCK_CONTAINER));
-            let callout = unknown.push_back(&mut txn, XmlElementPrelim::empty("callout"));
-            let nested = callout.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+            let column = unknown.push_back(&mut txn, XmlElementPrelim::empty("column"));
+            let nested = column.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
             nested.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
             let first = group
                 .get(&txn, 0)

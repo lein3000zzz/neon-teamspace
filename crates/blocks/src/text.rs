@@ -13,9 +13,10 @@ pub(crate) fn mentions_in(content: &[Inline]) -> impl Iterator<Item = &Mention> 
 
 impl Document {
     /// The document's words without markup, for full-text search: each block's text on lines
-    /// of its own, children after their parent, table cells separated by tabs, and the names
-    /// and captions of images and files. Link targets, colours and other props are left out,
-    /// and so are database blocks, which only name a database.
+    /// of its own, children after their parent, table cells separated by tabs, the names and
+    /// captions of images and files, and a callout's title before its text. Link targets,
+    /// colours and other props are left out, and so are database blocks and embeds, which only
+    /// name a database or a page.
     pub fn plain_text(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         for block in self.walk() {
@@ -40,7 +41,12 @@ impl Document {
                 BlockKind::File { props } => {
                     lines.extend([props.name.clone(), props.caption.clone()]);
                 }
-                BlockKind::Divider { .. } | BlockKind::Database { .. } => {}
+                BlockKind::Callout { props, content } => {
+                    lines.extend([props.title.clone(), plain_text(content)]);
+                }
+                BlockKind::Divider { .. }
+                | BlockKind::Database { .. }
+                | BlockKind::Embed { .. } => {}
                 kind => lines.extend(kind.inline_content().map(plain_text)),
             }
         }
@@ -80,7 +86,41 @@ impl Inline {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{Block, BlockKind, DatabaseProps, Document, ImageProps};
+    use crate::model::{
+        Block, BlockKind, CalloutKind, CalloutProps, DatabaseProps, Document, EmbedProps,
+        ImageProps, Inline, Mention, MentionKind,
+    };
+
+    #[test]
+    fn callouts_give_their_title_and_text_and_embeds_nothing() {
+        let document = Document::new(vec![
+            Block::new(BlockKind::Callout {
+                props: CalloutProps {
+                    kind: CalloutKind::Tip,
+                    title: "Shortcut".into(),
+                    ..CalloutProps::default()
+                },
+                content: [
+                    Inline::plain("Ask "),
+                    vec![Inline::Mention(Mention::new(
+                        MentionKind::User,
+                        "u1",
+                        "Ada",
+                    ))],
+                ]
+                .concat(),
+            })
+            .with_children(vec![Block::paragraph("inside")]),
+            Block::new(BlockKind::Embed {
+                props: EmbedProps {
+                    page_id: "0193a5b2-0000-7000-8000-0000000000a1".into(),
+                    title: "Roadmap".into(),
+                },
+            }),
+        ]);
+        assert_eq!(document.plain_text(), "Shortcut\nAsk @Ada\ninside");
+        assert_eq!(document.mentions().len(), 1);
+    }
 
     #[test]
     fn blocks_are_lines_and_children_follow_parents() {

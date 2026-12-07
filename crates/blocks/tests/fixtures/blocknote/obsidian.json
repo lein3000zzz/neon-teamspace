@@ -1,0 +1,191 @@
+[
+  {
+    "id": "block-1",
+    "type": "callout",
+    "props": {
+      "kind": "note",
+      "title": "",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "A note with no title",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-2",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "Mind the gap",
+      "fold": "open"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Folds, and starts ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "open",
+        "styles": {
+          "bold": true
+        }
+      }
+    ],
+    "children": [
+      {
+        "id": "block-3",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "A paragraph inside it",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "block-4",
+        "type": "bulletListItem",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "and a list",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "block-5",
+        "type": "callout",
+        "props": {
+          "kind": "tip",
+          "title": "Nested",
+          "fold": "closed"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "A callout in a callout, folded",
+            "styles": {}
+          }
+        ],
+        "children": []
+      }
+    ]
+  },
+  {
+    "id": "block-6",
+    "type": "callout",
+    "props": {
+      "kind": "quote",
+      "title": "",
+      "fold": "none"
+    },
+    "content": [],
+    "children": [
+      {
+        "id": "block-7",
+        "type": "paragraph",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Only children",
+            "styles": {}
+          }
+        ],
+        "children": []
+      }
+    ]
+  },
+  {
+    "id": "block-8",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Plain, ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "highlighted",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "bold highlighted",
+        "styles": {
+          "bold": true,
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": ", then ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "red",
+        "styles": {
+          "backgroundColor": "red"
+        }
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-9",
+    "type": "embed",
+    "props": {
+      "pageId": "0193a5b2-0000-7000-8000-0000000000a1",
+      "title": "Roadmap"
+    },
+    "children": []
+  },
+  {
+    "id": "block-10",
+    "type": "embed",
+    "props": {
+      "pageId": "",
+      "title": ""
+    },
+    "children": []
+  }
+]
