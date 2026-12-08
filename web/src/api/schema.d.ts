@@ -6578,7 +6578,7 @@ export interface components {
              * @description The version of the markdown pages are read and written in, which grows by one
              *     whenever the same markdown comes to mean something else: a client that keeps pages
              *     as markdown and knows an older one should read them again, or stop writing.
-             * @example 1
+             * @example 2
              */
             markdown_dialect: number;
             /** @description A session has every scope its role allows; a token, its own. */

@@ -34,7 +34,7 @@ pub struct WhoAmI {
     /// The version of the markdown pages are read and written in, which grows by one
     /// whenever the same markdown comes to mean something else: a client that keeps pages
     /// as markdown and knows an older one should read them again, or stop writing.
-    #[schema(example = 1)]
+    #[schema(example = 2)]
     pub markdown_dialect: u32,
 }
 
