@@ -228,9 +228,10 @@ values too, and a database with its properties and views. A change to a property
 rewrites the rows' values, a new type, an option removed or the property deleted, changes
 those rows as well. Such a listing may give a page again that did not change: compare each
 listed field with what is held, `parent_id`, `teamspace_id` or `owner_id`, `position`,
-`title`, `icon`, `trashed_at` and `content_seq`. `updated_at` alone misses some changes: it
-does not move with a trash, a restore, a move of a page above, or fresh positions given to a
-page's siblings when their keys grow long.
+`title`, `icon`, `updated_at`, `trashed_at` and `content_seq`. `updated_at` is how a row's
+values and a database's properties and views show they changed, but it misses others alone:
+it does not move with a trash, a restore, a move of a page above, or fresh positions given to
+a page's siblings when their keys grow long.
 
 `complete` says whether a listing holds every page the caller sees. It is true without
 `changed_since`, and also with it once what decides which pages the caller sees changed
@@ -238,10 +239,10 @@ since the cursor's listing: a share given or removed, a teamspace joined or left
 or a teamspace's new access. A cursor counts only for listings that ask for rows as its own
 did: passed with the other `rows`, it lists every page, so turning rows on brings those
 already there. A cursor of another workspace, or one that tells nothing any more, as after a
-restore from a backup, lists every page too. A page that went out of the
-caller's reach, or was deleted for good, shows only as missing from a complete listing, so a
-client that keeps a copy lists without `changed_since` from time to time, and treats what it
-holds and a complete listing lacks as gone.
+restore from a backup, lists every page too. A page that went out of the caller's reach, or
+was deleted for good, shows only as missing from a complete listing, so a client that keeps a
+copy lists without `changed_since` from time to time, and treats what it holds and a
+complete listing lacks as gone.
 
 [MCP](/docs/guides/agents-over-mcp/#orientation) has the same as `list_pages`.
 

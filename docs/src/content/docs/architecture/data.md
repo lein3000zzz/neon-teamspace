@@ -231,8 +231,7 @@ finds it. [Pages](/docs/guides/pages/#listing-every-page) has the API.
 the request, and its answer once given, for a day: an edit's without the page's markdown,
 which an edit sent again reads anew, so no key keeps a copy of a page. While the request
 runs, it turns the key's other requests away until a deadline past which the request counts
-as lost. The hourly
-cleanup deletes the expired ones. [Sending a request
+as lost. The hourly cleanup deletes the expired ones. [Sending a request
 again](/docs/guides/pages/#sending-a-request-again) has the rules.
 
 ## Comments and the inbox
