@@ -144,33 +144,60 @@ const PREVIEW_STALE_MS = 60 * 1000;
 /** The most characters a preview keeps. */
 export const PREVIEW_LENGTH = 180;
 
+/** The most characters of one line a preview reads. */
+const PREVIEW_LINE = 2000;
+
+/** A preview reads lines until it has this many characters of words. */
+const PREVIEW_READ = 4 * PREVIEW_LENGTH;
+
+/** A preview reads no line that starts past this many characters of the markdown. */
+const PREVIEW_SCAN = 64 * 1024;
+
+const BLOCK_ID_LINE = /^\s*(>\s*)*<!-- block .* -->\s*$/;
+
+/** A line of markdown as plain words. */
+function wordsOf(line: string): string {
+  return line
+    .replace(/^\s*(>\s*)*/, "")
+    .replace(/^\[!\w+\][+-]?\s*/, "")
+    .replace(/^(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|:::\w*\s*|`{3,}.*|~{3,}.*|-{3,}$)/, "")
+    .replace(/!?\[\[([^\][|]*)(\|[^\][]*)?\]\](\{page:[^}]*\})?/g, "$1")
+    .replace(/@?!?\[([^\][]*)\]\([^)]*\)/g, "$1")
+    .replace(/<\/?(u|strong|em|del|mark|br)>/g, " ")
+    .replace(/(?<!\\)(\*\*|\*|~~|==|`)/g, "")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|<>~=$:])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Markdown as the plain words of its first lines, for a preview: without the
  * lines naming blocks, the marks that start blocks, styles' delimiters, link
  * targets and mentions' ids, at most {@link PREVIEW_LENGTH} characters, cut at a
- * word with an ellipsis.
+ * word with an ellipsis. It reads only as much as that takes, at most
+ * {@link PREVIEW_LINE} characters of each line and the lines of the first
+ * {@link PREVIEW_SCAN} characters, so a page of any size or text reads in
+ * little time.
  */
 export function previewOf(markdown: string): string {
-  const text = markdown
-    .split("\n")
-    .filter((line) => !/^\s*(>\s*)*<!-- block .* -->\s*$/.test(line))
-    .map((line) =>
-      line
-        .replace(/^\s*(>\s*)*/, "")
-        .replace(/^\[!\w+\][+-]?\s*/, "")
-        .replace(
-          /^(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|:::\w*\s*|`{3,}.*|~{3,}.*|-{3,}$)/,
-          "",
-        )
-        .replace(/!?\[\[([^\]|]*)(\|[^\]]*)?\]\](\{page:[^}]*\})?/g, "$1")
-        .replace(/@?!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/<\/?(u|strong|em|del|mark|br)>/g, " ")
-        .replace(/(?<!\\)(\*\*|\*|~~|==|`)/g, "")
-        .replace(/\\([\\`*_{}[\]()#+\-.!|<>~=$:])/g, "$1"),
-    )
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const lines: string[] = [];
+  let read = 0;
+  const last = Math.min(markdown.length, PREVIEW_SCAN);
+  for (let start = 0; start < last && read < PREVIEW_READ;) {
+    const newline = markdown.indexOf("\n", start);
+    const end = newline < 0 ? markdown.length : newline;
+    const line = markdown.slice(start, Math.min(end, start + PREVIEW_LINE));
+    start = end + 1;
+    if (BLOCK_ID_LINE.test(line)) {
+      continue;
+    }
+    const words = wordsOf(line);
+    if (words !== "") {
+      lines.push(words);
+      read += words.length + 1;
+    }
+  }
+  const text = lines.join(" ");
   if (text.length <= PREVIEW_LENGTH) {
     return text;
   }
