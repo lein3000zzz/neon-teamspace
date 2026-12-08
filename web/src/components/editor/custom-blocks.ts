@@ -13,6 +13,15 @@
  */
 
 /**
+ * The version of the blocks this editor knows, their types and their props:
+ * neon-blocks' `EDITOR_SCHEMA`, which is the same. It goes up whenever a block
+ * type or a prop is added. An editor that lacks a type deletes such blocks from
+ * the shared document as it loads it, so the server closes a connection that
+ * names an older version with 4426, and the editor loads the page again.
+ */
+export const EDITOR_SCHEMA = 1;
+
+/**
  * A database shown in the page: the database's id, empty for a block not given
  * one yet, and the id of the view it is shown in, when the block names one.
  * It has no content of its own.

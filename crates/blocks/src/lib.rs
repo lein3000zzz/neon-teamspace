@@ -36,6 +36,6 @@ pub use model::{
     TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps, nodes,
 };
 pub use ydoc::{
-    AppendRefused, Deadline, FRAGMENT, Lenient, MAX_WALK, MentionItem, NotADocument, ReadError,
-    TooFar, append, fragment, mention_items, read, read_doc, read_lenient, replace,
+    AppendRefused, Deadline, EDITOR_SCHEMA, FRAGMENT, Lenient, MAX_WALK, MentionItem, NotADocument,
+    ReadError, TooFar, append, fragment, mention_items, read, read_doc, read_lenient, replace,
 };

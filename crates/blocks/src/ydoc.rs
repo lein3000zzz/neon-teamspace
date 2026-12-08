@@ -56,6 +56,14 @@ use crate::model::{
 /// BlockNote's collaboration options.
 pub const FRAGMENT: &str = "document-store";
 
+/// The version of the blocks the web app's editor knows, their types and their props: the
+/// web's `EDITOR_SCHEMA`, in `web/src/components/editor/custom-blocks.ts`, which is the
+/// same. It goes up whenever a block type or a prop is added. An editor that lacks a type
+/// deletes such blocks from the shared document as it loads it, for everyone, so the
+/// server turns away the web app's connections that name an older version, or none, and
+/// the editor loads again, as the new release has it.
+pub const EDITOR_SCHEMA: u32 = 1;
+
 pub(crate) const BLOCK_GROUP: &str = "blockGroup";
 pub(crate) const BLOCK_CONTAINER: &str = "blockContainer";
 const HARD_BREAK: &str = "hardBreak";
@@ -1984,5 +1992,12 @@ mod tests {
             .map(|cell| (cell.props.colspan, cell.props.rowspan))
             .collect();
         assert_eq!(spans, [(u32::MAX, u32::MAX), (1, u32::MAX)]);
+    }
+
+    #[test]
+    fn the_editor_schema_is_the_web_apps() {
+        let web = include_str!("../../../web/src/components/editor/custom-blocks.ts");
+        let line = format!("export const EDITOR_SCHEMA = {EDITOR_SCHEMA};");
+        assert!(web.lines().any(|found| found == line), "{line}");
     }
 }

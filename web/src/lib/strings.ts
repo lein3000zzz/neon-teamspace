@@ -1727,10 +1727,13 @@ export const strings = {
           "You may only view this page now, so it stopped saving. Changes the server had not taken yet are not kept.",
         tooLarge:
           "The last change is too large for the server to save, so the page stopped saving. Reconnect to go on from what is saved, without that change. Large text goes in as a markdown import.",
+        outdated:
+          "Neon was updated since this page was loaded, so it stopped saving. Reload the page to go on with the new version.",
         failed:
           "The connection to this page ended with an error. Reconnect to go on from what is saved; changes the server had not taken yet are not kept.",
       },
       reconnect: "Reconnect",
+      reload: "Reload page",
       here: (names: string) => `Also here: ${names}`,
       pasteTooLarge:
         "That is too much to paste at once: the server would not take it. Paste it in parts, or import it as a markdown file from the page's menu.",

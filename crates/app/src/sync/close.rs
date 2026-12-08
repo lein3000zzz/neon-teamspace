@@ -36,11 +36,14 @@ pub enum CloseReason {
     /// An update that needs changes the server does not have: y-websocket clients send
     /// theirs in order, and one that reconnects syncs what is missing.
     OutOfOrder,
+    /// The web app's editor is older than the server's: it would delete the blocks it does
+    /// not know from the document. Load the page again, for the editor the server has.
+    Outdated,
 }
 
 impl CloseReason {
     /// Every reason, for docs and tests.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Restarting,
         Self::UnsupportedData,
         Self::InvalidMessage,
@@ -54,6 +57,7 @@ impl CloseReason {
         Self::TooManyConnections,
         Self::SignedOut,
         Self::OutOfOrder,
+        Self::Outdated,
     ];
 
     /// The WebSocket close code.
@@ -71,6 +75,7 @@ impl CloseReason {
             Self::TooSlow => 4408,
             Self::DocumentTooLarge => 4413,
             Self::OutOfOrder => 4422,
+            Self::Outdated => 4426,
             Self::TooManyMessages => 4429,
         }
     }
@@ -93,6 +98,7 @@ impl CloseReason {
             }
             Self::SignedOut => "your session or token ended: sign in again",
             Self::OutOfOrder => "the update needs changes the server does not have: reconnect",
+            Self::Outdated => "the editor is older than the server's: load the page again",
         }
     }
 
@@ -112,6 +118,7 @@ impl CloseReason {
             Self::TooManyConnections => "too_many_connections",
             Self::SignedOut => "signed_out",
             Self::OutOfOrder => "out_of_order",
+            Self::Outdated => "outdated",
         }
     }
 }

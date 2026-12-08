@@ -3,6 +3,7 @@ import { http } from "msw";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { reloadPage } from "@/lib/reload";
 import { fakeComments } from "@/test/comments";
 import { databasePages, DB, fakeDatabase, fakeFeed } from "@/test/databases";
 import { renderApp } from "@/test/render-app";
@@ -12,6 +13,9 @@ import { authMessage, awarenessMessage, fakeSync } from "@/test/sync";
 import { fakeWorkspaces, people, TEAMSPACE_IDS } from "@/test/workspaces";
 import { afterClose, FRAGMENT, syncServer } from "./connection";
 import { collaborator } from "./cursor";
+import { EDITOR_SCHEMA } from "./custom-blocks";
+
+vi.mock("@/lib/reload", () => ({ reloadPage: vi.fn<() => void>() }));
 
 const PATH = `/w/design/p/${PAGE_IDS.roadmap}`;
 /** A database no database is: deleted, or never shared with the user. */
@@ -41,7 +45,10 @@ describe("the live editor", () => {
     renderApp(PATH);
 
     expect(await indicator("Connected")).toBeInTheDocument();
-    expect(sync.urls).toEqual([`ws://localhost:3000/ws/pages/${PAGE_IDS.roadmap}?comments=true`]);
+    // It names the blocks this editor knows, for the server to turn away an older one.
+    expect(sync.urls).toEqual([
+      `ws://localhost:3000/ws/pages/${PAGE_IDS.roadmap}?comments=true&schema=${EDITOR_SCHEMA}`,
+    ]);
     await waitFor(async () => expect(await content()).toHaveAttribute("contenteditable", "true"));
   });
 
@@ -491,6 +498,32 @@ describe("the live editor", () => {
     expect(sync.urls).toHaveLength(2);
   });
 
+  it("loads the page again when the server's editor is newer, once in a while at most", async () => {
+    vi.mocked(reloadPage).mockClear();
+    sessionStorage.clear();
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const view = renderApp(PATH);
+    await indicator("Connected");
+
+    sync.close(4426, "the editor is older than the server's");
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Reload page" })).toBeNull();
+    view.unmount();
+
+    // The page that loaded again came with the older editor still: it says so instead.
+    const { user } = renderApp(PATH);
+    await indicator("Connected");
+    sync.close(4426, "the editor is older than the server's");
+    expect(await indicator("Disconnected")).toBeInTheDocument();
+    expect(screen.getByText(/Neon was updated since this page was loaded/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Reload page" }));
+    expect(reloadPage).toHaveBeenCalledTimes(2);
+  });
+
   it("is read-only for someone who only views the page", async () => {
     fakeWorkspaces({ role: "member" });
     fakePages({
@@ -619,6 +652,7 @@ describe("what follows a close from the server", () => {
     expect(afterClose(4404)).toBe("accessLost");
     expect(afterClose(1009)).toBe("tooLarge");
     expect(afterClose(4413)).toBe("tooLarge");
+    expect(afterClose(4426)).toBe("outdated");
     expect(afterClose(1007)).toBe("failed");
     expect(afterClose(4400)).toBe("failed");
   });
