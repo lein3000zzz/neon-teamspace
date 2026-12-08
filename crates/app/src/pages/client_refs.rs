@@ -20,9 +20,10 @@ use std::time::Duration;
 use neon_domain::auth::Principal;
 use neon_domain::pages::PageAccess;
 use neon_domain::workspaces::Action;
-use neon_store::client_refs::{self as repo, Claim};
+use neon_store::client_refs::{self as repo, Claim, Taken};
 use serde_json::Value as Json;
 use sha2::{Digest as _, Sha256};
+use time::OffsetDateTime;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -125,6 +126,26 @@ pub struct ClientRefTicket {
     user_id: Uuid,
     client_ref: String,
     request: [u8; 32],
+    running_for: Duration,
+    /// When this claim of the key lapses: what tells it from a later claim of the same key.
+    running_until: OffsetDateTime,
+}
+
+impl ClientRefTicket {
+    /// How long the request was given to run: past it, the key may be taken again, and the
+    /// request may no longer answer with it.
+    pub fn running_for(&self) -> Duration {
+        self.running_for
+    }
+
+    fn taken(&self) -> Taken<'_> {
+        Taken {
+            user_id: self.user_id,
+            client_ref: &self.client_ref,
+            request: &self.request,
+            running_until: self.running_until,
+        }
+    }
 }
 
 impl PageService {
@@ -147,6 +168,7 @@ impl PageService {
             // A key that expires between taking and reading it is taken on the next round.
             for _ in 0..2 {
                 let at = self.now();
+                let running_until = at + running_for;
                 let taken = repo::claim(
                     self.pool(),
                     Claim {
@@ -155,7 +177,7 @@ impl PageService {
                         request: &request,
                         at,
                         expires_at: at + CLIENT_REF_KEPT,
-                        running_until: at + running_for,
+                        running_until,
                     },
                 )
                 .await?;
@@ -164,6 +186,8 @@ impl PageService {
                         user_id,
                         client_ref: client_ref.to_owned(),
                         request,
+                        running_for,
+                        running_until,
                     }));
                 }
                 let Some(kept) = repo::find(self.pool(), user_id, client_ref, at).await? else {
@@ -214,47 +238,35 @@ impl PageService {
     }
 
     /// Keeps the answer of the request `ticket` was taken for, a status and a JSON body, for
-    /// the requests sent again to answer with.
+    /// the requests sent again to answer with. Whether the key was still the ticket's: once
+    /// the request ran past its time and the key was taken again, it keeps nothing.
     pub async fn answer_client_ref(
         &self,
         ticket: &ClientRefTicket,
         status: u16,
         body: &[u8],
-    ) -> Result<(), PageError> {
+    ) -> Result<bool, PageError> {
         self.observe("answer_client_ref", async {
             let status = i16::try_from(status)
                 .map_err(|_| PageError::Internal(format!("an answer's status {status}")))?;
-            let kept = repo::answer(
-                self.pool(),
-                ticket.user_id,
-                &ticket.client_ref,
-                &ticket.request,
-                status,
-                body,
-            )
-            .await?;
+            let kept = repo::answer(self.pool(), ticket.taken(), status, body).await?;
             if !kept {
                 warn!(
                     user_id = %ticket.user_id,
                     "a client_ref's request ran longer than its key held; its answer is not kept"
                 );
             }
-            Ok(())
+            Ok(kept)
         })
         .await
     }
 
     /// Gives up the key `ticket` was taken for, as its request failed: the next may run.
-    pub async fn release_client_ref(&self, ticket: &ClientRefTicket) -> Result<(), PageError> {
+    /// Whether the key was still the ticket's: once the request ran past its time and the key
+    /// was taken again, it gives up nothing.
+    pub async fn release_client_ref(&self, ticket: &ClientRefTicket) -> Result<bool, PageError> {
         self.observe("release_client_ref", async {
-            repo::release(
-                self.pool(),
-                ticket.user_id,
-                &ticket.client_ref,
-                &ticket.request,
-            )
-            .await?;
-            Ok(())
+            Ok(repo::release(self.pool(), ticket.taken()).await?)
         })
         .await
     }

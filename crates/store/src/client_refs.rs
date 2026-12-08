@@ -75,21 +75,32 @@ pub async fn find(
     }))
 }
 
-/// Keeps the answer of the request a key was taken for. Whether the key was still its.
+/// A key as one request took it: its caller, its name, what was asked, and when the request
+/// counts as lost, which is that claim's own, as a later claim of the same key sets another.
+#[derive(Debug, Clone, Copy)]
+pub struct Taken<'a> {
+    pub user_id: Uuid,
+    pub client_ref: &'a str,
+    pub request: &'a [u8],
+    pub running_until: OffsetDateTime,
+}
+
+/// Keeps the answer of the request a key was taken for. Whether the key was still its: a
+/// request that ran past its claim, whose key was taken again since, keeps nothing.
 pub async fn answer(
     executor: impl PgExecutor<'_>,
-    user_id: Uuid,
-    client_ref: &str,
-    request: &[u8],
+    taken: Taken<'_>,
     status: i16,
     response: &[u8],
 ) -> sqlx::Result<bool> {
     let result = sqlx::query!(
-        "UPDATE client_refs SET status = $4, response = $5, running_until = NULL
-         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND status IS NULL",
-        user_id,
-        client_ref,
-        request,
+        "UPDATE client_refs SET status = $5, response = $6, running_until = NULL
+         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND running_until = $4
+           AND status IS NULL",
+        taken.user_id,
+        taken.client_ref,
+        taken.request,
+        taken.running_until,
         status,
         response,
     )
@@ -98,19 +109,17 @@ pub async fn answer(
     Ok(result.rows_affected() == 1)
 }
 
-/// Gives up a key taken for a request that failed, so the next may run.
-pub async fn release(
-    executor: impl PgExecutor<'_>,
-    user_id: Uuid,
-    client_ref: &str,
-    request: &[u8],
-) -> sqlx::Result<bool> {
+/// Gives up a key taken for a request that failed, so the next may run. Whether the key was
+/// still its: a request that ran past its claim gives up no later one.
+pub async fn release(executor: impl PgExecutor<'_>, taken: Taken<'_>) -> sqlx::Result<bool> {
     let result = sqlx::query!(
         "DELETE FROM client_refs
-         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND status IS NULL",
-        user_id,
-        client_ref,
-        request,
+         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND running_until = $4
+           AND status IS NULL",
+        taken.user_id,
+        taken.client_ref,
+        taken.request,
+        taken.running_until,
     )
     .execute(executor)
     .await?;

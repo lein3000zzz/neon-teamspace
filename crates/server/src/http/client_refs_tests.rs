@@ -420,3 +420,50 @@ async fn a_key_keeps_little_of_an_edit_of_a_large_page(pool: PgPool) {
     assert_eq!(text.matches("Then more").count(), 1);
     assert!(text.contains("By Cy"));
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_request_with_a_client_ref_gives_its_key_up_before_the_key_may_be_taken_again(
+    pool: PgPool,
+) {
+    use std::time::{Duration, Instant};
+
+    use axum::http::HeaderMap;
+    use neon_app::pages::{ClientRefClaim, ClientRefTarget, client_ref_request};
+
+    use super::client_refs::{Kept, claim, run_claimed};
+    use super::error::ApiError;
+
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, t.ada.cookie().parse().expect("a header"));
+    let token = state.web.session_token(&headers).expect("a session");
+    let ada = state
+        .auth
+        .authenticate_session(token)
+        .await
+        .expect("signed in");
+    let ws = t.workspace.parse().expect("a workspace id");
+    let request = client_ref_request("create_page", &[ws], br#"{"title": "Slow"}"#);
+    let target = ClientRefTarget::Workspace(ws);
+    let running_for = Duration::from_secs(2);
+    let take = || claim(&state, &ada, "slow-1", request, target, running_for);
+
+    // A request that never answers stops short of the time its key was taken for, and
+    // gives the key up, so the next try runs and no earlier run answers for it.
+    let Ok(ClientRefClaim::Run(ticket)) = take().await else {
+        panic!("the first request runs");
+    };
+    let started = Instant::now();
+    let stuck = std::future::pending::<Result<(StatusCode, ()), ApiError>>();
+    let error = run_claimed(&state, ticket, stuck, Kept::Whole)
+        .await
+        .expect_err("it stops");
+    assert!(started.elapsed() < running_for, "{:?}", started.elapsed());
+    assert_eq!(
+        (error.status(), error.code()),
+        (StatusCode::SERVICE_UNAVAILABLE, "timeout")
+    );
+    assert!(matches!(take().await, Ok(ClientRefClaim::Run(_))));
+}

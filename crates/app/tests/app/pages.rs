@@ -2325,10 +2325,12 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
         Ok(ClientRefClaim::Run(_))
     ));
 
-    pages
-        .answer_client_ref(&ticket, 201, br#"{"id":"first"}"#)
-        .await
-        .expect("kept");
+    assert!(
+        pages
+            .answer_client_ref(&ticket, 201, br#"{"id":"first"}"#)
+            .await
+            .expect("kept")
+    );
     assert_eq!(
         claim(&t.ada, request).await.expect("claimed"),
         ClientRefClaim::Answered {
@@ -2356,8 +2358,8 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
     let Ok(ClientRefClaim::Run(failed)) = claim(&t.ada, request).await else {
         panic!("runs");
     };
-    pages.release_client_ref(&failed).await.expect("released");
-    let Ok(ClientRefClaim::Run(_lost)) = claim(&t.ada, other).await else {
+    assert!(pages.release_client_ref(&failed).await.expect("released"));
+    let Ok(ClientRefClaim::Run(lost)) = claim(&t.ada, other).await else {
         panic!("runs after the failure");
     };
     assert!(matches!(
@@ -2365,10 +2367,36 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
         Err(PageError::ClientRefInProgress)
     ));
     t.h.time.advance(running);
+    let Ok(ClientRefClaim::Run(retry)) = claim(&t.ada, other).await else {
+        panic!("runs once the lost request's time is up");
+    };
+    // The lost request, should it end after all, answers and releases nothing of the claim
+    // its retry holds now: the retry's answer is the one kept.
+    assert!(
+        !pages
+            .answer_client_ref(&lost, 201, br#"{"id":"lost"}"#)
+            .await
+            .expect("not kept")
+    );
+    assert!(!pages.release_client_ref(&lost).await.expect("not released"));
     assert!(matches!(
         claim(&t.ada, other).await,
-        Ok(ClientRefClaim::Run(_))
+        Err(PageError::ClientRefInProgress)
     ));
+    assert!(
+        pages
+            .answer_client_ref(&retry, 201, br#"{"id":"retry"}"#)
+            .await
+            .expect("kept")
+    );
+    assert_eq!(
+        claim(&t.ada, other).await.expect("claimed"),
+        ClientRefClaim::Answered {
+            status: 201,
+            body: br#"{"id":"retry"}"#.to_vec(),
+        }
+    );
+    assert!(!pages.release_client_ref(&retry).await.expect("answered"));
 
     // An answer is given again only to a caller who still reaches what its request acts on.
     let plan = t.page(&t.ada, Location::Teamspace(t.general), "Plan").await;
@@ -2379,10 +2407,12 @@ async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
     let Ok(ClientRefClaim::Run(ticket)) = again().await else {
         panic!("runs");
     };
-    pages
-        .answer_client_ref(&ticket, 200, b"{}")
-        .await
-        .expect("kept");
+    assert!(
+        pages
+            .answer_client_ref(&ticket, 200, b"{}")
+            .await
+            .expect("kept")
+    );
     assert!(matches!(
         again().await,
         Ok(ClientRefClaim::Answered { status: 200, .. })
