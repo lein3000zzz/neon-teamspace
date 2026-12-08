@@ -491,13 +491,13 @@ the page's comments, and settle it by deleting one version. A `deleted_in_copy` 
 leaves the page as it was, so the same copy merged again reports it again, with the thread
 already flagging it while that thread is open, and starts no other.
 
-The result lists the ids of the blocks the merge `added`, `removed`, `changed` in place and
-`moved`, and its `conflicts`. Each conflict has its `kind`, the `block_id` it flags, the
-`copy_id` of the copy's version for `changed`, and the `thread_id` of its thread. That is
-null when the server could not start one, as when the caller comments too fast; the merge
-stands anyway. The answer's `markdown` is the page with its block ids as the merge left it,
-and `revision` is its revision. The copy now holds that markdown, and it is the `base` of the
-next merge.
+The result lists the ids of the blocks the merge `added`, removed (`removed_ids`, with their
+count in `removed`), `changed` in place and `moved`, and its `conflicts`. Each conflict has
+its `kind`, the `block_id` it flags, the `copy_id` of the copy's version for `changed`, and
+the `thread_id` of its thread. That is null when the server could not start one, as when
+the caller comments too fast; the merge stands anyway. The answer's `markdown` is the page
+with its block ids as the merge left it, and `revision` is its revision. The copy now holds
+that markdown, and it is the `base` of the next merge.
 
 Merged into the wrong page, a base would delete and place blocks at random. So when none of
 the base's blocks is in the page or its [history](/docs/guides/history/), and none of its
