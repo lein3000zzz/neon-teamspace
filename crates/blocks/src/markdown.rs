@@ -125,6 +125,13 @@
 mod parse;
 mod write;
 
+/// The version of the markdown this module reads and writes, which the API tells clients
+/// as `markdown_dialect`. Bump it by one whenever the same markdown comes to mean other
+/// blocks, or the same blocks come to be written otherwise, such as a new syntax read or an
+/// escape written differently: a client that keeps copies of pages as markdown then knows
+/// its own reading of them may be out of date.
+pub const MARKDOWN_DIALECT: u32 = 1;
+
 pub use parse::{MAX_DEPTH, TooDeep, from_markdown, inline_from_markdown, try_from_markdown};
 pub(crate) use write::{encode_id, holds_children};
 pub use write::{to_markdown, to_markdown_with_ids};

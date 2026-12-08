@@ -53,13 +53,13 @@ fn all() -> Principal {
     reaching(Reach::Workspaces(WorkspaceScope::All), true)
 }
 
-/// The tools a connection to one workspace was offered before connections spanned
-/// workspaces, in order.
-const ONE_WORKSPACE: [&str; 23] = crate::mcp::tests_support::ONE_WORKSPACE_TOOLS;
+/// The tools a connection to one workspace is offered, in order: those it was offered
+/// before connections spanned workspaces, then those added since.
+const ONE_WORKSPACE: [&str; 24] = crate::mcp::tests_support::ONE_WORKSPACE_TOOLS;
 
 /// Each tool's routes of the API, which do what it does with the same tokens: method and
 /// path below `/api/v1`.
-const REST: [(&str, &[(&str, &str)]); 25] = [
+const REST: [(&str, &[(&str, &str)]); 26] = [
     ("whoami", &[("get", "/whoami")]),
     ("list_workspaces", &[("get", "/workspaces")]),
     ("create_workspace", &[("post", "/workspaces")]),
@@ -127,6 +127,7 @@ const REST: [(&str, &[(&str, &str)]); 25] = [
         "mark_read",
         &[("patch", "/notifications/{id}"), ("post", "/inbox/read")],
     ),
+    ("list_pages", &[("get", "/workspaces/{id}/pages")]),
 ];
 
 /// Each resource template's routes of the API, likewise.
@@ -234,7 +235,7 @@ fn a_connection_is_offered_the_tools_and_templates_of_its_reach() {
         assert!(spans(&spanning));
         let offered = names(&spanning);
         assert_eq!(offered[..2], ["whoami", "list_workspaces"]);
-        assert_eq!(offered.len(), 24, "{offered:?}");
+        assert_eq!(offered.len(), 25, "{offered:?}");
         assert!(!offered.contains(&"create_workspace".to_owned()));
         assert_eq!(templates(&spanning).len(), 7);
     }
@@ -243,7 +244,7 @@ fn a_connection_is_offered_the_tools_and_templates_of_its_reach() {
         offered[..3],
         ["whoami", "list_workspaces", "create_workspace"]
     );
-    assert_eq!(offered.len(), 25);
+    assert_eq!(offered.len(), 26);
 }
 
 #[test]
@@ -328,6 +329,7 @@ fn tools_publish_their_schemas_and_what_they_change() {
     assert!(required("mark_read").is_empty());
     assert!(required("list_workspaces").is_empty());
     assert_eq!(required("create_workspace"), ["name"]);
+    assert!(required("list_pages").is_empty());
     // Each tool that works in a workspace and may be given no object takes it, none needs
     // it.
     for name in [
@@ -339,6 +341,7 @@ fn tools_publish_their_schemas_and_what_they_change() {
         "create_database",
         "get_inbox",
         "mark_read",
+        "list_pages",
     ] {
         let tool = find(name).expect("a tool").tool();
         assert!(
@@ -530,6 +533,8 @@ fn page(id: u128, parent: Option<u128>, child_count: i64) -> TreePage {
         icon: None,
         child_count,
         access: PageAccess::Edit,
+        updated_at: OffsetDateTime::UNIX_EPOCH,
+        content_seq: 0,
     }
 }
 

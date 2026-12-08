@@ -120,7 +120,7 @@ pub(crate) fn too_many_nodes(max: usize) -> String {
 }
 
 /// What an edit did: the page as it is now, and what each part did, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Edited {
     pub page: PageView,
     pub applied: Vec<Applied>,
@@ -128,6 +128,10 @@ pub struct Edited {
     /// based on: then the page holds that revision's blocks and this edit's, and nobody
     /// else's since.
     pub revision: Option<String>,
+    /// The page's blocks once the edit was made, before any other change, others' changes
+    /// it merged with included: what reading the page then would have shown, whose
+    /// [`revision`] the next edit may be based on.
+    pub document: Document,
 }
 
 /// The revision of a page's blocks as reading shows them: 22 characters of base64url, the
@@ -218,6 +222,7 @@ impl SyncService {
                 page: view,
                 applied: made.applied,
                 revision: made.revision,
+                document: made.document,
             })
         })
         .await
@@ -262,6 +267,7 @@ impl SyncService {
                 page: view,
                 applied: made.applied,
                 revision: made.revision,
+                document: made.document,
             })
         })
         .await

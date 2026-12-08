@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use neon_app::auth::AuthError;
 use neon_app::crypto::pkce_challenge;
-use neon_app::oauth::{Approval, OAuthError, OAuthService, TokenRequest};
+use neon_app::oauth::{Approval, OAuthError, OAuthService, REFRESH_GRACE, TokenRequest};
 use neon_app::pages::AccessChange;
 use neon_app::ratelimit::Bucket;
 use neon_domain::auth::{Credential, Principal, Scope};
@@ -259,6 +259,8 @@ async fn a_refresh_racing_a_replay_of_its_predecessor_ends_the_grant_without_fai
             .token(&refresh(client, first.refresh_token.expose()), &endpoints)
             .await
             .expect("rotated");
+        // Past the grace in which the same client may send it again.
+        h.time.advance(REFRESH_GRACE);
         let (legit, replay) = (
             refresh(client, second.refresh_token.expose()),
             refresh(client, first.refresh_token.expose()),
@@ -272,6 +274,57 @@ async fn a_refresh_racing_a_replay_of_its_predecessor_ends_the_grant_without_fai
         assert!(invalid_grant(&replay), "{replay:?}");
         assert!(legit.is_ok() || invalid_grant(&legit), "{legit:?}");
         assert_eq!(grants(&h).await, 0, "the replay ended the grant");
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_refresh_racing_a_retry_of_its_predecessor_within_its_grace_never_fails(pool: PgPool) {
+    let h = Harness::new(pool).await;
+    let oauth = oauth(&h);
+    let ada = h.person("ada@example.com").await;
+    let design = h.workspace(&ada, "Design").await.workspace.id;
+    let (client, request) = client(&oauth).await;
+    let endpoints = endpoints();
+
+    for _ in 0..RACES {
+        let code = approve(&oauth, &ada, &request, design, Identity::Person).await;
+        let first = oauth
+            .token(&exchange(client, &code), &endpoints)
+            .await
+            .expect("issued");
+        let second = oauth
+            .token(&refresh(client, first.refresh_token.expose()), &endpoints)
+            .await
+            .expect("rotated");
+        let (next, retry) = (
+            refresh(client, second.refresh_token.expose()),
+            refresh(client, first.refresh_token.expose()),
+        );
+        let (next, retry) = tokio::join!(
+            oauth.token(&next, &endpoints),
+            oauth.token(&retry, &endpoints),
+        );
+
+        assert!(!failed(&next), "{next:?}");
+        assert!(!failed(&retry), "{retry:?}");
+        match retry {
+            // First, the retry is given the tokens of the exchange it repeats; the next
+            // refresh then goes as ever.
+            Ok(again) => {
+                assert_eq!(again.refresh_token.expose(), second.refresh_token.expose());
+                assert!(next.is_ok(), "{next:?}");
+                assert_eq!(grants(&h).await, 1);
+            }
+            // Second, the tokens it would repeat were used: a copy's, which ends the grant.
+            Err(_) => {
+                assert!(invalid_grant(&retry), "{retry:?}");
+                assert_eq!(grants(&h).await, 0);
+            }
+        }
+        oauth
+            .revoke(Some(first.access_token.expose()), Some(&client.to_string()))
+            .await
+            .expect("revoked");
     }
 }
 
@@ -453,7 +506,16 @@ async fn exchanges_are_rate_limited_by_grant_but_a_second_use_never_is(pool: PgP
         .scalar("SELECT count(*) FROM oauth_tokens WHERE kind = 'refresh' AND used_at IS NULL")
         .await;
     assert_eq!(unspent, 1, "a refresh refused leaves its token unspent");
-    // A spent refresh token used again still ends the grant at once.
+    // Sent again within its grace, a spent refresh token gives the tokens its exchange
+    // gave, which makes none and takes nothing from the limit.
+    let again = oauth
+        .token(&refresh(client, first.refresh_token.expose()), &endpoints())
+        .await
+        .expect("the same tokens");
+    assert_eq!(again.refresh_token.expose(), second.refresh_token.expose());
+    assert_eq!(again.access_token.expose(), second.access_token.expose());
+    // Past it, the spent refresh token used again still ends the grant at once.
+    h.time.advance(REFRESH_GRACE);
     let reused = oauth
         .token(&refresh(client, first.refresh_token.expose()), &endpoints())
         .await;

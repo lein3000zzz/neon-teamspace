@@ -4926,7 +4926,7 @@
           "databases"
         ],
         "summary": "Add a row",
-        "description": "A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash.",
+        "description": "A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash. With `client_ref`, a request sent again adds no second row: it answers as the first did, with `Idempotent-Replayed: true`.",
         "operationId": "create_row",
         "parameters": [
           {
@@ -4962,7 +4962,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, or a placement beside a page that is not a row of it.",
+            "description": "invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, a placement beside a page that is not a row of it, or a client_ref that is not 1 to 64 printable ASCII characters.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5002,7 +5002,7 @@
             }
           },
           "409": {
-            "description": "too_many_rows; or limit_reached: the row's values would take more than 64 KiB.",
+            "description": "too_many_rows; limit_reached: the row's values would take more than 64 KiB; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7782,7 +7782,7 @@
           "files"
         ],
         "summary": "Upload a file to a page",
-        "description": "Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds.",
+        "description": "Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds. With `client_ref`, the same file sent again is read, compared and not kept twice: it answers as the first upload did, with `Idempotent-Replayed: true`. Sent again, it is let in and read as an upload is, against the same rate, uploads at once and limits.",
         "operationId": "upload_file",
         "parameters": [
           {
@@ -7802,6 +7802,15 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/FileKind"
+            }
+          },
+          {
+            "name": "client_ref",
+            "in": "query",
+            "description": "A key of the client's own for this upload, 1 to 64 printable ASCII characters such\nas a UUID: sent again by the same caller within a day, with the same file and name,\nthe upload keeps no second file and answers as the first did; with another file, page\nor kind, it is refused with `client_ref_reused`.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -7838,7 +7847,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: a form whose first part is not `file`; or invalid_body, a form that cannot be read or stopped short.",
+            "description": "invalid_input: a form whose first part is not `file`, or a client_ref that is not 1 to 64 printable ASCII characters; or invalid_body, a form that cannot be read or stopped short.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7878,7 +7887,7 @@
             }
           },
           "409": {
-            "description": "storage_limit: the workspace has no room for the file.",
+            "description": "storage_limit: the workspace has no room for the file; client_ref_reused: the client_ref was sent with another file, page or kind; or client_ref_in_progress, with Retry-After: the upload first sent with it still runs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8136,7 +8145,7 @@
           "pages"
         ],
         "summary": "Edit a page's content",
-        "description": "Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.",
+        "description": "Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, which show the page as it is now, a base for the next edit. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.",
         "operationId": "edit_markdown",
         "parameters": [
           {
@@ -8172,7 +8181,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.",
+            "description": "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8212,7 +8221,7 @@
             }
           },
           "409": {
-            "description": "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed.",
+            "description": "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8242,7 +8251,7 @@
             }
           },
           "503": {
-            "description": "unavailable: the server is stopping.",
+            "description": "unavailable: the server is stopping; or busy, with Retry-After: the caller has 8 large answers on their way already, and the edit, whose answer may be large, was not made: read them, then send it again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10950,7 +10959,7 @@
           "account"
         ],
         "summary": "Whom the request acts as",
-        "description": "Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.",
+        "description": "Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, how far an OAuth token reaches, and the version of the markdown pages are read and written in. Unlike `/account`, it answers every credential, an agent's token too.",
         "operationId": "whoami",
         "responses": {
           "200": {
@@ -14764,12 +14773,139 @@
       }
     },
     "/api/v1/workspaces/{id}/pages": {
+      "get": {
+        "tags": [
+          "pages"
+        ],
+        "summary": "List a workspace's pages",
+        "description": "Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, `updated_at`, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page: compare each with what is held, as `updated_at` does not move with a trash, a restore or a move of a page above. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.",
+        "operationId": "list_workspace_pages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The workspace's id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Pages in the part, 1 to 1000; 1000 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` of the part before. The listing goes on as it began, whatever\n`changed_since` and `rows` say beside it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "changed_since",
+            "in": "query",
+            "description": "The `cursor` of an earlier listing: only the pages changed since it began. A page\nchanges with its title, icon, cover, style, place, trash or content, and a row with\nits values too. A cursor counts for listings with the same `rows` only: with the\nother, every page is listed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rows",
+            "in": "query",
+            "description": "True to list databases' rows too; they are left out when absent.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pages, or a part of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_input: a limit out of bounds, or a cursor or `after` that no listing gave.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such workspace, or one the caller is not in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_token": []
+          }
+        ]
+      },
       "post": {
         "tags": [
           "pages"
         ],
         "summary": "Create a page",
-        "description": "Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`.",
+        "description": "Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`. With `client_ref`, a request sent again makes no second page: it answers as the first did, with `Idempotent-Replayed: true`.",
         "operationId": "create_page",
         "parameters": [
           {
@@ -14805,7 +14941,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, or markdown nesting blocks more than 32 levels deep.",
+            "description": "invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, markdown nesting blocks more than 32 levels deep, or a client_ref that is not 1 to 64 printable ASCII characters.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14845,7 +14981,7 @@
             }
           },
           "409": {
-            "description": "too_deep: pages nest at most 100 levels.",
+            "description": "too_deep: pages nest at most 100 levels; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19577,6 +19713,14 @@
       "CreatePage": {
         "type": "object",
         "properties": {
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A key of the client's own for this request, 1 to 64 printable ASCII characters such\nas a UUID: sent again by the same caller within a day, the request does nothing\nagain and answers as the first did; with another request, it is refused with\n`client_ref_reused`.",
+            "example": "0193a5b2-0000-7000-8000-00000000c0de"
+          },
           "cover": {
             "oneOf": [
               {
@@ -19647,6 +19791,14 @@
       "CreateRow": {
         "type": "object",
         "properties": {
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A key of the client's own for this request, 1 to 64 printable ASCII characters such\nas a UUID: sent again by the same caller within a day, the request does nothing\nagain and answers as the first did; with another request, it is refused with\n`client_ref_reused`.",
+            "example": "0193a5b2-0000-7000-8000-00000000c0de"
+          },
           "group": {
             "oneOf": [
               {
@@ -20319,6 +20471,14 @@
             ],
             "description": "The revision of the page the operations were made from, as reading it or the last\nedit answered. Needed by `replace_range` and `replace_body`, which are refused with\n`edit_conflict` once the page is at another revision."
           },
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A key of the client's own for this request, 1 to 64 printable ASCII characters such\nas a UUID: sent again by the same caller within a day, the request does nothing\nagain and answers as the first did; with another request, it is refused with\n`client_ref_reused`.",
+            "example": "0193a5b2-0000-7000-8000-00000000c0de"
+          },
           "operations": {
             "type": "array",
             "items": {
@@ -20370,9 +20530,21 @@
         "description": "What an edit did.",
         "required": [
           "page",
-          "results"
+          "results",
+          "markdown",
+          "markdown_revision"
         ],
         "properties": {
+          "markdown": {
+            "type": "string",
+            "description": "The page's blocks once the edit was made, as reading it then would have given them:\neach after a line `<!-- block <id> -->`, the blocks the edit added with their new\nids, and what anyone else changed before it, merged. For an edit sent again with its\n`client_ref`, the page's blocks as they are now.",
+            "example": "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n"
+          },
+          "markdown_revision": {
+            "type": "string",
+            "description": "The revision of `markdown`, set whatever the edit was based on: as `markdown` shows\nevery change the page holds, the next edit may name it as its base.",
+            "example": "AAAAAAAAAAAAAAAAAAAAAA"
+          },
           "page": {
             "$ref": "#/components/schemas/Page"
           },
@@ -21468,6 +21640,89 @@
           }
         }
       },
+      "ListedPage": {
+        "type": "object",
+        "description": "A page as a workspace's listing gives it.",
+        "required": [
+          "id",
+          "kind",
+          "position",
+          "title",
+          "access",
+          "updated_at",
+          "content_seq"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/PageAccess"
+          },
+          "content_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of its content's latest change, as page trees give it.",
+            "example": 4182
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PageKind"
+          },
+          "owner_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The member a private page belongs to; absent for a teamspace's page, and for\nguests, who know no other member."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The page it is under; absent at the top of its space, and when the caller may not\nsee that page."
+          },
+          "position": {
+            "type": "string",
+            "description": "Its key among its siblings, which sort by it, byte by byte.",
+            "example": "a0"
+          },
+          "teamspace_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The teamspace it is in; absent for a private page."
+          },
+          "title": {
+            "type": "string",
+            "example": "Roadmap"
+          },
+          "trashed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set while it is in the trash."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its title, icon, cover or style last changed, or it moved, and for a row its\nvalues, for a database its properties and views; not with a trash, a restore, a move\nof a page above it, or fresh positions given to its siblings."
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -22398,7 +22653,7 @@
           "updated_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When its title, icon, cover, style or place last changed."
+            "description": "When its title, icon, cover or style last changed, or it moved, and for a row its\nvalues, for a database its properties and views; not with a trash, a restore, a move\nof a page above it, or fresh positions given to its siblings."
           },
           "workspace_id": {
             "type": "string",
@@ -22423,6 +22678,40 @@
           "database",
           "row"
         ]
+      },
+      "PageListing": {
+        "type": "object",
+        "description": "A part of a workspace's listing.",
+        "required": [
+          "pages",
+          "cursor",
+          "complete"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "Every page the caller may see is listed, not only those changed since a cursor: a\npage the caller holds that none of the parts lists is gone from their reach, deleted\nfor good or never theirs."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pass it as `changed_since` to a later listing, once this one is read to its last\npart, for the pages changed since this one began. The same in every part.",
+            "example": "7310.0123456789abcdef"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next part; absent on the last one. The listing goes on as\nit began."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedPage"
+            },
+            "description": "In the order of their ids, which is not the tree's: a page may come before the page\nit is under."
+          }
+        }
       },
       "PageMarkdown": {
         "type": "object",
@@ -24686,7 +24975,9 @@
           "kind",
           "title",
           "child_count",
-          "access"
+          "access",
+          "updated_at",
+          "content_seq"
         ],
         "properties": {
           "access": {
@@ -24696,6 +24987,12 @@
             "type": "integer",
             "format": "int64",
             "description": "How many pages are under it, out of the trash; a database's rows are not counted."
+          },
+          "content_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of its content's latest change: it grows whenever the content changes,\nand only then, so a client that kept the number it read knows whether to read the\ncontent again. A page whose content never changed since it was made has 0.",
+            "example": 4182
           },
           "icon": {
             "type": [
@@ -24735,6 +25032,11 @@
           },
           "title": {
             "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its title, icon, cover or style last changed, or it moved, and for a row its\nvalues, for a database its properties and views; not with a trash, a restore, a move\nof a page above it, or fresh positions given to its siblings."
           }
         }
       },
@@ -25660,7 +25962,8 @@
         "required": [
           "identity",
           "credential",
-          "scopes"
+          "scopes",
+          "markdown_dialect"
         ],
         "properties": {
           "access": {
@@ -25680,6 +25983,13 @@
           "identity": {
             "$ref": "#/components/schemas/Person",
             "description": "A person, or an agent or integration with the person it acts for."
+          },
+          "markdown_dialect": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version of the markdown pages are read and written in, which grows by one\nwhenever the same markdown comes to mean something else: a client that keeps pages\nas markdown and knows an older one should read them again, or stop writing.",
+            "example": 1,
+            "minimum": 0
           },
           "scopes": {
             "type": "array",

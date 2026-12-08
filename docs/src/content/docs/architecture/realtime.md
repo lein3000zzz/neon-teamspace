@@ -257,14 +257,19 @@ mentions as it is made, from its maker; an import records them and tells nobody.
 An update the server applies waits a quarter of a second, or until 256 KiB of them wait, and
 is then logged in `page_updates` with the others in one statement, in order, each with its
 author. Consecutive updates of one author merge into one row, so typing logs a row per pause
-rather than per key.
+rather than per key. An edit of the server's, or blocks it appends, are logged at once, with
+whatever waits before them, before the edit answers: what its caller hears was made, and what
+a [`client_ref`](/docs/guides/pages/#sending-a-request-again) keeps as made, outlives the
+server stopping.
 
 Once 500 updates, or 4 MiB of them, are logged after the latest snapshot, and whenever a
 document unloads or the server stops, the whole document is saved as a snapshot in one
 transaction that:
 
 1. replaces the page's row in `page_snapshots` with the encoded document and its state
-   vector, and the number of the last update it holds;
+   vector, and the number of the last update it holds: or, when it holds updates not logged
+   yet, as when the server stops within the quarter of a second, a number of its own past
+   every update logged;
 2. deletes the updates it holds from `page_updates`;
 3. sets `pages.search_text` to the document's plain text, from its blocks, which
    [search](/docs/guides/search/) reads from then on;
@@ -272,6 +277,11 @@ transaction that:
    author as `last_edited_by`, unless the page's title, icon, cover or style changed later;
 5. keeps the document's blocks as a [version](/docs/guides/history/), with the authors of
    the updates it took in, unless they show the same as the latest version.
+
+Update numbers only grow, across every page, so the larger of a page's last update logged
+and its snapshot's number is the number of its document's latest change: the `content_seq`
+that [page trees and listings](/docs/guides/pages/#listing-every-page) give, which
+moves on whenever the document changes.
 
 Yjs updates commute, so loading applies the snapshot and the updates after it in any order
 to the same document. A write that fails is logged and tried again, after half a second at

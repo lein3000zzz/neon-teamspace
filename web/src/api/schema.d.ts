@@ -1080,7 +1080,7 @@ export interface paths {
         put?: never;
         /**
          * Add a row
-         * @description A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash.
+         * @description A page of kind `row` under the database, for those who edit it, with its values, the database's next number, and an empty body. A database holds at most 10,000 rows out of the trash. With `client_ref`, a request sent again adds no second row: it answers as the first did, with `Idempotent-Replayed: true`.
          */
         post: operations["create_row"];
         delete?: never;
@@ -1598,7 +1598,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a file to a page
-         * @description Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds.
+         * @description Uploads a file for one of the page's image, video, audio or file blocks, or its cover, for those who edit the page, out of the trash. Its type comes from its bytes, whatever the client says, and must be one the kind takes. It streams to the file store as it comes, and counts against the workspace's storage limit, which refuses it once reached. Give the answer's `url` to the block, or its `id` to the page as `cover_image`. Each caller may upload 60 files at once, then one more a second, and runs 4 uploads at once; an upload may take 15 minutes, and is given up on once it sends nothing for 30 seconds. With `client_ref`, the same file sent again is read, compared and not kept twice: it answers as the first upload did, with `Idempotent-Replayed: true`. Sent again, it is let in and read as an upload is, against the same rate, uploads at once and limits.
          */
         post: operations["upload_file"];
         delete?: never;
@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, which show the page as it is now, a base for the next edit. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -2084,7 +2084,7 @@ export interface paths {
         };
         /**
          * Whom the request acts as
-         * @description Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, and how far an OAuth token reaches. Unlike `/account`, it answers every credential, an agent's token too.
+         * @description Its identity, a person or an agent or integration with its owner, its scopes, the workspace its token works in when it works in one, how far an OAuth token reaches, and the version of the markdown pages are read and written in. Unlike `/account`, it answers every credential, an agent's token too.
          */
         get: operations["whoami"];
         put?: never;
@@ -2669,11 +2669,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List a workspace's pages
+         * @description Every page and database of the workspace the caller sees, those in the trash included, which show to those who could edit them, flat, in the order of their ids, up to 1000 in a part: for a client that keeps a copy of the workspace. Each has its place, its title, `updated_at`, the number of its content's latest change, and when it went to the trash, so renames, moves, trashes and edits show without reading each page: compare each with what is held, as `updated_at` does not move with a trash, a restore or a move of a page above. With `changed_since`, the `cursor` of an earlier listing, it lists only the pages changed since that listing began, and some it had already; once what decides which pages the caller sees changed, as a share or a teamspace joined or left, it lists every page instead, and `complete` says so. A page that went out of the caller's reach, or was deleted for good, shows only as missing from a complete listing.
+         */
+        get: operations["list_workspace_pages"];
         put?: never;
         /**
          * Create a page
-         * @description Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`.
+         * @description Under a page the caller edits, at the top of a teamspace they are in, or as one of their private pages, which guests have none of. The caller edits it. It starts with the content of `markdown`, if any. Nothing goes under a database or a row: a database's subpages are its rows, added at `/databases/{id}/rows`. With `client_ref`, a request sent again makes no second page: it answers as the first did, with `Idempotent-Replayed: true`.
          */
         post: operations["create_page"];
         delete?: never;
@@ -3825,6 +3829,14 @@ export interface components {
             role: components["schemas"]["WorkspaceRole"];
         };
         CreatePage: {
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             cover?: components["schemas"]["Cover"] | null;
             /** @description An emoji or up to 16 characters of text. */
             icon?: string | null;
@@ -3856,6 +3868,14 @@ export interface components {
             title?: string;
         };
         CreateRow: {
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             group?: components["schemas"]["InGroup"] | null;
             placement?: components["schemas"]["Placement"] | null;
             /**
@@ -4120,6 +4140,14 @@ export interface components {
              *     `edit_conflict` once the page is at another revision.
              */
             base?: string | null;
+            /**
+             * @description A key of the client's own for this request, 1 to 64 printable ASCII characters such
+             *     as a UUID: sent again by the same caller within a day, the request does nothing
+             *     again and answers as the first did; with another request, it is refused with
+             *     `client_ref_reused`.
+             * @example 0193a5b2-0000-7000-8000-00000000c0de
+             */
+            client_ref?: string | null;
             /** @description Made in order, all or none: 1 to 50. */
             operations: components["schemas"]["EditOperation"][];
         };
@@ -4136,6 +4164,21 @@ export interface components {
         };
         /** @description What an edit did. */
         EditedPage: {
+            /**
+             * @description The page's blocks once the edit was made, as reading it then would have given them:
+             *     each after a line `<!-- block <id> -->`, the blocks the edit added with their new
+             *     ids, and what anyone else changed before it, merged. For an edit sent again with its
+             *     `client_ref`, the page's blocks as they are now.
+             * @example <!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->
+             *     # Plan
+             */
+            markdown: string;
+            /**
+             * @description The revision of `markdown`, set whatever the edit was based on: as `markdown` shows
+             *     every change the page holds, the next edit may name it as its base.
+             * @example AAAAAAAAAAAAAAAAAAAAAA
+             */
+            markdown_revision: string;
             page: components["schemas"]["Page"];
             /** @description What each operation did, in order. */
             results: components["schemas"]["EditResult"][];
@@ -4580,6 +4623,56 @@ export interface components {
              */
             own?: number | null;
         };
+        /** @description A page as a workspace's listing gives it. */
+        ListedPage: {
+            access: components["schemas"]["PageAccess"];
+            /**
+             * Format: int64
+             * @description The number of its content's latest change, as page trees give it.
+             * @example 4182
+             */
+            content_seq: number;
+            icon?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["PageKind"];
+            /**
+             * Format: uuid
+             * @description The member a private page belongs to; absent for a teamspace's page, and for
+             *     guests, who know no other member.
+             */
+            owner_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The page it is under; absent at the top of its space, and when the caller may not
+             *     see that page.
+             */
+            parent_id?: string | null;
+            /**
+             * @description Its key among its siblings, which sort by it, byte by byte.
+             * @example a0
+             */
+            position: string;
+            /**
+             * Format: uuid
+             * @description The teamspace it is in; absent for a private page.
+             */
+            teamspace_id?: string | null;
+            /** @example Roadmap */
+            title: string;
+            /**
+             * Format: date-time
+             * @description Set while it is in the trash.
+             */
+            trashed_at?: string | null;
+            /**
+             * Format: date-time
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
+             */
+            updated_at: string;
+        };
         LoginRequest: {
             /** @example ada@example.com */
             email: string;
@@ -4964,7 +5057,9 @@ export interface components {
             trashed_with?: string | null;
             /**
              * Format: date-time
-             * @description When its title, icon, cover, style or place last changed.
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
              */
             updated_at: string;
             /** Format: uuid */
@@ -4980,6 +5075,31 @@ export interface components {
          * @enum {string}
          */
         PageKind: "page" | "database" | "row";
+        /** @description A part of a workspace's listing. */
+        PageListing: {
+            /**
+             * @description Every page the caller may see is listed, not only those changed since a cursor: a
+             *     page the caller holds that none of the parts lists is gone from their reach, deleted
+             *     for good or never theirs.
+             */
+            complete: boolean;
+            /**
+             * @description Pass it as `changed_since` to a later listing, once this one is read to its last
+             *     part, for the pages changed since this one began. The same in every part.
+             * @example 7310.0123456789abcdef
+             */
+            cursor: string;
+            /**
+             * @description Pass it as `after` for the next part; absent on the last one. The listing goes on as
+             *     it began.
+             */
+            next?: string | null;
+            /**
+             * @description In the order of their ids, which is not the tree's: a page may come before the page
+             *     it is under.
+             */
+            pages: components["schemas"]["ListedPage"][];
+        };
         /** @description A page's content as markdown. */
         PageMarkdown: {
             /**
@@ -5918,6 +6038,14 @@ export interface components {
              * @description How many pages are under it, out of the trash; a database's rows are not counted.
              */
             child_count: number;
+            /**
+             * Format: int64
+             * @description The number of its content's latest change: it grows whenever the content changes,
+             *     and only then, so a client that kept the number it read knows whether to read the
+             *     content again. A page whose content never changed since it was made has 0.
+             * @example 4182
+             */
+            content_seq: number;
             icon?: string | null;
             /** Format: uuid */
             id: string;
@@ -5937,6 +6065,13 @@ export interface components {
             /** Format: uuid */
             teamspace_id?: string | null;
             title: string;
+            /**
+             * Format: date-time
+             * @description When its title, icon, cover or style last changed, or it moved, and for a row its
+             *     values, for a database its properties and views; not with a trash, a restore, a move
+             *     of a page above it, or fresh positions given to its siblings.
+             */
+            updated_at: string;
         };
         /**
          * @description The interface's typeface.
@@ -6305,6 +6440,14 @@ export interface components {
             credential: components["schemas"]["CredentialKind"];
             /** @description A person, or an agent or integration with the person it acts for. */
             identity: components["schemas"]["Person"];
+            /**
+             * Format: int32
+             * @description The version of the markdown pages are read and written in, which grows by one
+             *     whenever the same markdown comes to mean something else: a client that keeps pages
+             *     as markdown and knows an older one should read them again, or stop writing.
+             * @example 1
+             */
+            markdown_dialect: number;
             /** @description A session has every scope its role allows; a token, its own. */
             scopes: components["schemas"]["Scope"][];
             workspace?: components["schemas"]["BoundWorkspace"] | null;
@@ -10216,7 +10359,7 @@ export interface operations {
                     "application/json": components["schemas"]["Row"];
                 };
             };
-            /** @description invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, or a placement beside a page that is not a row of it. */
+            /** @description invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, a placement beside a page that is not a row of it, or a client_ref that is not 1 to 64 printable ASCII characters. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10252,7 +10395,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description too_many_rows; or limit_reached: the row's values would take more than 64 KiB. */
+            /** @description too_many_rows; limit_reached: the row's values would take more than 64 KiB; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12266,6 +12409,13 @@ export interface operations {
             query: {
                 /** @description The kind of block the file is for, whose types it must be of. */
                 kind: components["schemas"]["FileKind"];
+                /**
+                 * @description A key of the client's own for this upload, 1 to 64 printable ASCII characters such
+                 *     as a UUID: sent again by the same caller within a day, with the same file and name,
+                 *     the upload keeps no second file and answers as the first did; with another file, page
+                 *     or kind, it is refused with `client_ref_reused`.
+                 */
+                client_ref?: string;
             };
             header?: never;
             path: {
@@ -12292,7 +12442,7 @@ export interface operations {
                     "application/json": components["schemas"]["File"];
                 };
             };
-            /** @description invalid_input: a form whose first part is not `file`; or invalid_body, a form that cannot be read or stopped short. */
+            /** @description invalid_input: a form whose first part is not `file`, or a client_ref that is not 1 to 64 printable ASCII characters; or invalid_body, a form that cannot be read or stopped short. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12328,7 +12478,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description storage_limit: the workspace has no room for the file. */
+            /** @description storage_limit: the workspace has no room for the file; client_ref_reused: the client_ref was sent with another file, page or kind; or client_ref_in_progress, with Retry-After: the upload first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12540,7 +12690,7 @@ export interface operations {
                     "application/json": components["schemas"]["EditedPage"];
                 };
             };
-            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, or a database; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
+            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12576,7 +12726,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. */
+            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12603,7 +12753,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description unavailable: the server is stopping. */
+            /** @description unavailable: the server is stopping; or busy, with Retry-After: the caller has 8 large answers on their way already, and the edit, whose answer may be large, was not made: read them, then send it again. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17230,6 +17380,91 @@ export interface operations {
             };
         };
     };
+    list_workspace_pages: {
+        parameters: {
+            query?: {
+                /** @description Pages in the part, 1 to 1000; 1000 when absent. */
+                limit?: number;
+                /**
+                 * @description The `next` of the part before. The listing goes on as it began, whatever
+                 *     `changed_since` and `rows` say beside it.
+                 */
+                after?: string;
+                /**
+                 * @description The `cursor` of an earlier listing: only the pages changed since it began. A page
+                 *     changes with its title, icon, cover, style, place, trash or content, and a row with
+                 *     its values too. A cursor counts for listings with the same `rows` only: with the
+                 *     other, every page is listed.
+                 */
+                changed_since?: string;
+                /** @description True to list databases' rows too; they are left out when absent. */
+                rows?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The workspace's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pages, or a part of them. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageListing"];
+                };
+            };
+            /** @description invalid_input: a limit out of bounds, or a cursor or `after` that no listing gave. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthenticated. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description insufficient_scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: no such workspace, or one the caller is not in. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description An error. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     create_page: {
         parameters: {
             query?: never;
@@ -17255,7 +17490,7 @@ export interface operations {
                     "application/json": components["schemas"]["Page"];
                 };
             };
-            /** @description invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, or markdown nesting blocks more than 32 levels deep. */
+            /** @description invalid_input: no place or several, a parent that is a database or a row, a title or icon out of bounds, a placement beside a page that is not a sibling, markdown nesting blocks more than 32 levels deep, or a client_ref that is not 1 to 64 printable ASCII characters. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17291,7 +17526,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description too_deep: pages nest at most 100 levels. */
+            /** @description too_deep: pages nest at most 100 levels; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;

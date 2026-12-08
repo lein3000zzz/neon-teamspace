@@ -1026,6 +1026,128 @@ async fn an_edit_opens_the_document_nobody_has_open_and_it_is_saved(pool: PgPool
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_is_logged_before_it_answers(pool: PgPool) {
+    let t = team(pool.clone()).await;
+    // A long pause before logging: an edit logs at once all the same, so what its caller
+    // hears was made, or keeps as made with a client_ref, outlives the server stopping.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        ..quick()
+    });
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("typed by Dee").await.expect("taken");
+    sync.edit(&t.ada, t.page, append("Kept"), None)
+        .await
+        .expect("edited");
+    let logged = rows(&pool, t.page).await;
+    assert_eq!(
+        logged.iter().map(|(author, _)| *author).collect::<Vec<_>>(),
+        [Some(t.dee.user.id), Some(t.ada.user.id)]
+    );
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool: PgPool) {
+    let t = team(pool).await;
+    let before = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    // Nothing typed is logged before the server stops, which saves the document as a
+    // snapshot.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        idle_unload: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada").await;
+    ada.write("Saved as the server stops").await.expect("taken");
+    // Read after it, so the document has taken it in.
+    let typed = text_of(&sync, &t.dee, t.page).await;
+    assert!(typed.contains("Saved as the server stops"), "{typed}");
+    sync.shutdown().await;
+    drop(ada);
+    let saved = neon_store::documents::saved(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(saved.updates.is_empty(), "nothing was logged");
+    let snapshot = saved.snapshot.expect("a snapshot");
+    let after = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(after > before, "{after} > {before}");
+    assert_eq!(after, snapshot.last_seq);
+
+    // The next server reads the document whole, and logs past it.
+    let other = t.sync(quick());
+    assert_eq!(text_of(&other, &t.dee, t.page).await, typed);
+    other
+        .edit(&t.ada, t.page, append("Then more"), None)
+        .await
+        .expect("edited");
+    eventually("the edit logged", || async {
+        neon_store::documents::content_seq(&t.h.pool, t.page)
+            .await
+            .is_ok_and(|seq| seq > after)
+    })
+    .await;
+    other.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_answers_the_blocks_it_left_as_reading_them_then_gives_them(pool: PgPool) {
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let edited = sync
+        .edit(&t.ada, t.page, append("Fix the redirect"), None)
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.dee, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(edited.revision, None, "made off any base");
+    let added = &edited.applied[0].added[0];
+    assert!(
+        edited
+            .document
+            .blocks
+            .iter()
+            .any(|block| block.id.as_ref() == Some(added))
+    );
+
+    // Typing the server heard of before the edit is in its answer too.
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("Typed meanwhile").await.expect("sent");
+    eventually("the typing reached the document", || async {
+        text_of(&sync, &t.ada, t.page)
+            .await
+            .contains("Typed meanwhile")
+    })
+    .await;
+    let base = neon_app::sync::revision(&sync.read(&t.ada, t.page).await.expect("read").1);
+    let edited = sync
+        .edit(
+            &t.ada,
+            t.page,
+            vec![replace("redirect", "login")],
+            Some(base),
+        )
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.ada, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(
+        edited.revision.as_deref(),
+        Some(neon_app::sync::revision(&read).as_str())
+    );
+    assert_eq!(
+        edited.document.plain_text(),
+        "Fix the login\nTyped meanwhile"
+    );
+    drop(dee);
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn an_edit_of_several_parts_makes_all_or_none(pool: PgPool) {
     let t = team(pool).await;
     let sync = t.sync(quick());

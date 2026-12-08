@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_tokens SET successor_seed = NULL\n         WHERE successor_seed IS NOT NULL AND used_at < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1151f07c9922b667d8158bd505fc6c43d78e08603cd4c0f9bb90c4ed26ab4dd4"
+}

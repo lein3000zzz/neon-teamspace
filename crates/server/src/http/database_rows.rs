@@ -8,9 +8,11 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use neon_app::databases::{
     GroupMove, NewRow, QueryInput, QueryResult, RowMove, RowView, Task as AppTask,
 };
+use neon_app::pages::{ClientRefTarget, client_ref_request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use time::OffsetDateTime;
@@ -18,9 +20,10 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::AppState;
+use super::client_refs::{RUNNING_FOR, once};
 use super::databases::{Filter, Sort, StatusGroup};
 use super::error::{ApiError, ErrorBody};
-use super::extract::{Json as Body, Path, Query};
+use super::extract::{Json as Body, JsonBytes, Path, Query};
 use super::pages::{PageAccess, Placement};
 use super::principal::{Authenticated, Reader};
 
@@ -227,6 +230,13 @@ pub struct CreateRow {
     /// The group of a view the row goes in, as a card added to a board's column.
     #[serde(default)]
     pub group: Option<InGroup>,
+    /// A key of the client's own for this request, 1 to 64 printable ASCII characters such
+    /// as a UUID: sent again by the same caller within a day, the request does nothing
+    /// again and answers as the first did; with another request, it is refused with
+    /// `client_ref_reused`.
+    #[serde(default)]
+    #[schema(example = "0193a5b2-0000-7000-8000-00000000c0de")]
+    pub client_ref: Option<String>,
 }
 
 #[utoipa::path(
@@ -236,16 +246,18 @@ pub struct CreateRow {
     summary = "Add a row",
     description = "A page of kind `row` under the database, for those who edit it, with its \
                    values, the database's next number, and an empty body. A database holds at \
-                   most 10,000 rows out of the trash.",
+                   most 10,000 rows out of the trash. With `client_ref`, a request sent again \
+                   adds no second row: it answers as the first did, with \
+                   `Idempotent-Replayed: true`.",
     params(("id" = Uuid, Path, description = "The database's id.")),
     request_body = CreateRow,
     responses(
         (status = CREATED, description = "The row.", body = Row),
-        (status = BAD_REQUEST, description = "invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, or a placement beside a page that is not a row of it.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "invalid_input: a value its property does not take, a property the database lacks or computes, a person who is not a member, a view that does not group, a placement beside a page that is not a row of it, or a client_ref that is not 1 to 64 printable ASCII characters.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: the caller views the database and does not edit it, it is in the trash, or a guest names people; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found: the database or the view.", body = ErrorBody),
-        (status = CONFLICT, description = "too_many_rows; or limit_reached: the row's values would take more than 64 KiB.", body = ErrorBody),
+        (status = CONFLICT, description = "too_many_rows; limit_reached: the row's values would take more than 64 KiB; client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
         (status = "default", description = "An error.", body = ErrorBody),
     ),
     security(("session_cookie" = []), ("api_token" = []))
@@ -254,15 +266,33 @@ pub(super) async fn create_row(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(id): Path<Uuid>,
-    Body(body): Body<CreateRow>,
-) -> Result<(StatusCode, Body<Row>), ApiError> {
-    let new = NewRow {
-        values: body.values,
-        placement: body.placement.map(Into::into).unwrap_or_default(),
-        group: body.group.map(|group| (group.view_id, group.key)),
+    JsonBytes(body, bytes): JsonBytes<CreateRow>,
+) -> Result<Response, ApiError> {
+    let request = client_ref_request("create_row", &[id], &bytes);
+    let client_ref = body.client_ref.clone();
+    let work = {
+        let state = state.clone();
+        let principal = principal.clone();
+        async move {
+            let new = NewRow {
+                values: body.values,
+                placement: body.placement.map(Into::into).unwrap_or_default(),
+                group: body.group.map(|group| (group.view_id, group.key)),
+            };
+            let row = state.databases.create_row(&principal, id, new).await?;
+            Ok((StatusCode::CREATED, Row::from(row)))
+        }
     };
-    let row = state.databases.create_row(&principal, id, new).await?;
-    Ok((StatusCode::CREATED, Body(row.into())))
+    once(
+        &state,
+        &principal,
+        client_ref.as_deref(),
+        request,
+        ClientRefTarget::Page(id),
+        RUNNING_FOR,
+        work,
+    )
+    .await
 }
 
 #[utoipa::path(

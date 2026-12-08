@@ -23,7 +23,7 @@ use std::sync::Arc;
 use neon_app::comments::{Placing, ThreadQuery};
 use neon_app::databases::{NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
-use neon_app::pages::NewPage;
+use neon_app::pages::{ListingQuery, NewPage};
 use neon_app::workspaces::NewWorkspace;
 use neon_blocks::edit::Edit;
 use neon_domain::auth::{Principal, Scope};
@@ -47,7 +47,7 @@ use crate::http::databases::{
 };
 use crate::http::history::{PageVersion, VersionList};
 use crate::http::inbox::{Marked, NotificationList};
-use crate::http::pages::{Page, Placement, TreePage, location};
+use crate::http::pages::{Page, PageListing, Placement, TreePage, location};
 use crate::http::search::{SearchAcross, SearchResults};
 use crate::http::teamspaces::TeamspaceList;
 use crate::http::whoami::WhoAmI;
@@ -211,14 +211,14 @@ fn schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
 
 /// Every tool, in the order tools/list gives them. A connection to one workspace is offered
 /// those of [`Offer::Every`], in this order, as it always was.
-pub(crate) const TOOLS: [Spec; 25] = [
+pub(crate) const TOOLS: [Spec; 26] = [
     Spec {
         name: "whoami",
         title: "Who am I",
         description: "Whom this connection acts as: the identity, a person or an agent with the \
                       person it acts for, its scopes, and the workspace it works in with its \
                       role there, or, on a connection to several, its access: list_workspaces \
-                      names them.",
+                      names them; and markdown_dialect, the version of the pages' markdown.",
         offered: Offer::Every,
         writes: false,
         destructive: false,
@@ -378,8 +378,9 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \
                       with edit_conflict, rather than remove what others added; read it again \
-                      then. The answer's revision, when set, is the base of the next edit. A \
-                      request holds at most 2 MiB: send large content in several appends.",
+                      then. The answer holds the page's markdown with block ids once the edit \
+                      was made, and its markdown_revision, the base of the next edit. A request \
+                      holds at most 2 MiB: send large content in several appends.",
         offered: Offer::Every,
         writes: true,
         destructive: true,
@@ -582,6 +583,26 @@ pub(crate) const TOOLS: [Spec; 25] = [
         idempotent: true,
         schema: schema::<MarkReadArguments>,
     },
+    Spec {
+        name: "list_pages",
+        title: "List a workspace's pages",
+        description: concat!(
+            "Every page and database of the workspace this connection sees, flat, those in the \
+             trash too (with trashed_at), a part at a time: pass `next` back as `after`. Each \
+             has its place, title, updated_at and content_seq, which grows whenever its \
+             content changes: compare each with what you hold, as updated_at does not move \
+             with a trash, a restore or a move of a page above. With \
+             changed_since, the `cursor` an earlier list_pages gave, only the pages changed \
+             since; when complete is true it lists every page instead, as after a change to \
+             what you may see. rows: true lists databases' rows too.",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
+        writes: false,
+        destructive: false,
+        idempotent: true,
+        schema: schema::<ListPagesArguments>,
+    },
 ];
 
 /// The tools the connection of `principal` is offered, in [`TOOLS`]' order.
@@ -778,6 +799,31 @@ pub(crate) async fn call(
             answer(TeamspaceList::from(list))
         }
         "get_page_tree" => tree(s, principal, arguments(given)?).await,
+        "list_pages" => {
+            let ListPagesArguments {
+                workspace_id,
+                changed_since,
+                after,
+                limit,
+                rows,
+            } = arguments(given)?;
+            let workspace_id = workspace_of(s, principal, workspace_id).await?;
+            let listing = s
+                .pages
+                .list_pages(
+                    principal,
+                    workspace_id,
+                    ListingQuery {
+                        changed_since: changed_since.as_deref(),
+                        after: after.as_deref(),
+                        limit: limit.map(i64::from),
+                        rows,
+                    },
+                )
+                .await
+                .map_err(refused)?;
+            answer(PageListing::from(listing))
+        }
         "search" => search(s, principal, arguments(given)?).await,
         "read_page" => {
             let ReadPageArguments {
@@ -1101,6 +1147,28 @@ struct TreeArguments {
     #[serde(default)]
     #[schemars(range(min = 1, max = 10))]
     depth: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListPagesArguments {
+    /// The workspace whose pages to list.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+    /// The `cursor` an earlier list_pages gave: only the pages changed since it began. It
+    /// counts for the same `rows` only: with the other, every page is listed.
+    #[serde(default)]
+    changed_since: Option<String>,
+    /// The `next` of the part before; the listing goes on as it began.
+    #[serde(default)]
+    after: Option<String>,
+    /// Pages in the part, 1 to 1000; 1000 when absent.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
+    limit: Option<u16>,
+    /// True to list databases' rows too.
+    #[serde(default)]
+    rows: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

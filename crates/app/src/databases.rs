@@ -176,6 +176,23 @@ impl DatabaseService {
         self.inner.pages.now()
     }
 
+    /// Records a change to a database's properties or views on its page, as the
+    /// principal's, and to the `rows` whose values it rewrote: their `updated_at` moves on,
+    /// so whoever keeps a copy of them finds the change.
+    pub(crate) async fn touch_schema(
+        &self,
+        conn: &mut PgConnection,
+        principal: &Principal,
+        database_id: Uuid,
+        rows: &[Uuid],
+    ) -> Result<(), DatabaseError> {
+        let mut pages = Vec::with_capacity(rows.len() + 1);
+        pages.push(database_id);
+        pages.extend(rows.iter().copied().filter(|row| *row != database_id));
+        repo::touch_pages(&mut *conn, &pages, principal.user.id, self.now()).await?;
+        Ok(())
+    }
+
     /// Runs a use case in its span and records its outcome; see the module docs.
     async fn observe<T>(
         &self,

@@ -103,6 +103,41 @@ async fn markdown_names_each_block_and_edits_name_them_back(pool: PgPool) {
         text(markdown_of(&read)),
         "# Goals\n\nShip it soon\n\nThen *more*\n\n- uno\n- dos\n\nThe end"
     );
+    // The answer holds the markdown and revision reading gives, the new blocks' ids in it.
+    assert_eq!(edited.body["markdown"], read.body["markdown"]);
+    assert_eq!(edited.body["markdown_revision"], read.body["revision"]);
+    assert_eq!(edited.body["revision"], read.body["revision"]);
+    let added = results[0]["added"][0].as_str().expect("an id");
+    assert!(block_ids(markdown_of(&edited)).contains(&added.to_owned()));
+    // Made off a base, the answer's markdown still shows what the page holds, and its
+    // revision the base of the next edit.
+    let appended = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "append", "markdown": "P.S."}]})),
+        )
+        .await;
+    assert_eq!(appended.status, StatusCode::OK, "{}", appended.body);
+    assert_eq!(appended.body["revision"], Value::Null);
+    let now = t.ada.get(&markdown).await;
+    assert_eq!(appended.body["markdown"], now.body["markdown"]);
+    assert_eq!(appended.body["markdown_revision"], now.body["revision"]);
+    let undone = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(
+                json!({"base": appended.body["markdown_revision"], "operations": [
+                    {"op": "replace_body", "markdown": markdown_of(&read)},
+                ]}),
+            ),
+        )
+        .await;
+    assert_eq!(undone.status, StatusCode::OK, "{}", undone.body);
+    assert_eq!(undone.body["markdown_revision"], read.body["revision"]);
 
     // The whole body, sent back as read, changes nothing; with a block left out, that
     // block alone goes.
@@ -439,6 +474,12 @@ async fn recent_pages_and_whom_a_request_acts_as(pool: PgPool) {
     assert_eq!(me.body["identity"]["display_name"], "dee");
     assert_eq!(me.body["credential"], "session");
     assert_eq!(me.body["workspace"], Value::Null);
+    // Whatever the credential, the version of the markdown pages are read and written in.
+    assert_eq!(me.body["markdown_dialect"], 1);
+    assert_eq!(
+        me.body["markdown_dialect"],
+        neon_blocks::markdown::MARKDOWN_DIALECT
+    );
 
     // A token bound to the workspace, as a member; an agent's, as the agent of its owner.
     let made = t
@@ -470,6 +511,7 @@ async fn recent_pages_and_whom_a_request_acts_as(pool: PgPool) {
     assert_eq!(me.body["identity"]["owner"]["display_name"], "cy");
     assert_eq!(me.body["workspace"]["role"], "member");
     assert_eq!(me.body["scopes"], json!(["read", "write"]));
+    assert_eq!(me.body["markdown_dialect"], 1);
 }
 
 /// A limiter that refuses every edit of pages' content.
@@ -627,4 +669,70 @@ async fn a_person_has_a_few_large_answers_on_their_way_at_once(pool: PgPool) {
     unread.pop();
     let again = ask(t.ada.cookie()).await.expect("answered");
     assert_eq!(again.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_refused_for_large_answers_on_their_way_was_not_made(pool: PgPool) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::http::header::COOKIE;
+    use tower::ServiceExt as _;
+
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let paragraph = "word ".repeat(20);
+    let large: Vec<String> = (0..3000).map(|n| format!("{n} {paragraph}")).collect();
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Large", "markdown": large.join("\n\n")}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let markdown = format!("/api/v1/pages/{}/markdown", id(&created));
+
+    // Ada reads the large page eight times, and reads none of the answers yet.
+    let mut unread = Vec::new();
+    for _ in 0..crate::http::answers::PER_CLIENT {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&markdown)
+                    .header(COOKIE, t.ada.cookie())
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(answer.status(), StatusCode::OK);
+        unread.push(answer);
+    }
+
+    // An edit, whose answer holds the large page, is refused before it is made.
+    let edit = json!({"operations": [{"op": "append", "markdown": "Then more"}]});
+    let refused = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(edit.clone()))
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["error"]["code"], "busy");
+    assert!(refused.headers.contains_key("retry-after"));
+
+    // Once one is read, it is made, once.
+    drop(unread.pop());
+    let edited = t.ada.send(Method::PATCH, &markdown, Some(edit)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    drop(unread);
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(markdown_of(&read).matches("Then more").count(), 1);
 }

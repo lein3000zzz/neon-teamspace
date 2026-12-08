@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use neon_app::pages::{AccessChange, Location, NewPage, PageError, PageUpdate, PageView, Tree};
+use neon_app::pages::{
+    AccessChange, CLIENT_REF_KEPT, ClientRefClaim, ClientRefTarget, ListedPage, ListingQuery,
+    Location, MAX_CLIENT_REF, NewPage, PageError, PageUpdate, PageView, Tree, client_ref_request,
+};
 use neon_app::workspaces::{NewTeamspace, TeamspaceUpdate};
 use neon_domain::auth::Principal;
 use neon_domain::pages::{Cover, Font, MAX_DEPTH, PageAccess, PageStyle, Placement, Space};
@@ -1673,4 +1676,740 @@ async fn recent_pages_are_those_the_caller_sees_the_latest_first(pool: PgPool) {
             .expect("listed");
     assert_eq!(ids(recent), [older, mine]);
     assert_not_found(t.h.pages.recent_pages(&t.eve, t.id, 10).await);
+}
+
+/// Every part of a listing, read in parts of `limit`: its pages, the cursor every part gave,
+/// and whether it was complete.
+async fn listing(
+    t: &Team,
+    who: &Principal,
+    changed_since: Option<&str>,
+    rows: bool,
+    limit: Option<i64>,
+) -> (Vec<ListedPage>, String, bool) {
+    let mut pages = Vec::new();
+    let mut after: Option<String> = None;
+    let mut seen: Option<(String, bool)> = None;
+    loop {
+        let part =
+            t.h.pages
+                .list_pages(
+                    who,
+                    t.id,
+                    ListingQuery {
+                        changed_since,
+                        after: after.as_deref(),
+                        limit,
+                        rows,
+                    },
+                )
+                .await
+                .expect("listed");
+        let limit = usize::try_from(limit.unwrap_or(1000)).expect("a size");
+        assert!(part.pages.len() <= limit);
+        if let Some(seen) = &seen {
+            assert_eq!(
+                seen,
+                &(part.cursor.clone(), part.complete),
+                "every part alike"
+            );
+        }
+        seen = Some((part.cursor, part.complete));
+        pages.extend(part.pages);
+        match part.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let (cursor, complete) = seen.expect("a part");
+    (pages, cursor, complete)
+}
+
+fn listed_ids(pages: &[ListedPage]) -> Vec<Uuid> {
+    pages.iter().map(|listed| listed.view.page.id).collect()
+}
+
+/// The transaction a cursor lists from.
+fn cursor_transaction(cursor: &str) -> i64 {
+    cursor
+        .split_once('.')
+        .and_then(|(xid, _)| xid.parse().ok())
+        .expect("a cursor")
+}
+
+/// Whether a page's latest change, to its row, its values or its document, was made by the
+/// transaction `since` names or a later one: listed from a cursor of `since` even when the
+/// test did not change it since, as a transaction that ran across the cursor's listing, of
+/// any database of the server, makes a listing take in some it had.
+async fn changed_from(t: &Team, page: Uuid, since: i64) -> bool {
+    let (xid,): (Option<i64>,) = sqlx::query_as(
+        "SELECT GREATEST(
+             p.changed_xid,
+             (SELECT max(u.logged_xid) FROM page_updates u WHERE u.page_id = p.id),
+             (SELECT r.changed_xid FROM database_rows r WHERE r.page_id = p.id))
+         FROM pages p WHERE p.id = $1",
+    )
+    .bind(page)
+    .fetch_one(&t.h.pool)
+    .await
+    .expect("read");
+    xid.is_some_and(|xid| xid >= since)
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_workspace_s_listing_holds_every_page_the_caller_sees_its_trash_included(pool: PgPool) {
+    let t = team(pool).await;
+    let roadmap = t
+        .page(&t.ada, Location::Teamspace(t.general), "Roadmap")
+        .await;
+    let goals = t.page(&t.ada, Location::Under(roadmap), "Goals").await;
+    let closed = t.page(&t.cy, Location::Teamspace(t.closed), "Closed").await;
+    let gone = t.page(&t.cy, Location::Teamspace(t.closed), "Gone").await;
+    t.h.pages.trash_page(&t.cy, gone).await.expect("trashed");
+    let secret = t.page(&t.cy, Location::Teamspace(t.secret), "Secret").await;
+    let mine = t.page(&t.dee, Location::Private, "Dee's own").await;
+    t.share(&t.ada, goals, &t.gus, PageAccess::View).await;
+
+    let (dee, _, complete) = listing(&t, &t.dee, None, false, None).await;
+    assert!(complete);
+    // Dee views Closed but edits nothing there, so its trash is not hers to see.
+    assert_eq!(listed_ids(&dee), [roadmap, goals, closed, mine]);
+    let (cy, _, _) = listing(&t, &t.cy, None, false, None).await;
+    assert_eq!(listed_ids(&cy), [roadmap, goals, closed, gone, secret]);
+    let trashed = cy
+        .iter()
+        .find(|listed| listed.view.page.id == gone)
+        .expect("the trashed page");
+    assert!(trashed.view.page.trashed_at.is_some());
+    assert_eq!(trashed.view.access, PageAccess::Edit);
+    let top = &dee[0];
+    assert_eq!(top.view.page.title, "Roadmap");
+    assert_eq!(top.view.page.space, Space::Teamspace(t.general));
+    assert_eq!(top.view.page.parent_id, None);
+    assert_eq!(top.view.page.position, "a0");
+    assert_eq!(top.view.access, PageAccess::Edit);
+    assert_eq!(top.content_seq, 0, "a page whose content never changed");
+    assert_eq!(dee[1].view.page.parent_id, Some(roadmap));
+    assert_eq!(
+        dee[3].view.page.space,
+        Space::Private {
+            owner: t.dee.user.id
+        }
+    );
+
+    // A guest lists what is shared with them, the page above it unnamed.
+    let (gus, _, _) = listing(&t, &t.gus, None, false, None).await;
+    assert_eq!(listed_ids(&gus), [goals]);
+    assert_eq!(gus[0].view.page.parent_id, None);
+    assert!(gus[0].view.members_hidden);
+    assert_not_found(
+        t.h.pages
+            .list_pages(&t.eve, t.id, ListingQuery::default())
+            .await,
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_listing_comes_in_parts_and_from_its_cursor_lists_what_changed_since(pool: PgPool) {
+    let t = team(pool).await;
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(
+            t.page(&t.ada, Location::Teamspace(t.general), &format!("P{i}"))
+                .await,
+        );
+    }
+    let (whole, cursor, complete) = listing(&t, &t.ada, None, false, None).await;
+    assert!(complete);
+    assert_eq!(listed_ids(&whole), ids);
+    let (parts, in_parts, _) = listing(&t, &t.ada, None, false, Some(2)).await;
+    assert_eq!(listed_ids(&parts), ids);
+    assert!(cursor_transaction(&in_parts) >= cursor_transaction(&cursor));
+
+    // A rename, a move, a trash, an edit of the content and a new page.
+    t.h.time.advance(Duration::from_secs(1));
+    t.h.pages
+        .update_page(
+            &t.ada,
+            ids[0],
+            PageUpdate {
+                title: Some("P0, renamed".to_owned()),
+                ..PageUpdate::default()
+            },
+        )
+        .await
+        .expect("renamed");
+    t.h.pages
+        .move_page(&t.ada, ids[1], Location::Under(ids[2]), Placement::Last)
+        .await
+        .expect("moved");
+    t.h.pages.trash_page(&t.ada, ids[3]).await.expect("trashed");
+    let seq = neon_store::documents::append(
+        &t.h.pool,
+        ids[4],
+        &[neon_store::documents::NewUpdate {
+            update: &[0, 0],
+            author_id: t.ada.user.id,
+            created_at: t.h.time.clock().now(),
+        }],
+    )
+    .await
+    .expect("logged")
+    .expect("a number");
+    let new = t.page(&t.ada, Location::Teamspace(t.general), "P5").await;
+
+    let (changed, next, complete) = listing(&t, &t.ada, Some(&cursor), false, Some(2)).await;
+    assert!(!complete);
+    assert!(cursor_transaction(&next) >= cursor_transaction(&cursor));
+    let changed_ids = listed_ids(&changed);
+    for id in [ids[0], ids[1], ids[3], ids[4], new] {
+        assert!(changed_ids.contains(&id), "{id} changed");
+    }
+    let since = cursor_transaction(&cursor);
+    if !changed_from(&t, ids[2], since).await {
+        assert!(!changed_ids.contains(&ids[2]), "unchanged");
+    }
+    let of = |id: Uuid| {
+        changed
+            .iter()
+            .find(|listed| listed.view.page.id == id)
+            .expect("listed")
+    };
+    assert_eq!(of(ids[0]).view.page.title, "P0, renamed");
+    assert_eq!(of(ids[1]).view.page.parent_id, Some(ids[2]));
+    assert!(of(ids[3]).view.page.trashed_at.is_some());
+    assert_eq!(of(ids[4]).content_seq, seq);
+    assert!(of(ids[0]).view.page.updated_at > whole[0].view.page.updated_at);
+
+    // Trees give the same.
+    let tree =
+        t.h.pages
+            .teamspace_tree(&t.ada, t.general, None, None)
+            .await
+            .expect("listed");
+    let entry = tree
+        .pages
+        .iter()
+        .find(|page| page.id == ids[4])
+        .expect("in the tree");
+    assert_eq!(entry.content_seq, seq);
+    let renamed = tree
+        .pages
+        .iter()
+        .find(|page| page.id == ids[0])
+        .expect("in the tree");
+    assert_eq!(renamed.updated_at, of(ids[0]).view.page.updated_at);
+
+    // From the newer cursor, those changes are behind it.
+    let (again, _, complete) = listing(&t, &t.ada, Some(&next), false, None).await;
+    assert!(!complete);
+    for listed in &again {
+        assert!(changed_from(&t, listed.view.page.id, cursor_transaction(&next)).await);
+    }
+
+    for bad in [Some(0), Some(1001)] {
+        assert!(matches!(
+            t.h.pages
+                .list_pages(
+                    &t.ada,
+                    t.id,
+                    ListingQuery {
+                        limit: bad,
+                        ..ListingQuery::default()
+                    }
+                )
+                .await,
+            Err(PageError::InvalidInput(_))
+        ));
+    }
+    for bad in ["", "not a cursor", "12.nothex", "-1.aaaabbbbccccdddd"] {
+        assert!(matches!(
+            t.h.pages
+                .list_pages(
+                    &t.ada,
+                    t.id,
+                    ListingQuery {
+                        changed_since: Some(bad),
+                        ..ListingQuery::default()
+                    }
+                )
+                .await,
+            Err(PageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            t.h.pages
+                .list_pages(
+                    &t.ada,
+                    t.id,
+                    ListingQuery {
+                        after: Some(bad),
+                        ..ListingQuery::default()
+                    }
+                )
+                .await,
+            Err(PageError::InvalidInput(_))
+        ));
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_listing_is_complete_again_once_what_the_caller_may_see_changes(pool: PgPool) {
+    let t = team(pool).await;
+    let plan = t.page(&t.cy, Location::Teamspace(t.secret), "Plan").await;
+    let (_, cursor, _) = listing(&t, &t.dee, None, false, None).await;
+
+    // A page Dee may not see changes: she is not told.
+    t.h.pages
+        .update_page(
+            &t.cy,
+            plan,
+            PageUpdate {
+                title: Some("Plan B".to_owned()),
+                ..PageUpdate::default()
+            },
+        )
+        .await
+        .expect("renamed");
+    let (changed, _, complete) = listing(&t, &t.dee, Some(&cursor), false, None).await;
+    assert!(!complete);
+    assert!(!listed_ids(&changed).contains(&plan));
+
+    // Shared with her, it shows, in a listing of every page.
+    t.share(&t.cy, plan, &t.dee, PageAccess::View).await;
+    let (now, shared, complete) = listing(&t, &t.dee, Some(&cursor), false, None).await;
+    assert!(complete);
+    assert!(listed_ids(&now).contains(&plan));
+    // So does a page she lost: missing from a complete listing.
+    t.h.pages
+        .remove_share(&t.cy, plan, t.dee.user.id)
+        .await
+        .expect("removed");
+    let (now, _, complete) = listing(&t, &t.dee, Some(&shared), false, None).await;
+    assert!(complete);
+    assert!(!listed_ids(&now).contains(&plan));
+
+    // Joining a teamspace is such a change too.
+    let (_, cursor, _) = listing(&t, &t.dee, None, false, None).await;
+    t.h.workspaces
+        .add_teamspace_member(&t.cy, t.id, t.secret, t.dee.user.id, TeamspaceRole::Member)
+        .await
+        .expect("added");
+    let (now, _, complete) = listing(&t, &t.dee, Some(&cursor), false, None).await;
+    assert!(complete);
+    assert!(listed_ids(&now).contains(&plan));
+
+    // A cursor of another workspace's listing, or past every transaction there was, lists
+    // every page.
+    let other = t.h.workspace(&t.ada, "Elsewhere").await.workspace.id;
+    let elsewhere =
+        t.h.pages
+            .list_pages(&t.ada, other, ListingQuery::default())
+            .await
+            .expect("listed")
+            .cursor;
+    let (_, _, complete) = listing(&t, &t.ada, Some(&elsewhere), false, None).await;
+    assert!(complete);
+    let (_, cursor, _) = listing(&t, &t.ada, None, false, None).await;
+    let (_, mark) = cursor.split_once('.').expect("a cursor");
+    let ahead = format!("{}.{mark}", i64::MAX);
+    let (_, _, complete) = listing(&t, &t.ada, Some(&ahead), false, None).await;
+    assert!(complete);
+    let (_, _, complete) = listing(&t, &t.ada, Some(&cursor), false, None).await;
+    assert!(!complete);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_listing_gives_databases_rows_when_asked_and_a_row_changes_with_its_values(pool: PgPool) {
+    let t = team(pool).await;
+    let tasks =
+        t.h.databases
+            .create_database(
+                &t.ada,
+                t.id,
+                Location::Teamspace(t.general),
+                Placement::Last,
+                neon_app::databases::NewDatabase {
+                    title: "Tasks".to_owned(),
+                    icon: None,
+                    inline: false,
+                },
+            )
+            .await
+            .expect("created")
+            .page
+            .page
+            .id;
+    let row =
+        t.h.databases
+            .create_row(
+                &t.ada,
+                tasks,
+                neon_app::databases::NewRow {
+                    values: json!({"Name": "Fix login"})
+                        .as_object()
+                        .cloned()
+                        .expect("an object"),
+                    placement: Placement::Last,
+                    group: None,
+                },
+            )
+            .await
+            .expect("created")
+            .id;
+    let (pages, pages_cursor, _) = listing(&t, &t.ada, None, false, None).await;
+    assert_eq!(listed_ids(&pages), [tasks]);
+    let (all, cursor, _) = listing(&t, &t.ada, None, true, None).await;
+    assert_eq!(listed_ids(&all), [tasks, row]);
+    assert_eq!(all[1].view.page.title, "Fix login");
+    assert_eq!(all[1].view.page.parent_id, Some(tasks));
+
+    // A cursor counts for the rows it was listed with: from a listing without them, one
+    // with them lists every page, the rows it never gave included, and the other way round.
+    let (with_rows, _, complete) = listing(&t, &t.ada, Some(&pages_cursor), true, None).await;
+    assert!(complete);
+    assert_eq!(listed_ids(&with_rows), [tasks, row]);
+    let (without, _, complete) = listing(&t, &t.ada, Some(&cursor), false, None).await;
+    assert!(complete);
+    assert_eq!(listed_ids(&without), [tasks]);
+
+    t.h.databases
+        .update_row(
+            &t.ada,
+            row,
+            json!({"Status": "Done"})
+                .as_object()
+                .cloned()
+                .expect("an object"),
+        )
+        .await
+        .expect("updated");
+    let (changed, _, complete) = listing(&t, &t.ada, Some(&cursor), true, None).await;
+    assert!(!complete);
+    assert!(listed_ids(&changed).contains(&row));
+    let (changed, _, _) = listing(&t, &t.ada, Some(&pages_cursor), false, None).await;
+    assert!(!listed_ids(&changed).contains(&row));
+}
+
+/// When a listed page's title, place or values last changed.
+fn updated_at_of(pages: &[ListedPage], id: Uuid) -> time::OffsetDateTime {
+    pages
+        .iter()
+        .find(|listed| listed.view.page.id == id)
+        .unwrap_or_else(|| panic!("{id} listed"))
+        .view
+        .page
+        .updated_at
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_database_and_its_rows_change_with_its_properties_and_views(pool: PgPool) {
+    use neon_app::databases::ViewChange;
+    use neon_app::databases::{NewDatabase, NewProperty, NewRow, PropertyChange, PropertySpec};
+    use neon_domain::databases::{ChoiceSpec, PropertyKind};
+
+    let t = team(pool).await;
+    let databases = &t.h.databases;
+    let spec = |kind| PropertySpec {
+        kind,
+        number_format: None,
+        currency: None,
+        prefix: None,
+    };
+    let choice = |id, name: &str| ChoiceSpec {
+        id,
+        name: name.to_owned(),
+        hue: None,
+        group: None,
+    };
+    let created = databases
+        .create_database(
+            &t.ada,
+            t.id,
+            Location::Teamspace(t.general),
+            Placement::Last,
+            NewDatabase {
+                title: "Tasks".to_owned(),
+                icon: None,
+                inline: false,
+            },
+        )
+        .await
+        .expect("created");
+    let tasks = created.page.page.id;
+    let view = created.views[0].id;
+    let property = |name: &str, kind, options| NewProperty {
+        name: name.to_owned(),
+        spec: spec(kind),
+        options,
+        placement: Placement::Last,
+    };
+    let notes = databases
+        .add_property(&t.ada, tasks, property("Notes", PropertyKind::Text, None))
+        .await
+        .expect("added")
+        .id;
+    let tag = databases
+        .add_property(
+            &t.ada,
+            tasks,
+            property(
+                "Tag",
+                PropertyKind::Select,
+                Some(vec![choice(None, "Bug"), choice(None, "Chore")]),
+            ),
+        )
+        .await
+        .expect("added");
+    let chore = tag
+        .ty
+        .options()
+        .iter()
+        .find(|option| option.name == "Chore")
+        .expect("an option")
+        .id;
+    let row = databases
+        .create_row(
+            &t.ada,
+            tasks,
+            NewRow {
+                values: json!({"Name": "Fix login", "Notes": "3", "Tag": "Bug"})
+                    .as_object()
+                    .cloned()
+                    .expect("an object"),
+                placement: Placement::Last,
+                group: None,
+            },
+        )
+        .await
+        .expect("created")
+        .id;
+    let (all, mut cursor, _) = listing(&t, &t.ada, None, true, None).await;
+    let mut row_at = updated_at_of(&all, row);
+    let mut database_at = updated_at_of(&all, tasks);
+
+    // Each change to the schema moves the database's updated_at on, and a row's too when it
+    // changes the row's values: a client comparing what it holds finds them.
+    let changes: [(&str, bool); 6] = [
+        ("a property's type, converting its values", true),
+        ("an option removed, cleared from the rows", true),
+        ("a property deleted with its values", true),
+        ("a property renamed", false),
+        ("a property moved", false),
+        ("a view renamed", false),
+    ];
+    for (index, (change, rows_change)) in changes.into_iter().enumerate() {
+        t.h.time.advance(Duration::from_secs(1));
+        match index {
+            0 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        notes,
+                        PropertyChange {
+                            spec: Some(spec(PropertyKind::Number)),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("retyped");
+            }
+            1 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        tag.id,
+                        PropertyChange {
+                            options: Some(vec![choice(Some(chore), "Chore")]),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("an option removed");
+            }
+            2 => {
+                databases
+                    .delete_property(&t.ada, tasks, notes)
+                    .await
+                    .expect("deleted");
+            }
+            3 => {
+                databases
+                    .update_property(
+                        &t.ada,
+                        tasks,
+                        tag.id,
+                        PropertyChange {
+                            name: Some("Kind".to_owned()),
+                            ..PropertyChange::default()
+                        },
+                    )
+                    .await
+                    .expect("renamed");
+            }
+            4 => {
+                databases
+                    .move_property(&t.ada, tasks, tag.id, Placement::First)
+                    .await
+                    .expect("moved");
+            }
+            _ => {
+                databases
+                    .update_view(
+                        &t.ada,
+                        tasks,
+                        view,
+                        ViewChange {
+                            name: Some("Everything".to_owned()),
+                            ..ViewChange::default()
+                        },
+                    )
+                    .await
+                    .expect("renamed");
+            }
+        }
+        let (changed, next, _) = listing(&t, &t.ada, Some(&cursor), true, None).await;
+        let database_now = updated_at_of(&changed, tasks);
+        assert!(database_now > database_at, "{change}: the database");
+        database_at = database_now;
+        if rows_change {
+            let row_now = updated_at_of(&changed, row);
+            assert!(row_now > row_at, "{change}: the row");
+            row_at = row_now;
+        } else {
+            let (whole, _, _) = listing(&t, &t.ada, None, true, None).await;
+            assert_eq!(updated_at_of(&whole, row), row_at, "{change}: the row");
+        }
+        cursor = next;
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_client_ref_runs_its_request_once_for_a_day(pool: PgPool) {
+    let t = team(pool).await;
+    let pages = &t.h.pages;
+    let request = client_ref_request("create_page", &[t.id], br#"{"title": "Plan"}"#);
+    let other = client_ref_request("create_page", &[t.id], br#"{"title": "Plan B"}"#);
+    let running = Duration::from_secs(120);
+    let claim = |who: &Principal, request: [u8; 32]| {
+        let who = who.clone();
+        async move {
+            pages
+                .claim_client_ref(
+                    &who,
+                    "note-1",
+                    request,
+                    ClientRefTarget::Workspace(t.id),
+                    running,
+                )
+                .await
+        }
+    };
+
+    let Ok(ClientRefClaim::Run(ticket)) = claim(&t.ada, request).await else {
+        panic!("the first request runs");
+    };
+    // While it runs, the key turns the same request away, and another.
+    assert!(matches!(
+        claim(&t.ada, request).await,
+        Err(PageError::ClientRefInProgress)
+    ));
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefReused)
+    ));
+    // Another caller's key of the same name is their own.
+    assert!(matches!(
+        claim(&t.dee, request).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+
+    pages
+        .answer_client_ref(&ticket, 201, br#"{"id":"first"}"#)
+        .await
+        .expect("kept");
+    assert_eq!(
+        claim(&t.ada, request).await.expect("claimed"),
+        ClientRefClaim::Answered {
+            status: 201,
+            body: br#"{"id":"first"}"#.to_vec(),
+        }
+    );
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefReused)
+    ));
+
+    // A day on, the key is free again, and the cleanup deletes what expired.
+    t.h.time.advance(CLIENT_REF_KEPT);
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+    t.h.time.advance(CLIENT_REF_KEPT);
+    assert_eq!(pages.forget_client_refs().await.expect("cleaned"), 2);
+    assert_eq!(pages.forget_client_refs().await.expect("cleaned"), 0);
+
+    // A request that failed gives its key up; one lost, as with the server stopping under
+    // it, holds it only for the time it was given.
+    let Ok(ClientRefClaim::Run(failed)) = claim(&t.ada, request).await else {
+        panic!("runs");
+    };
+    pages.release_client_ref(&failed).await.expect("released");
+    let Ok(ClientRefClaim::Run(_lost)) = claim(&t.ada, other).await else {
+        panic!("runs after the failure");
+    };
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Err(PageError::ClientRefInProgress)
+    ));
+    t.h.time.advance(running);
+    assert!(matches!(
+        claim(&t.ada, other).await,
+        Ok(ClientRefClaim::Run(_))
+    ));
+
+    // An answer is given again only to a caller who still reaches what its request acts on.
+    let plan = t.page(&t.ada, Location::Teamspace(t.general), "Plan").await;
+    t.share(&t.ada, plan, &t.gus, PageAccess::Edit).await;
+    let edit = client_ref_request("edit_page", &[plan], br#"{"operations": []}"#);
+    let target = ClientRefTarget::Page(plan);
+    let again = || pages.claim_client_ref(&t.gus, "edit-1", edit, target, running);
+    let Ok(ClientRefClaim::Run(ticket)) = again().await else {
+        panic!("runs");
+    };
+    pages
+        .answer_client_ref(&ticket, 200, b"{}")
+        .await
+        .expect("kept");
+    assert!(matches!(
+        again().await,
+        Ok(ClientRefClaim::Answered { status: 200, .. })
+    ));
+    pages
+        .change_share(&t.ada, plan, t.gus.user.id, PageAccess::View)
+        .await
+        .expect("changed");
+    assert!(matches!(again().await, Err(PageError::Forbidden(_))));
+    pages
+        .remove_share(&t.ada, plan, t.gus.user.id)
+        .await
+        .expect("removed");
+    assert!(matches!(again().await, Err(PageError::NotFound(_))));
+
+    for bad in ["", "tab\there", "ü", &"k".repeat(MAX_CLIENT_REF + 1)] {
+        assert!(matches!(
+            pages
+                .claim_client_ref(
+                    &t.ada,
+                    bad,
+                    request,
+                    ClientRefTarget::Workspace(t.id),
+                    running
+                )
+                .await,
+            Err(PageError::InvalidInput(_))
+        ));
+    }
 }

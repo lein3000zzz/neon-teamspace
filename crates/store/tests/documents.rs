@@ -160,6 +160,76 @@ async fn the_log_keeps_its_order_and_a_snapshot_takes_it_in(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_s_content_seq_is_its_latest_change_logged_or_taken_in(pool: PgPool) {
+    let (page, ada) = page(&pool).await;
+    let at = now();
+    assert_eq!(documents::content_seq(&pool, page).await.expect("read"), 0);
+
+    let logged = documents::append(
+        &pool,
+        page,
+        &[NewUpdate {
+            update: b"one",
+            author_id: ada,
+            created_at: at,
+        }],
+    )
+    .await
+    .expect("logged")
+    .expect("a number");
+    assert_eq!(
+        documents::content_seq(&pool, page).await.expect("read"),
+        logged
+    );
+
+    // A snapshot that takes the update in keeps the number.
+    let snapshot = |last_seq| NewSnapshot {
+        state: b"state",
+        state_vector: b"vector",
+        last_seq,
+        at,
+    };
+    documents::save_snapshot(&pool, page, snapshot(logged))
+        .await
+        .expect("saved");
+    documents::delete_updates_through(&pool, page, logged)
+        .await
+        .expect("deleted");
+    assert_eq!(
+        documents::content_seq(&pool, page).await.expect("read"),
+        logged
+    );
+
+    // One that takes in updates never logged takes a number past every one logged.
+    let next = documents::next_seq(&pool).await.expect("a number");
+    assert!(next > logged);
+    documents::save_snapshot(&pool, page, snapshot(next))
+        .await
+        .expect("saved");
+    assert_eq!(
+        documents::content_seq(&pool, page).await.expect("read"),
+        next
+    );
+    let later = documents::append(
+        &pool,
+        page,
+        &[NewUpdate {
+            update: b"two",
+            author_id: ada,
+            created_at: at,
+        }],
+    )
+    .await
+    .expect("logged")
+    .expect("a number");
+    assert!(later > next);
+    assert_eq!(
+        documents::content_seq(&pool, page).await.expect("read"),
+        later
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_snapshot_records_the_search_text_and_the_latest_change(pool: PgPool) {
     let (page, ada) = page(&pool).await;
     let dee = user(&pool, "dee@example.com").await;

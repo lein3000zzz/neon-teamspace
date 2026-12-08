@@ -133,7 +133,9 @@ as a filter of a text property that became a number, leave that out and go on wi
 names properties by id or by name, and options by id or name too; the title property's value
 is the row's title. `group` puts the row in a group of a view, as a card added to a board's
 column: `{"view_id": ..., "key": ...}`, the key being an option's id, a person's id, or `null`
-for the group without a value.
+for the group without a value. `client_ref`, a key of the client's own, makes the request
+safe to send again: the row is added once, as
+[Sending a request again](/docs/guides/pages/#sending-a-request-again) describes.
 
 ```sh
 curl -X POST "$NEON/api/v1/databases/$DATABASE/rows" \
