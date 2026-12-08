@@ -21795,7 +21795,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The thread of comments flagging it, started by the caller: on the block, or on the\npage for a block without text. Null when none could be started, as when the caller\ncomments too fast; the merge stands all the same."
+            "description": "The thread of comments flagging it, started by the caller: on the block, or on the\npage for a block without text. For `deleted_in_copy`, which leaves the page as it\nwas, the caller's open thread flagging it already, when the same copy was merged\nbefore. Null when none could be started, as when the caller comments too fast; the\nmerge stands all the same."
           }
         }
       },

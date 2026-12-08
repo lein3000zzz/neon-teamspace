@@ -4724,8 +4724,10 @@ export interface components {
             /**
              * Format: uuid
              * @description The thread of comments flagging it, started by the caller: on the block, or on the
-             *     page for a block without text. Null when none could be started, as when the caller
-             *     comments too fast; the merge stands all the same.
+             *     page for a block without text. For `deleted_in_copy`, which leaves the page as it
+             *     was, the caller's open thread flagging it already, when the same copy was merged
+             *     before. Null when none could be started, as when the caller comments too fast; the
+             *     merge stands all the same.
              */
             thread_id?: string | null;
         };
