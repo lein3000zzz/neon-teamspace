@@ -501,8 +501,8 @@ that markdown, and it is the `base` of the next merge.
 
 Merged into the wrong page, a base would delete and place blocks at random. So when none of
 the base's blocks is in the page or its [history](/docs/guides/history/), and none of its
-text is in the page, the merge answers `409 base_unrelated` and changes nothing. Read the
-page again then.
+text is in the page, the merge answers `409 base_unrelated` and changes nothing. Blocks
+without text, such as a divider, are no text in common. Read the page again then.
 
 `merge` is an edit's only operation and needs no `base` revision. Its `base` and `markdown`
 hold at most 20000 blocks each, and both travel in one request of at most 2 MiB.
