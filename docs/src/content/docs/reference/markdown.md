@@ -123,7 +123,9 @@ text. The server never tells of a page its writer may not see.
   with `replace_body` changes nothing but that: a paragraph that is `![[Title]]` alone becomes
   an embed once exactly one page the writer sees has that title.
 - A merge reads its copy so, and its base as it is: a copy that writes the page's embeds as
-  Obsidian does, without `{page:<id>}`, keeps them.
+  Obsidian does, without `{page:<id>}`, keeps them. A paragraph `![[Title]]` the page held as
+  text when the copy was made stays text where the copy left it as it was: the same block,
+  by the line naming it, or the same text, when the copy has no such lines.
 
 ## Kept as written
 

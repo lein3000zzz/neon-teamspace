@@ -1109,3 +1109,79 @@ async fn a_merged_copy_writing_embeds_by_title_keeps_the_page_s_and_adds_its_own
         format!("Intro\n\n![[Roadmap]]{{page:{roadmap}}}\n\n![[Notes]]{{page:{notes}}}")
     );
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_merge_leaves_text_the_copy_kept_as_it_was_though_a_page_now_has_its_title(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let create = |title: &str, markdown: &str| json!({"teamspace_id": general, "title": title, "markdown": markdown});
+    // Written before any page had the title, the paragraphs are text.
+    let created = t
+        .ada
+        .post(&pages, create("Plan", "Intro\n\n![[Notes]]\n\n![[Ideas]]"))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let markdown = format!("/api/v1/pages/{}/markdown", id(&created));
+    let base = markdown_of(&t.ada.get(&markdown).await).to_owned();
+    assert_eq!(text(&base), "Intro\n\n![[Notes]]\n\n![[Ideas]]");
+    for title in ["Notes", "Ideas"] {
+        let made = t.ada.post(&pages, create(title, "")).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    }
+
+    // The copy left them as they were, with the lines naming blocks and without: nothing
+    // changes, though each title now names a page.
+    for copy in [base.clone(), text(&base)] {
+        let merged = t
+            .ada
+            .send(
+                Method::PATCH,
+                &markdown,
+                Some(json!({"operations": [{"op": "merge", "base": base, "markdown": copy}]})),
+            )
+            .await;
+        assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+        let result = &merged.body["results"][0];
+        for field in ["added", "removed_ids", "changed", "moved", "conflicts"] {
+            assert_eq!(result[field], json!([]), "{field}: {result}");
+        }
+        assert_eq!(markdown_of(&t.ada.get(&markdown).await), base);
+    }
+
+    // A paragraph the copy wrote anew embeds the page its title names, beside one it kept,
+    // with the lines naming blocks and without.
+    for copy in [base.clone(), text(&base)] {
+        let merged = t
+            .ada
+            .send(
+                Method::PATCH,
+                &markdown,
+                Some(json!({"operations": [{"op": "merge", "base": base,
+                    "markdown": format!("{copy}\n\n![[Ideas]]")}]})),
+            )
+            .await;
+        assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+        let after = text(markdown_of(&merged));
+        assert!(
+            after.starts_with("Intro\n\n![[Notes]]\n\n![[Ideas]]\n\n![[Ideas]]{page:"),
+            "{after}"
+        );
+        let undone = t
+            .ada
+            .send(
+                Method::PATCH,
+                &markdown,
+                Some(
+                    json!({"operations": [{"op": "merge", "base": markdown_of(&merged),
+                    "markdown": base}]}),
+                ),
+            )
+            .await;
+        assert_eq!(undone.status, StatusCode::OK, "{}", undone.body);
+        assert_eq!(text(markdown_of(&undone)), text(&base));
+    }
+}

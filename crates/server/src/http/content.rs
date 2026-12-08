@@ -16,6 +16,8 @@
 //! by the caller, and the answer tells the markdown the merge left, which the copy's next
 //! merge is based on.
 
+use std::collections::{HashMap, HashSet};
+
 use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -24,13 +26,13 @@ use neon_app::comments::CommentService;
 use neon_app::databases::{DatabaseService, RowDetails, etag};
 use neon_app::pages::{ClientRefClaim, ClientRefTarget, client_ref_request};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
-use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Conflict, Edit, MAX_MERGE_BLOCKS, Merge};
 use neon_blocks::embeds::TitleEmbeds;
 use neon_blocks::markdown::{
     MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown_with_embeds,
     try_from_markdown_with_ids_and_embeds,
 };
+use neon_blocks::{Block, Document, Inline};
 use neon_domain::pages::PageKind as DomainPageKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -152,9 +154,10 @@ pub enum EditOperation {
     /// not change it meanwhile; a block both changed apart keeps the page's version with the
     /// copy's right after it, flagged with a thread of comments. A paragraph of `markdown`
     /// that is `![[Title]]` alone embeds the page of that title, as the other operations
-    /// read it, so a copy that writes the page's embeds as Obsidian does keeps them. An
-    /// edit's only operation; it needs no `base` revision. Each of `base` and `markdown`
-    /// holds at most 20000 blocks.
+    /// read it, so a copy that writes the page's embeds as Obsidian does keeps them; one
+    /// `base` holds as the same text, the copy left as it was, stays text. An edit's only
+    /// operation; it needs no `base` revision. Each of `base` and `markdown` holds at most
+    /// 20000 blocks.
     Merge { base: String, markdown: String },
 }
 
@@ -175,10 +178,7 @@ fn too_deep(_: TooDeep) -> ApiError {
 /// The blocks of a merge's markdown, with the ids its lines name and the paragraphs among
 /// them that embed a page by title alone, refused with `invalid_input` when they nest too
 /// deep or are more than [`MAX_MERGE_BLOCKS`].
-fn read_merged(
-    markdown: &str,
-    what: &str,
-) -> Result<(Vec<neon_blocks::Block>, TitleEmbeds), ApiError> {
+fn read_merged(markdown: &str, what: &str) -> Result<(Vec<Block>, TitleEmbeds), ApiError> {
     let (document, embeds) = try_from_markdown_with_ids_and_embeds(markdown).map_err(too_deep)?;
     if document.walk().count() > MAX_MERGE_BLOCKS {
         return Err(ApiError::new(
@@ -188,6 +188,63 @@ fn read_merged(
         ));
     }
     Ok((document.blocks, embeds))
+}
+
+/// The text of a paragraph, as a merge matches one that reads as an embed by title alone.
+fn text_of(block: &Block) -> String {
+    block
+        .kind
+        .inline_content()
+        .map(Inline::plain_text)
+        .unwrap_or_default()
+}
+
+/// The paragraphs of a merge's base that read as embeds by title alone, which the page holds
+/// as text: those the copy's paragraphs name by id, with their text, and how many of each
+/// text the others are, for the copy's paragraphs without an id to match.
+#[derive(Default)]
+struct HeldText {
+    by_id: HashSet<(String, String)>,
+    by_text: HashMap<String, usize>,
+}
+
+impl HeldText {
+    fn new(base: &[Block], held: &TitleEmbeds, copy: &[Block]) -> Self {
+        fn ids<'a>(blocks: &'a [Block], into: &mut HashSet<&'a str>) {
+            for block in blocks {
+                into.extend(block.id.as_deref());
+                ids(&block.children, into);
+            }
+        }
+        let mut named = HashSet::new();
+        ids(copy, &mut named);
+        let mut found = Self::default();
+        for block in held.paragraphs(base) {
+            match block.id.as_deref() {
+                Some(id) if named.contains(id) => {
+                    found.by_id.insert((id.to_owned(), text_of(block)));
+                }
+                _ => *found.by_text.entry(text_of(block)).or_default() += 1,
+            }
+        }
+        found
+    }
+
+    /// Whether the copy's paragraph is one of these, as the page held it: the same block with
+    /// the same text, or, without an id, one more paragraph of that text than were matched.
+    fn kept(&mut self, block: &Block) -> bool {
+        let text = text_of(block);
+        match &block.id {
+            Some(id) => self.by_id.contains(&(id.clone(), text)),
+            None => match self.by_text.get_mut(&text) {
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
 }
 
 impl EditOperation {
@@ -221,9 +278,13 @@ impl EditOperation {
             }
             Self::Merge { base, markdown } => {
                 // The copy's embeds by title alone are the pages they name, as other edits
-                // read them; the base is the page as it was read, and stays as it was.
-                let (base, _) = read_merged(&base, "base")?;
-                let (blocks, embeds) = read_merged(&markdown, "markdown")?;
+                // read them; the base is the page as it was read, and stays as it was. A
+                // paragraph of such text the page held when the copy was made, which the copy
+                // kept as it was, stays text: the copy changed nothing there.
+                let (base, held) = read_merged(&base, "base")?;
+                let (blocks, mut embeds) = read_merged(&markdown, "markdown")?;
+                let mut kept = HeldText::new(&base, &held, &blocks);
+                embeds.retain(&blocks, |block| !kept.kept(block));
                 let merge = Merge {
                     base,
                     blocks,

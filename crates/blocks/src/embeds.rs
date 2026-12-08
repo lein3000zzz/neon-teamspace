@@ -50,6 +50,18 @@ impl TitleEmbeds {
         }
     }
 
+    /// The paragraphs of `blocks` that embed a page by title alone, in the order they come.
+    pub fn paragraphs<'a>(&'a self, blocks: &'a [Block]) -> impl Iterator<Item = &'a Block> + 'a {
+        self.paths.iter().filter_map(|path| block_at(blocks, path))
+    }
+
+    /// Keeps only the paragraphs of `blocks` that `keep` holds for: the others stay the text
+    /// they are, whatever page their title names.
+    pub fn retain(&mut self, blocks: &[Block], mut keep: impl FnMut(&Block) -> bool) {
+        self.paths
+            .retain(|path| block_at(blocks, path).is_some_and(&mut keep));
+    }
+
     /// The titles the paragraphs of `blocks` embed pages by, in the order they come.
     fn titles<'a>(&'a self, blocks: &'a [Block]) -> impl Iterator<Item = &'a str> + 'a {
         self.paths
@@ -269,6 +281,31 @@ mod tests {
                 Block::paragraph("![[Roadmap]]"),
             ]
         );
+    }
+
+    #[test]
+    fn a_paragraph_left_out_stays_text() {
+        let (mut document, mut embeds) =
+            from_markdown_with_embeds("![[Roadmap]]\n\n- a\n\n  ![[Roadmap|the plan]]\n");
+        let found: Vec<_> = embeds.paragraphs(&document.blocks).cloned().collect();
+        assert_eq!(
+            found,
+            [
+                Block::paragraph("![[Roadmap]]"),
+                Block::paragraph("![[Roadmap|the plan]]"),
+            ]
+        );
+        embeds.retain(&document.blocks, |block| {
+            block.kind.inline_content().map(crate::inline::plain_text)
+                != Some("![[Roadmap]]".into())
+        });
+        assert_eq!(embeds.len(), 1);
+        assert_eq!(embeds.resolve(&mut document.blocks, &mut page), 1);
+        assert_eq!(document.blocks[0], Block::paragraph("![[Roadmap]]"));
+        assert!(matches!(
+            document.blocks[1].children[0].kind,
+            BlockKind::Embed { .. }
+        ));
     }
 
     #[test]
