@@ -443,7 +443,9 @@ For each of these the caller starts a comment thread on the block, saying what h
 what to do. For `changed` it reads "This block was changed here and in a synced copy at the
 same time. The synced version is right below; keep one." A block without text, such as a
 divider or an image, gets its thread on the page instead. Teammates and agents see it in
-the page's comments, and settle it by deleting one version.
+the page's comments, and settle it by deleting one version. A `deleted_in_copy` conflict
+leaves the page as it was, so the same copy merged again reports it again, with the thread
+already flagging it while that thread is open, and starts no other.
 
 The result lists the ids of the blocks the merge `added`, `removed`, `changed` in place and
 `moved`, and its `conflicts`. Each conflict has its `kind`, the `block_id` it flags, the

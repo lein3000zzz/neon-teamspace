@@ -866,6 +866,84 @@ async fn a_merge_s_conflicts_are_flagged_on_their_blocks_or_the_page(pool: PgPoo
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_block_kept_against_a_copy_deleting_it_is_flagged_once_while_its_thread_is_open(
+    pool: PgPool,
+) {
+    let t = team(pool).await;
+    let mut ada = Client::open(&t.sync, &t.ada, t.page, 11).await;
+    let update = {
+        let mut txn = ada.doc.transact_mut();
+        neon_blocks::append(
+            &mut txn,
+            &ada.fragment,
+            &[
+                Block::paragraph("Kept here"),
+                Block::paragraph("Changed on both sides"),
+            ],
+            &mut SequentialIds::new("block"),
+            neon_blocks::Deadline::NONE,
+        )
+        .expect("a document");
+        txn.encode_update_v1()
+    };
+    ada.send(Message::Sync(SyncMessage::Update(update))).await;
+    let conflict = |kind, block_id: &str, text| Conflict {
+        kind,
+        block_id: block_id.to_owned(),
+        copy_id: None,
+        text,
+    };
+    let conflicts = [
+        conflict(ConflictKind::DeletedInCopy, "block-1", true),
+        // Two blocks without text, such as images, each with a thread of its own.
+        conflict(ConflictKind::DeletedInCopy, "image-1", false),
+        conflict(ConflictKind::DeletedInCopy, "image-2", false),
+        // One whose text is gone meanwhile, flagged on the page too.
+        conflict(ConflictKind::DeletedInCopy, "block-9", true),
+        conflict(ConflictKind::Changed, "block-2", true),
+    ];
+    let first = t.comments.flag_conflicts(&t.bea, t.page, &conflicts).await;
+    assert!(first.iter().all(Option::is_some), "{first:?}");
+    let open = || async {
+        t.comments
+            .threads(&t.ada, t.page, ThreadQuery::default())
+            .await
+            .expect("listed")
+            .open
+    };
+    assert_eq!(open().await, 5);
+
+    // The same copy merged again finds the blocks it deleted again, and they keep their
+    // threads. A block both changed is written again by no merge sent again, so one found
+    // again was changed again, and gets a thread of its own.
+    let again = t.comments.flag_conflicts(&t.bea, t.page, &conflicts).await;
+    assert_eq!(again[..4], first[..4]);
+    assert!(again[4].is_some_and(|thread| Some(thread) != first[4]));
+    assert_eq!(open().await, 6);
+
+    // Another's merge, and one once the thread is resolved, flag it anew.
+    let kept = [conflict(ConflictKind::DeletedInCopy, "block-1", true)];
+    let by_ada = t.comments.flag_conflicts(&t.ada, t.page, &kept).await;
+    assert!(by_ada[0].is_some_and(|thread| Some(thread) != first[0]));
+    t.comments
+        .set_resolved(&t.bea, first[0].expect("flagged"), true)
+        .await
+        .expect("resolved");
+    let resolved = t.comments.flag_conflicts(&t.bea, t.page, &kept).await;
+    assert!(resolved[0].is_some_and(|thread| Some(thread) != first[0]));
+    let anew = t
+        .comments
+        .thread(&t.ada, resolved[0].expect("flagged"))
+        .await
+        .expect("read")
+        .0;
+    assert_eq!(
+        anew.anchored.and_then(|at| at.block_id).as_deref(),
+        Some("block-1")
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn mentions_find_members_and_pages_with_who_may_see_the_page(pool: PgPool) {
     let t = team(pool).await;
     let private =

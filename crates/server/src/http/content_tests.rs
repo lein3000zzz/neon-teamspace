@@ -252,6 +252,62 @@ async fn a_base_whose_blocks_are_only_in_the_page_s_history_merges(pool: PgPool)
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_copy_deleting_a_block_the_page_changed_flags_it_once_however_often_it_is_sent(
+    pool: PgPool,
+) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Plan", "markdown": "Keep\n\nShip it"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let page = id(&created);
+    let markdown = format!("/api/v1/pages/{page}/markdown");
+    let base = markdown_of(&t.ada.get(&markdown).await).to_owned();
+    let ids = block_ids(&base);
+    let typed = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "find_replace", "find": "Ship it", "replace": "Ship it today"}]})),
+        )
+        .await;
+    assert_eq!(typed.status, StatusCode::OK, "{}", typed.body);
+
+    let merge = json!({"operations": [{"op": "merge", "base": base, "markdown": "Keep"}]});
+    let mut flagged = Vec::new();
+    for _ in 0..2 {
+        let merged = t
+            .ada
+            .send(Method::PATCH, &markdown, Some(merge.clone()))
+            .await;
+        assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+        let conflict = &merged.body["results"][0]["conflicts"][0];
+        assert_eq!(conflict["kind"], "deleted_in_copy");
+        assert_eq!(conflict["block_id"], ids[1]);
+        flagged.push(conflict["thread_id"].as_str().expect("a thread").to_owned());
+    }
+    assert_eq!(
+        flagged[0], flagged[1],
+        "the thread flagging it is its again"
+    );
+    let threads = t.dee.get(&format!("/api/v1/pages/{page}/comments")).await;
+    assert_eq!(threads.body["threads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        text(markdown_of(&t.ada.get(&markdown).await)),
+        "Keep\n\nShip it today"
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn markdown_names_each_block_and_edits_name_them_back(pool: PgPool) {
     let state = state(pool).await;
     let app = router(state.clone(), false);

@@ -1,0 +1,151 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id AS \"id!\", t.workspace_id AS \"workspace_id!\", t.page_id AS \"page_id!\",\n                  t.anchor_start, t.anchor_end, t.quote, t.resolved_at, t.resolved_by,\n                  t.created_by, t.created_at AS \"created_at!\", f.body AS \"body!\"\n           FROM comment_threads t\n           CROSS JOIN LATERAL (\n               SELECT author_id, body FROM comments WHERE thread_id = t.id ORDER BY id LIMIT 1\n           ) f\n           WHERE t.page_id = $1 AND t.resolved_at IS NULL AND t.created_by = $2\n             AND f.author_id = $2 AND f.body = ANY($3)\n           ORDER BY t.id\n           LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "workspace_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "page_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "page_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "anchor_start",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "anchor_start"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "anchor_end",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "anchor_end"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "quote",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "quote"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "resolved_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "resolved_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "resolved_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "resolved_by"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "comment_threads",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "body!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "comments",
+            "name": "body"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "092682b83fe4fac2b4733d9f00896220da86995fafd3bbe6597af147b3a015a1"
+}

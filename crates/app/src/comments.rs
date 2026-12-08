@@ -29,7 +29,8 @@
 //!   whoever finds the page may read its comments.
 //! - **Merges.** Each block a merge of a copy of the page found changed in both apart gets a
 //!   thread, started by whoever merged, on the block, or on the page for a block without
-//!   text, saying what happened and what to do: see [`CommentService::flag_conflicts`].
+//!   text, saying what happened and what to do, once while that thread is open, however
+//!   often the same copy is merged: see [`CommentService::flag_conflicts`].
 //!
 //! Every use case runs in a span named `comments <operation>` and is measured as RED
 //! metrics of [`SUBSYSTEM`].
@@ -442,15 +443,26 @@ impl CommentService {
     /// or on the page for a block without text, or whose text is gone meanwhile. Says each
     /// thread's id, in order, or `None` for one not started, as when the principal comments
     /// too fast or the page holds as many threads as it may: the merge stands all the same.
+    ///
+    /// A [`ConflictKind::DeletedInCopy`] leaves the page as it was, so the same copy merged
+    /// again finds it again. While an open thread the principal started flags it already, on
+    /// the same block or on the page, with the same text, that thread stands for it, and for
+    /// no other conflict. The other kinds write a block into the page, so a merge sent again
+    /// finds none of them.
     pub async fn flag_conflicts(
         &self,
         principal: &Principal,
         page_id: Uuid,
         conflicts: &[Conflict],
     ) -> Vec<Option<Uuid>> {
+        let mut flagged = self.flagged(principal, page_id, conflicts).await;
         let mut threads = Vec::with_capacity(conflicts.len());
         for conflict in conflicts {
             let on_block = conflict.text;
+            if let Some(thread) = flagged.take(conflict, on_block) {
+                threads.push(Some(thread));
+                continue;
+            }
             let placing = if on_block {
                 Placing::Block(conflict.block_id.clone())
             } else {
@@ -463,19 +475,24 @@ impl CommentService {
                     conflict_note(conflict.kind, on_block),
                     placing,
                 )
-                .await;
+                .await
+                .map(|posted| posted.thread.thread.id);
             if on_block && matches!(started, Err(CommentError::InvalidInput(_))) {
-                started = self
-                    .start_thread(
-                        principal,
-                        page_id,
-                        conflict_note(conflict.kind, false),
-                        Placing::Page,
-                    )
-                    .await;
+                started = match flagged.take(conflict, false) {
+                    Some(thread) => Ok(thread),
+                    None => self
+                        .start_thread(
+                            principal,
+                            page_id,
+                            conflict_note(conflict.kind, false),
+                            Placing::Page,
+                        )
+                        .await
+                        .map(|posted| posted.thread.thread.id),
+                };
             }
             threads.push(match started {
-                Ok(posted) => Some(posted.thread.thread.id),
+                Ok(thread) => Some(thread),
                 Err(error) => {
                     info!(
                         page_id = %page_id,
@@ -488,6 +505,71 @@ impl CommentService {
             });
         }
         threads
+    }
+
+    /// The open threads the principal started flagging, as a merge does, a conflict that
+    /// leaves the page as it was, when `conflicts` hold one; none when they cannot be read,
+    /// as the merge stands all the same.
+    async fn flagged(
+        &self,
+        principal: &Principal,
+        page_id: Uuid,
+        conflicts: &[Conflict],
+    ) -> Flagged {
+        if !conflicts.iter().any(|conflict| conflict.kind == REPEATED) {
+            return Flagged::default();
+        }
+        let notes = [true, false].map(|on_block| conflict_note(REPEATED, on_block).to_owned());
+        let found = self
+            .observe("find_flags", async {
+                let mut conn = self.pool().acquire().await?;
+                let threads = repo::open_threads_saying(
+                    &mut *conn,
+                    page_id,
+                    principal.user.id,
+                    &notes,
+                    count(MAX_THREADS),
+                )
+                .await?;
+                drop(conn);
+                let anchors: Vec<(Vec<u8>, Vec<u8>)> = threads
+                    .iter()
+                    .filter_map(|(thread, _)| thread.anchor.as_ref())
+                    .map(|anchor| (anchor.start.clone(), anchor.end.clone()))
+                    .collect();
+                let mut resolved = self.inner.sync.anchors(page_id, anchors).await?.into_iter();
+                let mut flags = Vec::with_capacity(threads.len());
+                for (thread, body) in threads {
+                    let block = match thread.anchor {
+                        None => None,
+                        Some(_) => match resolved.next() {
+                            Some(Anchored {
+                                block_id: Some(block_id),
+                                detached: false,
+                            }) => Some(block_id),
+                            _ => continue,
+                        },
+                    };
+                    flags.push(Flag {
+                        block,
+                        body,
+                        thread: thread.id,
+                    });
+                }
+                Ok(flags)
+            })
+            .await;
+        match found {
+            Ok(flags) => Flagged { flags },
+            Err(error) => {
+                info!(
+                    page_id = %page_id,
+                    code = error.code(),
+                    "the threads flagging a merge's conflicts already were not read"
+                );
+                Flagged::default()
+            }
+        }
     }
 
     /// Replies in a thread, for whoever may comment on its page.
@@ -978,6 +1060,42 @@ impl CommentService {
                 thread,
             })
             .collect())
+    }
+}
+
+/// The kind of a merge's conflict that leaves the page as it was, so that the same copy
+/// merged again finds it again.
+const REPEATED: ConflictKind = ConflictKind::DeletedInCopy;
+
+/// Open threads flagging a merge's conflicts of the [`REPEATED`] kind already, each standing
+/// for one of them.
+#[derive(Default)]
+struct Flagged {
+    flags: Vec<Flag>,
+}
+
+struct Flag {
+    /// The block it is on, or `None` for a thread on the page.
+    block: Option<String>,
+    /// Its first comment.
+    body: String,
+    thread: Uuid,
+}
+
+impl Flagged {
+    /// The thread flagging the conflict already, on its block or on the page as `on_block`
+    /// says, taken so that it stands for no other.
+    fn take(&mut self, conflict: &Conflict, on_block: bool) -> Option<Uuid> {
+        if conflict.kind != REPEATED {
+            return None;
+        }
+        let block = on_block.then_some(conflict.block_id.as_str());
+        let note = conflict_note(conflict.kind, on_block);
+        let at = self
+            .flags
+            .iter()
+            .position(|flag| flag.block.as_deref() == block && flag.body == note)?;
+        Some(self.flags.remove(at).thread)
     }
 }
 
