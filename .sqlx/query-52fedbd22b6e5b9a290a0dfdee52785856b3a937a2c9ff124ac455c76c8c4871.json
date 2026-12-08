@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ids.id AS \"id!\",\n                  GREATEST(\n                      COALESCE((SELECT s.last_seq FROM page_snapshots s\n                                WHERE s.page_id = ids.id), 0),\n                      COALESCE((SELECT max(u.seq) FROM page_updates u\n                                WHERE u.page_id = ids.id), 0)\n                  ) AS \"content_seq!\"\n           FROM (SELECT DISTINCT id FROM unnest($1::uuid[]) AS given (id)) AS ids",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "content_seq!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "52fedbd22b6e5b9a290a0dfdee52785856b3a937a2c9ff124ac455c76c8c4871"
+}

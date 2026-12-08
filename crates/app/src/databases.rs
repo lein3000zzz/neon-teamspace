@@ -129,6 +129,10 @@ pub struct RowView {
     pub updated_at: OffsetDateTime,
     /// When its body last changed.
     pub content_updated_at: OffsetDateTime,
+    /// The number of its body's latest change, as page trees and listings give it: see
+    /// [`neon_store::documents::content_seq`]. It grows whenever the body changes, and only
+    /// then; 0 for a body never changed since the row was made.
+    pub content_seq: i64,
     /// Set while it is in the trash.
     pub trashed_at: Option<OffsetDateTime>,
     pub access: PageAccess,
@@ -491,11 +495,33 @@ pub(crate) fn row_view(
         last_edited_by: row.last_edited_by,
         updated_at: page.updated_at,
         content_updated_at: page.content_updated_at,
+        // Read with the rows' documents: see `number_contents`.
+        content_seq: 0,
         trashed_at: page.trashed_at,
         access,
         group: None,
         etags: None,
     }
+}
+
+/// Gives each row its `content_seq` as its body has it now, all in one query.
+pub(crate) async fn number_contents<'a>(
+    executor: impl sqlx::PgExecutor<'_>,
+    rows: impl IntoIterator<Item = &'a mut RowView>,
+) -> Result<(), DatabaseError> {
+    let rows: Vec<&mut RowView> = rows.into_iter().collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let seqs: HashMap<Uuid, i64> = neon_store::documents::content_seqs(executor, &ids)
+        .await?
+        .into_iter()
+        .collect();
+    for row in rows {
+        row.content_seq = seqs.get(&row.id).copied().unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// A new property's type from what a request asks: the kind with its settings, and options

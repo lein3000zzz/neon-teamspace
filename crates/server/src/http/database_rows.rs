@@ -78,6 +78,12 @@ pub struct Row {
     /// When its body last changed.
     #[serde(with = "time::serde::rfc3339")]
     pub content_updated_at: OffsetDateTime,
+    /// The number of its body's latest change, as page trees and the workspace's page
+    /// listing give it: it grows whenever the body changes, and only then, so a client that
+    /// kept the number it read knows whether to read the body again. A row whose body never
+    /// changed since it was made has 0.
+    #[schema(example = 4182)]
+    pub content_seq: i64,
     #[serde(with = "time::serde::rfc3339::option")]
     pub trashed_at: Option<OffsetDateTime>,
     pub access: PageAccess,
@@ -112,6 +118,7 @@ impl From<RowView> for Row {
             last_edited_by: row.last_edited_by,
             updated_at: row.updated_at,
             content_updated_at: row.content_updated_at,
+            content_seq: row.content_seq,
             trashed_at: row.trashed_at,
             access: row.access.into(),
             group: row.group,

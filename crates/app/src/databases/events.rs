@@ -62,7 +62,11 @@ impl Snapshot {
 
 /// A change to tell those following a database.
 pub(crate) enum Event<'a> {
-    RowCreated(&'a Snapshot),
+    /// The row, and its body's `content_seq`.
+    RowCreated {
+        row: &'a Snapshot,
+        content_seq: i64,
+    },
     /// The row and the properties whose values changed.
     RowUpdated {
         row: &'a Snapshot,
@@ -78,7 +82,11 @@ pub(crate) enum Event<'a> {
         row_id: Uuid,
         workspace_id: Uuid,
     },
-    RowRestored(&'a Snapshot),
+    /// The row, and its body's `content_seq`.
+    RowRestored {
+        row: &'a Snapshot,
+        content_seq: i64,
+    },
     SchemaChanged {
         workspace_id: Uuid,
     },
@@ -92,11 +100,11 @@ impl Event<'_> {
     /// A short name, the message's `type`.
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::RowCreated(_) => "row_created",
+            Self::RowCreated { .. } => "row_created",
             Self::RowUpdated { .. } => "row_updated",
             Self::RowMoved { .. } => "row_moved",
             Self::RowTrashed { .. } => "row_trashed",
-            Self::RowRestored(_) => "row_restored",
+            Self::RowRestored { .. } => "row_restored",
             Self::SchemaChanged { .. } => "schema_changed",
             Self::ViewChanged { .. } => "view_changed",
         }
@@ -105,8 +113,8 @@ impl Event<'_> {
     /// The workspace of the database, for a change to its rows or schema.
     fn workspace_id(&self) -> Option<Uuid> {
         match self {
-            Self::RowCreated(row)
-            | Self::RowRestored(row)
+            Self::RowCreated { row, .. }
+            | Self::RowRestored { row, .. }
             | Self::RowUpdated { row, .. }
             | Self::RowMoved { row, .. } => Some(row.page.workspace_id),
             Self::RowTrashed { workspace_id, .. } | Self::SchemaChanged { workspace_id } => {
@@ -122,11 +130,10 @@ impl Event<'_> {
         message.insert("type".to_owned(), json!(self.name()));
         message.insert("database_id".to_owned(), json!(database_id.to_string()));
         match self {
-            Self::RowCreated(row) | Self::RowRestored(row) => {
-                message.insert(
-                    "row".to_owned(),
-                    row_json(&row.view(database_id, members_hidden)),
-                );
+            Self::RowCreated { row, content_seq } | Self::RowRestored { row, content_seq } => {
+                let mut view = row.view(database_id, members_hidden);
+                view.content_seq = *content_seq;
+                message.insert("row".to_owned(), row_json(&view));
             }
             Self::RowUpdated { row, properties } | Self::RowMoved { row, properties } => {
                 let view = row.view(database_id, members_hidden);
@@ -181,6 +188,7 @@ pub(crate) fn row_json(view: &RowView) -> Json {
         "last_edited_by": id_json(view.last_edited_by),
         "updated_at": time_json(view.updated_at),
         "content_updated_at": time_json(view.content_updated_at),
+        "content_seq": view.content_seq,
         "trashed_at": view.trashed_at.map_or(Json::Null, time_json),
     })
 }
@@ -250,6 +258,10 @@ pub(crate) async fn row_changed(pages: &PageService, row_id: Uuid, change: RowCh
         let Some(page) = neon_store::pages::get(pool, row_id).await? else {
             return Ok(None);
         };
+        let content_seq = match change {
+            RowChange::Restored => neon_store::documents::content_seq(pool, row_id).await?,
+            RowChange::Renamed | RowChange::Trashed => 0,
+        };
         let schema = Schema {
             properties: repo::properties(pool, data.database_id)
                 .await?
@@ -265,10 +277,11 @@ pub(crate) async fn row_changed(pages: &PageService, row_id: Uuid, change: RowCh
                 number: data.number,
                 cells: data.cells,
             },
+            content_seq,
         )))
     }
     .await;
-    let (database_id, row) = match loaded {
+    let (database_id, row, content_seq) = match loaded {
         Ok(Some(loaded)) => loaded,
         Ok(None) => return,
         Err(error) => {
@@ -291,7 +304,10 @@ pub(crate) async fn row_changed(pages: &PageService, row_id: Uuid, change: RowCh
             row_id,
             workspace_id: row.page.workspace_id,
         },
-        RowChange::Restored => Event::RowRestored(&row),
+        RowChange::Restored => Event::RowRestored {
+            row: &row,
+            content_seq,
+        },
     };
     publish(pages.broadcaster().as_ref(), database_id, None, &event);
 }

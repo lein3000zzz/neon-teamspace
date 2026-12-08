@@ -13,6 +13,7 @@ use neon_domain::databases::{
 use neon_domain::pages::{Page, PageAccess, PageKind, PageStyle, Placement};
 use neon_domain::workspaces::Action;
 use neon_store::databases::{self as repo, RowData};
+use neon_store::documents;
 use neon_store::pages::{self as pages_repo, Siblings};
 use serde_json::{Map, Value as Json};
 use sqlx::PgConnection;
@@ -25,7 +26,7 @@ use super::events::{Event, Snapshot};
 use super::schema::member_names;
 use super::{
     DatabaseError, DatabaseService, NO_DATABASE, NO_ROW, NO_VIEW, RowView, StoredRow, cell_keys,
-    domain_row, fitted_views, names_people, not_found, row_view,
+    domain_row, fitted_views, names_people, not_found, number_contents, row_view,
 };
 use crate::Read;
 use crate::notifications::mentions::{self, Assignment};
@@ -370,7 +371,7 @@ impl DatabaseService {
                 None => HashMap::new(),
             };
             let (shared, owner_shared) = (context.chain[0].shared, context.chain[0].owner_shared);
-            let rows = part
+            let mut rows: Vec<RowView> = part
                 .iter()
                 .map(|entry| {
                     let listed = &listed[entry.row];
@@ -404,6 +405,7 @@ impl DatabaseService {
                     view
                 })
                 .collect();
+            number_contents(&mut *conn, &mut rows).await?;
             Ok(QueryResult {
                 rows,
                 groups: outcome.groups,
@@ -524,7 +526,14 @@ impl DatabaseService {
                 number,
                 cells,
             };
-            self.publish(database_id, &Event::RowCreated(&snapshot));
+            // A new row's body was never changed: its content_seq is 0.
+            self.publish(
+                database_id,
+                &Event::RowCreated {
+                    row: &snapshot,
+                    content_seq: 0,
+                },
+            );
             let access = opened.context.access().unwrap_or(PageAccess::Edit);
             let view = row_view(
                 &opened.schema,
@@ -613,6 +622,8 @@ impl DatabaseService {
             row_check(&context, Action::EditPage)?;
             let data = lock_row(&mut tx, &context).await?;
             let schema = schema_of(&mut tx, data.database_id).await?;
+            // A change to its values leaves its body as it is.
+            let content_seq = documents::content_seq(&mut *tx, row_id).await?;
             // Someone who does not see the database knows of no property but the title, and
             // learns of none from what is refused.
             let seen = if context.parent_seen() {
@@ -633,7 +644,8 @@ impl DatabaseService {
                     number: data.number,
                     cells: data.cells.clone(),
                 };
-                let now = snapshot_view(&current, data.database_id, &context);
+                let mut now = snapshot_view(&current, data.database_id, &context);
+                now.content_seq = content_seq;
                 conflicts = conflicts_of(&seen, &now, &expected.etags)?;
                 if !conflicts.is_empty() {
                     if !expected.partial {
@@ -714,10 +726,9 @@ impl DatabaseService {
                     properties: &changes.properties,
                 },
             );
-            Ok(UpdatedRow {
-                row: snapshot_view(&snapshot, data.database_id, &context),
-                conflicts,
-            })
+            let mut row = snapshot_view(&snapshot, data.database_id, &context);
+            row.content_seq = content_seq;
+            Ok(UpdatedRow { row, conflicts })
         })
         .await
     }
@@ -749,6 +760,8 @@ impl DatabaseService {
             row_check(&context, Action::EditPage)?;
             let data = lock_row(&mut tx, &context).await?;
             let database_id = data.database_id;
+            // A move leaves its body as it is.
+            let content_seq = documents::content_seq(&mut *tx, row_id).await?;
             let mut page = context.page().clone();
             if let Some(placement) = to.placement {
                 let database = pages
@@ -815,7 +828,9 @@ impl DatabaseService {
                     properties: &changes.properties,
                 },
             );
-            Ok(snapshot_view(&snapshot, database_id, &context))
+            let mut view = snapshot_view(&snapshot, database_id, &context);
+            view.content_seq = content_seq;
+            Ok(view)
         })
         .await
     }
@@ -839,7 +854,8 @@ impl DatabaseService {
             number: data.number,
             cells: data.cells,
         };
-        let view = snapshot_view(&snapshot, data.database_id, &context);
+        let mut view = snapshot_view(&snapshot, data.database_id, &context);
+        number_contents(&mut *conn, [&mut view]).await?;
         Ok((view, snapshot.schema))
     }
 }

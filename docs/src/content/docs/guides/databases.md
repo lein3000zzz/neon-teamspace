@@ -149,7 +149,10 @@ A row answers with its `values` by property id, its `title`, its `number` and `u
 its `position` among the rows, who made and last changed it and when, and `access`, what the
 caller may do with it. `updated_at` is when the row last changed through itself or its page:
 its title, values, icon, place, cover, font or width. `content_updated_at` is when its body
-did, and `last_edited_at` the later of the two. A change to the database's properties that
+did, and `last_edited_at` the later of the two. `content_seq` is the number of its body's
+latest change, as [the listing of every page](/docs/guides/pages/#listing-every-page) and the
+page trees give it: it grows whenever the body changes, and only then, so a client that kept
+it knows whether to read the body again. A change to the database's properties that
 rewrites values, as a new type, deleted options, a deleted property or a new unique id prefix
 do, moves neither, so a client that keeps rows reads them again when the properties change.
 A row read or changed on its own also has its [etags](#values-someone-changed-meanwhile),

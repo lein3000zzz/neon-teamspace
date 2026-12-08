@@ -24,7 +24,9 @@ use super::rows::{
     snapshot_view,
 };
 use super::schema::member_names;
-use super::{DatabaseError, DatabaseService, RowView, StoredRow, domain_row, row_view};
+use super::{
+    DatabaseError, DatabaseService, RowView, StoredRow, domain_row, number_contents, row_view,
+};
 use crate::pages::{Facts, in_workspace};
 use crate::standing::Standing;
 
@@ -168,6 +170,8 @@ impl DatabaseService {
             // claimed.
             let data = lock_row(&mut tx, &context).await?;
             let schema = schema_of(&mut tx, data.database_id).await?;
+            // A claim leaves the row's body as it is.
+            let content_seq = neon_store::documents::content_seq(&mut *tx, row_id).await?;
             let assignee = assignee_property(&schema, person)?;
             let (status, option) = in_progress(&schema)?;
             let holding: HashSet<Uuid> = data
@@ -229,7 +233,9 @@ impl DatabaseService {
                     properties: &changes.properties,
                 },
             );
-            Ok(snapshot_view(&snapshot, data.database_id, &context))
+            let mut view = snapshot_view(&snapshot, data.database_id, &context);
+            view.content_seq = content_seq;
+            Ok(view)
         })
         .await
     }
@@ -324,7 +330,7 @@ impl DatabaseService {
         for database_id in &databases {
             schemas.insert(*database_id, schema_of(&mut *conn, *database_id).await?);
         }
-        Ok(visible
+        let mut tasks: Vec<Task> = visible
             .into_iter()
             .filter_map(|view| {
                 let data = rows.get(&view.page.id)?;
@@ -355,7 +361,9 @@ impl DatabaseService {
                     status,
                 })
             })
-            .collect())
+            .collect();
+        number_contents(&mut *conn, tasks.iter_mut().map(|task| &mut task.row)).await?;
+        Ok(tasks)
     }
 
     /// A row the caller sees, with its values, and each property of its database with the

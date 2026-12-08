@@ -5544,6 +5544,15 @@ export interface components {
         Row: {
             access: components["schemas"]["PageAccess"];
             /**
+             * Format: int64
+             * @description The number of its body's latest change, as page trees and the workspace's page
+             *     listing give it: it grows whenever the body changes, and only then, so a client that
+             *     kept the number it read knows whether to read the body again. A row whose body never
+             *     changed since it was made has 0.
+             * @example 4182
+             */
+            content_seq: number;
+            /**
              * Format: date-time
              * @description When its body last changed.
              */

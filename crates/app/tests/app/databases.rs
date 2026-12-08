@@ -1,7 +1,7 @@
 //! Databases: making them, their properties of every type and their values, type changes,
 //! options, views, queries, rows made, changed, moved, trashed and found by unique id,
-//! values' etags and the changes that expect them, who may do what, the cap on rows, the
-//! changes told to followers, and the metrics.
+//! values' etags and the changes that expect them, the content_seq of rows' bodies, who may do
+//! what, the cap on rows, the changes told to followers, and the metrics.
 
 use crate::support;
 
@@ -3877,4 +3877,96 @@ async fn a_query_gives_etags_when_asked(pool: PgPool) {
             .expect("read")
             .updated_at
     );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_row_carries_its_body_s_content_seq_as_the_listing_gives_it(pool: PgPool) {
+    let t = team(pool).await;
+    let mut members = Listener::join(&t, false);
+    let row = t.made("Fix login").await;
+    assert_eq!(row.content_seq, 0, "a body never changed");
+    assert_eq!(members.next().await["row"]["content_seq"], 0);
+
+    // Its body changes: every answer about the row gives the number of that change.
+    let seq = neon_store::documents::append(
+        &t.h.pool,
+        row.id,
+        &[neon_store::documents::NewUpdate {
+            update: &[0, 0],
+            author_id: t.ada.user.id,
+            created_at: t.h.time.clock().now(),
+        }],
+    )
+    .await
+    .expect("logged")
+    .expect("a number");
+    assert!(seq > 0);
+    let read = t.h.databases.row(&t.dee, row.id).await.expect("read");
+    assert_eq!(read.content_seq, seq);
+    let found =
+        t.h.databases
+            .row_by_unique_id(&t.dee, t.db(), &read.unique_id)
+            .await
+            .expect("found");
+    assert_eq!(found.content_seq, seq);
+    let queried =
+        t.h.databases
+            .query(&t.dee, t.db(), QueryInput::default())
+            .await
+            .expect("queried");
+    assert_eq!(queried.rows.len(), 1);
+    assert_eq!(queried.rows[0].content_seq, seq);
+
+    // As the workspace's listing of pages, rows included, gives it.
+    let listed =
+        t.h.pages
+            .list_pages(
+                &t.dee,
+                t.id,
+                neon_app::pages::ListingQuery {
+                    rows: true,
+                    ..neon_app::pages::ListingQuery::default()
+                },
+            )
+            .await
+            .expect("listed");
+    let entry = listed
+        .pages
+        .iter()
+        .find(|listed| listed.view.page.id == row.id)
+        .expect("the row is listed");
+    assert_eq!(entry.content_seq, seq);
+
+    // Changing its values or its place leaves its body, and the number, as they were.
+    let updated = t
+        .update(&t.dee, row.id, json!({"Status": "Done"}))
+        .await
+        .expect("changed");
+    assert_eq!(updated.content_seq, seq);
+    members.next().await;
+    let moved =
+        t.h.databases
+            .move_row(
+                &t.ada,
+                row.id,
+                RowMove {
+                    placement: Some(Placement::First),
+                    group: None,
+                },
+            )
+            .await
+            .expect("moved");
+    assert_eq!(moved.content_seq, seq);
+    members.next().await;
+
+    // A row back from the trash comes to those following with its number too.
+    t.h.pages.trash_page(&t.ada, row.id).await.expect("trashed");
+    assert_eq!(members.next().await["type"], "row_trashed");
+    t.h.pages
+        .restore_page(&t.ada, row.id)
+        .await
+        .expect("restored");
+    let restored = members.next().await;
+    assert_eq!(restored["type"], "row_restored");
+    assert_eq!(restored["row"]["content_seq"], seq);
 }

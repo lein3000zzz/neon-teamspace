@@ -164,6 +164,30 @@ pub async fn content_seq(executor: impl PgExecutor<'_>, page_id: Uuid) -> sqlx::
     .await
 }
 
+/// The [`content_seq`] of each page of `page_ids`, for many at once: each id once, in no
+/// particular order, a page with no document yet at 0.
+pub async fn content_seqs(
+    executor: impl PgExecutor<'_>,
+    page_ids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, i64)>> {
+    Ok(sqlx::query!(
+        r#"SELECT ids.id AS "id!",
+                  GREATEST(
+                      COALESCE((SELECT s.last_seq FROM page_snapshots s
+                                WHERE s.page_id = ids.id), 0),
+                      COALESCE((SELECT max(u.seq) FROM page_updates u
+                                WHERE u.page_id = ids.id), 0)
+                  ) AS "content_seq!"
+           FROM (SELECT DISTINCT id FROM unnest($1::uuid[]) AS given (id)) AS ids"#,
+        page_ids,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.content_seq))
+    .collect())
+}
+
 /// Saves a page's snapshot in place of its last one.
 pub async fn save_snapshot(
     executor: impl PgExecutor<'_>,

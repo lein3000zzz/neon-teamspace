@@ -23778,11 +23778,18 @@
           "last_edited_at",
           "updated_at",
           "content_updated_at",
+          "content_seq",
           "access"
         ],
         "properties": {
           "access": {
             "$ref": "#/components/schemas/PageAccess"
+          },
+          "content_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of its body's latest change, as page trees and the workspace's page\nlisting give it: it grows whenever the body changes, and only then, so a client that\nkept the number it read knows whether to read the body again. A row whose body never\nchanged since it was made has 0.",
+            "example": 4182
           },
           "content_updated_at": {
             "type": "string",
