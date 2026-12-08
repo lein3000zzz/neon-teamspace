@@ -103,11 +103,12 @@ their way, unread, gets `503 busy` with `Retry-After` before the edit is made, a
 may be as large: it changed nothing, and is safe to send again once one is read.
 
 An edit answers what each operation did, `results`, and the `revision` it left the page at
-when it was made on its `base`. It also answers the page's `markdown` with block ids once it
-was made, the new blocks' ids in it and anything others changed before it merged in, as a
-read then would have given it, and `markdown_revision`, that markdown's revision, set
-whatever the edit was based on. A client that keeps a copy of the page keeps these two as
-what it last read, and makes its next edit on them, with no read in between. An edit takes a
+when it was made on its `base` or merged a copy. It also answers the page's `markdown` with
+block ids once it was made, the new blocks' ids in it and anything others changed before it
+merged in, as a read then would have given it, and `markdown_revision`, that markdown's
+revision, set whatever the edit was based on. A client that keeps a copy of the page keeps
+these two as what it last read, and makes its next edit on them, with no read in between: a
+merge's `markdown` is what its copy holds now, and the `base` of its next merge. An edit takes a
 [`client_ref`](#sending-a-request-again) too: sent again with it, the edit answers the
 `results` and `revision` it first did, with the page's `markdown` and `markdown_revision` as
 they are now, which a client keeps as it would after a read.
