@@ -86,7 +86,10 @@ line `<!-- block <id> -->` before it, and for a row its properties with their va
 edits them by those ids, through the page's live document, so whoever has the page open sees
 the change at once, and what they type meanwhile stays. Its `operations` append blocks,
 insert them after a block, replace a range of blocks, find and replace text, or replace the
-whole body, in order, all or none. The
+whole body, in order, all or none. Or, alone and without a `base`, an operation merges a
+copy of the page edited elsewhere into it, as
+[merging a copy](/docs/guides/agents-over-mcp/#merging-a-copy) explains; a copy whose base
+is not this page's is refused with `409 base_unrelated`. The
 [editing section](/docs/guides/agents-over-mcp/#editing-a-page) of that guide lists them.
 Reading answers the `revision` the blocks are at; an edit that replaces a range or the body
 sends it as `base`, and is refused with `409 edit_conflict` once someone changed the page
