@@ -474,7 +474,7 @@ impl From<ContentError> for ApiError {
                     ContentError::TooLarge(_) | ContentError::TooManyNodes(_) => {
                         StatusCode::PAYLOAD_TOO_LARGE
                     }
-                    ContentError::Conflict => StatusCode::CONFLICT,
+                    ContentError::Conflict | ContentError::Unrelated => StatusCode::CONFLICT,
                     ContentError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::BAD_REQUEST,
                 };

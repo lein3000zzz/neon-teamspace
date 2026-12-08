@@ -3,6 +3,7 @@
 //! paragraphs, and the tree becomes the document's blocks.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::iter::Peekable;
 use std::ops::Range;
 
@@ -120,13 +121,72 @@ fn inline_line(line: &str) -> String {
     line
 }
 
+/// As [`try_from_markdown`], each block named by the line before it that
+/// [`to_markdown_with_ids`](super::to_markdown_with_ids) writes keeping the id it names.
+///
+/// Every block of such markdown has its line, so the lines name the blocks in document order,
+/// parents before their children: blocks get their ids only when the lines and the blocks
+/// pair so, one line to each block, the lines naming empty paragraphs to those, and each
+/// other line right before the first line of its block, as markdown writes it but for
+/// indentation, quote and list markers. None does otherwise, as when lines were added, left
+/// out or moved, or the markdown is written another way. An id named twice names the first of
+/// its blocks.
+pub fn try_from_markdown_with_ids(markdown: &str) -> Result<Document, TooDeep> {
+    let (mut document, nesting, lines) = read_named(markdown);
+    if nesting.lifted {
+        return Err(TooDeep);
+    }
+    name_blocks(&mut document, &lines);
+    Ok(document)
+}
+
+/// Gives the blocks the ids of the lines naming them, when each line pairs with a block in
+/// document order: see [`try_from_markdown_with_ids`].
+fn name_blocks(document: &mut Document, lines: &[IdLine]) {
+    fn fill(blocks: &mut [Block], ids: &mut impl Iterator<Item = Option<String>>) {
+        for block in blocks {
+            block.id = ids.next().flatten();
+            fill(&mut block.children, ids);
+        }
+    }
+    if document.walk().count() != lines.len() {
+        return;
+    }
+    let paired = document.walk().zip(lines).all(|(block, line)| {
+        let empty = block.children.is_empty()
+            && matches!(&block.kind, BlockKind::Paragraph { content, .. } if content.is_empty());
+        if empty || line.empty {
+            return empty == line.empty;
+        }
+        let written = super::to_markdown(&Document::new(vec![Block::new(block.kind.clone())]));
+        let first = written.lines().next().unwrap_or_default();
+        bare_line(first) == bare_line(&line.next)
+    });
+    if !paired {
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut ids = lines.iter().map(|line| {
+        let id = decode_id(&line.id);
+        seen.insert(id.clone()).then_some(id)
+    });
+    fill(&mut document.blocks, &mut ids);
+}
+
 fn read(markdown: &str) -> (Document, Nesting) {
-    let (markdown, escaped) = bound_markers(markdown);
-    let markdown = without_ids(&markdown);
-    let mut nesting = Nesting { lifted: escaped };
-    let blocks = parse(&markdown, &mut nesting);
-    let document = Document::new(convert(blocks, 1, &mut nesting));
+    let (document, nesting, _) = read_named(markdown);
     (document, nesting)
+}
+
+/// The blocks of markdown, how deep they nest, and the lines in it that name blocks.
+fn read_named(markdown: &str) -> (Document, Nesting, Vec<IdLine>) {
+    let (markdown, escaped) = bound_markers(markdown);
+    let lines = id_lines(&markdown);
+    let kept = without_ids(&markdown, &lines);
+    let mut nesting = Nesting { lifted: escaped };
+    let blocks = parse(&kept, &mut nesting);
+    let document = Document::new(convert(blocks, 1, &mut nesting));
+    (document, nesting, lines)
 }
 
 /// Whether a read lifted blocks out of a parent nested too deep to hold them.
@@ -211,24 +271,51 @@ fn is_rule(text: &str) -> bool {
     matches!(first, '-' | '*' | '_') && marks.clone().all(|c| c == first) && marks.count() >= 2
 }
 
-/// The markdown without the lines that name a block: each an HTML block of its own, so none
-/// in code is taken, and gone with its line, so blocks around it read as if it never was.
-/// One that names an empty paragraph stays, to be read as one.
-fn without_ids(markdown: &str) -> Cow<'_, str> {
+/// A line naming a block: where it is, the id as written, whether the block it names is an
+/// empty paragraph, which has no other line, and the line after it.
+#[derive(Debug)]
+struct IdLine {
+    /// The whole line, its line break included.
+    range: Range<usize>,
+    id: String,
+    empty: bool,
+    next: String,
+}
+
+/// A line without its indentation, its quote markers, a list marker after them and the
+/// whitespace at its end: what of a block's first line stays wherever it is written.
+fn bare_line(line: &str) -> &str {
+    let line = line.trim_start_matches(['>', ' ', '\t']).trim_end();
+    let marker = match line.as_bytes() {
+        [b'-' | b'*' | b'+', b' ', ..] => Some(2),
+        bytes => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            match bytes.get(digits..digits + 2) {
+                Some([b'.' | b')', b' ']) if (1..=9).contains(&digits) => Some(digits + 2),
+                _ => None,
+            }
+        }
+    };
+    marker.map_or(line, |at| line[at..].trim_start())
+}
+
+/// The lines that name a block, in order: each an HTML block of its own, so none in code is
+/// taken.
+fn id_lines(markdown: &str) -> Vec<IdLine> {
     if !markdown.contains(ID_OPEN) {
-        return Cow::Borrowed(markdown);
+        return Vec::new();
     }
     let events: Vec<(Event<'_>, Range<usize>)> = Parser::new_ext(markdown, options())
         .into_offset_iter()
         .collect();
-    let mut cuts: Vec<Range<usize>> = Vec::new();
+    let mut lines = Vec::new();
     for (index, (event, range)) in events.iter().enumerate() {
         let Event::Html(html) = event else {
             continue;
         };
-        if !names_block(html) {
+        let Some(id) = named_id(html) else {
             continue;
-        }
+        };
         let start = markdown[..range.start].rfind('\n').map_or(0, |at| at + 1);
         // What comes before it on its line: indentation, or the markers of a quote.
         if !markdown[start..range.start]
@@ -244,11 +331,26 @@ fn without_ids(markdown: &str) -> Cow<'_, str> {
                 .find('\n')
                 .map_or(markdown.len(), |at| range.end + at + 1)
         };
-        if names_empty_paragraph(markdown, end, &events[index + 1..]) {
-            continue;
-        }
-        cuts.push(start..end);
+        let next = markdown[end..].split('\n').next().unwrap_or_default();
+        lines.push(IdLine {
+            range: start..end,
+            id: id.to_owned(),
+            empty: names_empty_paragraph(markdown, end, &events[index + 1..]),
+            next: next.to_owned(),
+        });
     }
+    lines
+}
+
+/// The markdown without the lines that name a block, `lines`: each gone with its line, so
+/// blocks around it read as if it never was. One that names an empty paragraph stays, to be
+/// read as one.
+fn without_ids<'a>(markdown: &'a str, lines: &[IdLine]) -> Cow<'a, str> {
+    let cuts: Vec<Range<usize>> = lines
+        .iter()
+        .filter(|line| !line.empty)
+        .map(|line| line.range.clone())
+        .collect();
     if cuts.is_empty() {
         return Cow::Borrowed(markdown);
     }
@@ -290,11 +392,16 @@ fn names_empty_paragraph(markdown: &str, end: usize, after: &[(Event<'_>, Range<
 
 /// Whether an HTML block's line is one naming a block: `<!-- block <id> -->`, the id one word.
 fn names_block(html: &str) -> bool {
+    named_id(html).is_some()
+}
+
+/// The id an HTML block's line naming a block names, as written.
+fn named_id(html: &str) -> Option<&str> {
     html.trim()
         .strip_prefix(ID_OPEN)
         .and_then(|rest| rest.strip_suffix(ID_CLOSE))
         .map(str::trim_end)
-        .is_some_and(|id| {
+        .filter(|id| {
             !id.is_empty()
                 && id.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'%')

@@ -137,7 +137,8 @@ pub(crate) struct Made {
     /// What each part did, in order.
     pub(crate) applied: Vec<Applied>,
     /// The document's revision once they were made, when they were made on the revision
-    /// the edit was based on: then it is that one and these parts alone.
+    /// the edit was based on, or merged a copy: then it is that one and these parts alone,
+    /// or what `document` shows.
     pub(crate) revision: Option<String>,
     /// The document's blocks once they were made, before any other change: what reading
     /// it then would have shown.
@@ -692,8 +693,10 @@ impl Document {
                 neon_blocks::read_lenient(&txn, &self.fragment).document
             })
             .await;
+        // A merge tells the revision it left, which its next merge is based on.
+        let merged = edits.iter().any(|edit| matches!(edit, Edit::Merge(_)));
         Ok(Made {
-            revision: on_base.then(|| super::revision(&document)),
+            revision: (on_base || merged).then(|| super::revision(&document)),
             applied,
             document,
         })
@@ -742,8 +745,15 @@ impl Document {
 
     /// The document's revision now, as reading it gives it.
     fn revision(&self) -> String {
+        super::revision_of_markdown(&self.markdown())
+    }
+
+    /// The document's markdown with ids now, as reading it gives it.
+    fn markdown(&self) -> String {
         let txn = self.awareness.doc().transact();
-        super::revision(&neon_blocks::read_lenient(&txn, &self.fragment).document)
+        neon_blocks::markdown::to_markdown_with_ids(
+            &neon_blocks::read_lenient(&txn, &self.fragment).document,
+        )
     }
 
     /// How many bytes the document may grow by before it is larger than the server keeps.

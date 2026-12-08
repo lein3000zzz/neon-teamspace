@@ -44,6 +44,270 @@ fn markdown_of(answer: &Answer) -> &str {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_copy_merges_into_the_page_as_it_is_now(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({
+                "teamspace_id": general,
+                "title": "Plan",
+                "markdown": "# Goals\n\nShip it\n\nTest it\n\n---\n\n- one\n- two",
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let page = id(&created);
+    let markdown = format!("/api/v1/pages/{page}/markdown");
+    let read = t.ada.get(&markdown).await;
+    let base = markdown_of(&read).to_owned();
+    let ids = block_ids(&base);
+
+    // Meanwhile Dee edits the page.
+    for (find, replace) in [("Ship it", "Ship it today"), ("Test it", "Test it well")] {
+        let typed = t
+            .dee
+            .send(
+                Method::PATCH,
+                &markdown,
+                Some(json!({"operations": [{"op": "find_replace", "find": find, "replace": replace}]})),
+            )
+            .await;
+        assert_eq!(typed.status, StatusCode::OK, "{}", typed.body);
+    }
+
+    // Ada's copy, kept without ids: the heading edited, a paragraph Dee changed edited
+    // another way, an item added.
+    let copy = text(&base)
+        .replace("# Goals", "# Our goals")
+        .replace("Test it", "Test it twice")
+        .replace("- two", "- two\n- three");
+    let merge =
+        |copy: String| json!({"operations": [{"op": "merge", "base": base, "markdown": copy}]});
+    let merged = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(merge(copy.clone())))
+        .await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    let result = &merged.body["results"][0];
+    assert_eq!(result["changed"], json!([ids[0]]));
+    assert_eq!(result["added"].as_array().map(Vec::len), Some(2));
+    let conflict = &result["conflicts"][0];
+    assert_eq!(conflict["kind"], "changed");
+    assert_eq!(conflict["block_id"], ids[2]);
+    assert!(conflict["copy_id"].is_string(), "{conflict}");
+    let thread = conflict["thread_id"].as_str().expect("a thread").to_owned();
+
+    // The answer is the page as the merge left it, the base of the next merge.
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(merged.body["markdown"], read.body["markdown"]);
+    assert_eq!(merged.body["revision"], read.body["revision"]);
+    assert_eq!(
+        text(markdown_of(&read)),
+        "# Our goals\n\nShip it today\n\nTest it well\n\nTest it twice\n\n---\n\n- one\n- two\n- three"
+    );
+    assert_eq!(block_ids(markdown_of(&read))[0], ids[0], "edited in place");
+
+    // The conflict is flagged on the page's block, by Ada.
+    let threads = t.dee.get(&format!("/api/v1/pages/{page}/comments")).await;
+    let flagged = &threads.body["threads"][0];
+    assert_eq!(flagged["id"], thread.as_str());
+    assert_eq!(flagged["anchor"]["block_id"], ids[2]);
+    assert_eq!(
+        flagged["comments"][0]["markdown"],
+        "This block was changed here and in a synced copy at the same time. The synced \
+         version is right below; keep one."
+    );
+    assert_eq!(flagged["comments"][0]["author"]["display_name"], "ada");
+
+    // Sent again, as when its answer was lost, it changes nothing and flags nothing.
+    let again = t
+        .ada
+        .send(Method::PATCH, &markdown, Some(merge(copy.clone())))
+        .await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["revision"], read.body["revision"]);
+    assert_eq!(again.body["results"][0]["conflicts"], json!([]));
+
+    // A base from another page is refused, and nothing changes.
+    let other = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Other", "markdown": "Nothing alike"}),
+        )
+        .await;
+    let other_base = markdown_of(
+        &t.ada
+            .get(&format!("/api/v1/pages/{}/markdown", id(&other)))
+            .await,
+    )
+    .to_owned();
+    let before = t.ada.get(&markdown).await;
+    let unrelated = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "merge", "base": other_base, "markdown": "Nothing alike, edited"}]})),
+        )
+        .await;
+    assert_eq!(
+        (unrelated.status, unrelated.code()),
+        (StatusCode::CONFLICT, "base_unrelated"),
+        "{}",
+        unrelated.body
+    );
+    assert_eq!(
+        t.ada.get(&markdown).await.body["revision"],
+        before.body["revision"]
+    );
+
+    // A merge is an edit's only operation.
+    let mixed = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [
+                {"op": "merge", "base": base, "markdown": copy},
+                {"op": "append", "markdown": "More"},
+            ]})),
+        )
+        .await;
+    assert_eq!(
+        (mixed.status, mixed.code()),
+        (StatusCode::BAD_REQUEST, "invalid_input"),
+        "{}",
+        mixed.body
+    );
+    // Its base and markdown hold at most so many blocks.
+    let many = "- x\n".repeat(neon_blocks::edit::MAX_MERGE_BLOCKS + 1);
+    let huge = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "merge", "base": base, "markdown": many}]})),
+        )
+        .await;
+    assert_eq!(
+        (huge.status, huge.code()),
+        (StatusCode::BAD_REQUEST, "invalid_input"),
+        "{}",
+        huge.body
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_base_whose_blocks_are_only_in_the_page_s_history_merges(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Plan", "markdown": "First\n\nSecond"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let page = id(&created);
+    let markdown = format!("/api/v1/pages/{page}/markdown");
+    let read = t.ada.get(&markdown).await;
+    let base = markdown_of(&read).to_owned();
+    // Every block replaced: none of the base's is in the page, nor its text, but the
+    // version made as the page was created holds them.
+    let rewritten = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"base": read.body["revision"], "operations": [{"op": "replace_body", "markdown": "Brand new"}]})),
+        )
+        .await;
+    assert_eq!(rewritten.status, StatusCode::OK, "{}", rewritten.body);
+    let merged = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "merge", "base": base, "markdown": "First\n\nSecond, edited"}]})),
+        )
+        .await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    let conflict = &merged.body["results"][0]["conflicts"][0];
+    assert_eq!(conflict["kind"], "deleted_in_page");
+    assert_eq!(
+        text(markdown_of(&t.ada.get(&markdown).await)),
+        "Brand new\n\nSecond, edited"
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_copy_deleting_a_block_the_page_changed_flags_it_once_however_often_it_is_sent(
+    pool: PgPool,
+) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let created = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            json!({"teamspace_id": general, "title": "Plan", "markdown": "Keep\n\nShip it"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let page = id(&created);
+    let markdown = format!("/api/v1/pages/{page}/markdown");
+    let base = markdown_of(&t.ada.get(&markdown).await).to_owned();
+    let ids = block_ids(&base);
+    let typed = t
+        .dee
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "find_replace", "find": "Ship it", "replace": "Ship it today"}]})),
+        )
+        .await;
+    assert_eq!(typed.status, StatusCode::OK, "{}", typed.body);
+
+    let merge = json!({"operations": [{"op": "merge", "base": base, "markdown": "Keep"}]});
+    let mut flagged = Vec::new();
+    for _ in 0..2 {
+        let merged = t
+            .ada
+            .send(Method::PATCH, &markdown, Some(merge.clone()))
+            .await;
+        assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+        let conflict = &merged.body["results"][0]["conflicts"][0];
+        assert_eq!(conflict["kind"], "deleted_in_copy");
+        assert_eq!(conflict["block_id"], ids[1]);
+        flagged.push(conflict["thread_id"].as_str().expect("a thread").to_owned());
+    }
+    assert_eq!(
+        flagged[0], flagged[1],
+        "the thread flagging it is its again"
+    );
+    let threads = t.dee.get(&format!("/api/v1/pages/{page}/comments")).await;
+    assert_eq!(threads.body["threads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        text(markdown_of(&t.ada.get(&markdown).await)),
+        "Keep\n\nShip it today"
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn markdown_names_each_block_and_edits_name_them_back(pool: PgPool) {
     let state = state(pool).await;
     let app = router(state.clone(), false);

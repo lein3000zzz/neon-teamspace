@@ -1646,7 +1646,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a page's content
-         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, which show the page as it is now, a base for the next edit. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
+         * @description Makes the operations in order, all or none, through the page's live document: whoever has the page open sees the change at once, and what they type meanwhile merges with it. Operations name blocks by the ids reading the markdown shows. replace_range and replace_body need base, the revision the markdown they were made from was read at: once the page is at another, they are refused, as they would remove what was added or changed since. merge, an edit's only operation, takes a copy of the page edited elsewhere with the markdown it was made from, and merges it into the page as it is now: what the copy changed applies where the page did not change it meanwhile, and a block both changed apart keeps the page's version with the copy's right after it, flagged with a thread of comments by the caller. It is never refused for what changed meanwhile. Editing needs edit access to the page, out of the trash. The answer holds the page's markdown and its revision once the edit was made, as reading it then would have given them, so the next edit needs no read first, and the next merge has its base. With `client_ref`, an edit sent again is not made twice: it answers as the first did, with `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, which show the page as it is now, a base for the next edit. A page holds at most 16 MiB. Each user has 100 edits at once, through this route and MCP together, then two a second.
          */
         patch: operations["edit_markdown"];
         trace?: never;
@@ -3599,6 +3599,11 @@ export interface components {
             property: string;
             value?: components["schemas"]["Value"] | null;
         };
+        /**
+         * @description How the page and the copy changed a block apart.
+         * @enum {string}
+         */
+        ConflictKind: "changed" | "deleted_in_copy" | "deleted_in_page";
         /** @description A client a person connected: one identity, how far it reaches, some scopes. */
         ConnectedAppInfo: {
             /** @description How far it reaches. */
@@ -4158,12 +4163,17 @@ export interface components {
             markdown: string;
             /** @enum {string} */
             op: "replace_body";
+        } | {
+            base: string;
+            markdown: string;
+            /** @enum {string} */
+            op: "merge";
         };
         EditPage: {
             /**
              * @description The revision of the page the operations were made from, as reading it or the last
              *     edit answered. Needed by `replace_range` and `replace_body`, which are refused with
-             *     `edit_conflict` once the page is at another revision.
+             *     `edit_conflict` once the page is at another revision. A merge does without it.
              */
             base?: string | null;
             /**
@@ -4174,13 +4184,27 @@ export interface components {
              * @example 0193a5b2-0000-7000-8000-00000000c0de
              */
             client_ref?: string | null;
-            /** @description Made in order, all or none: 1 to 50. */
+            /** @description Made in order, all or none: 1 to 50, or one `merge`. */
             operations: components["schemas"]["EditOperation"][];
         };
         /** @description What one operation did. */
         EditResult: {
             /** @description The ids of the blocks it added, in order, those under them left out. */
             added: string[];
+            /**
+             * @description The ids of the blocks a merge changed in place, in order: they keep their ids and
+             *     colours, and, while their type stays the same, the comments on the text they keep. A
+             *     block whose type changed was written anew in place, and comments on its text
+             *     detached. Empty for other operations.
+             */
+            changed: string[];
+            /**
+             * @description The blocks a merge found changed in the page and in the copy apart, in order. Empty
+             *     for other operations.
+             */
+            conflicts: components["schemas"]["MergeConflict"][];
+            /** @description The ids of the blocks a merge moved, in order. Empty for other operations. */
+            moved: string[];
             /** @description How many blocks it removed, those under them left out. */
             removed: number;
             /** @description The ids of the blocks it removed, in order, those under them left out. */
@@ -4193,7 +4217,8 @@ export interface components {
             /**
              * @description The page's blocks once the edit was made, as reading it then would have given them:
              *     each after a line `<!-- block <id> -->`, the blocks the edit added with their new
-             *     ids, and what anyone else changed before it, merged. For an edit sent again with its
+             *     ids, and what anyone else changed before it, merged. After a merge, what the copy
+             *     now holds, and the `base` of its next merge. For an edit sent again with its
              *     `client_ref`, the page's blocks as they are now.
              * @example <!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->
              *     # Plan
@@ -4209,9 +4234,9 @@ export interface components {
             /** @description What each operation did, in order. */
             results: components["schemas"]["EditResult"][];
             /**
-             * @description The page's revision after the edit, when it was made on its `base`: the next edit
-             *     may name it without reading again. Null otherwise, as the page may hold changes the
-             *     caller has not read.
+             * @description The page's revision after the edit, when it was made on its `base`, or merged: the
+             *     next edit may name it without reading again. Null otherwise, as the page may hold
+             *     changes the caller has not read.
              */
             revision?: string | null;
         };
@@ -4802,6 +4827,26 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description Off, a mention of them tells them nothing: share the page with them first. */
             sees_page: boolean;
+        };
+        /** @description A block a merge found changed in the page and in the copy merged, each another way. */
+        MergeConflict: {
+            /**
+             * @description The block flagged: the page's own, which stays, or for `deleted_in_page` the copy's
+             *     version, put back.
+             */
+            block_id: string;
+            /** @description For `changed`, the copy's version, written right after the page's. */
+            copy_id?: string | null;
+            kind: components["schemas"]["ConflictKind"];
+            /**
+             * Format: uuid
+             * @description The thread of comments flagging it, started by the caller: on the block, or on the
+             *     page for a block without text. For `deleted_in_copy`, which leaves the page as it
+             *     was, the caller's open thread flagging it already, when the same copy was merged
+             *     before. Null when none could be started, as when the caller comments too fast; the
+             *     merge stands all the same.
+             */
+            thread_id?: string | null;
         };
         Meta: {
             /**
@@ -12778,7 +12823,7 @@ export interface operations {
                     "application/json": components["schemas"]["EditedPage"];
                 };
             };
-            /** @description invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
+            /** @description invalid_input: no operations or more than 50, a merge beside other operations, a merge's base or markdown holding more than 20000 blocks, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12814,7 +12859,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
+            /** @description edit_conflict: the page is no longer at base, and the edit replaces blocks; base_unrelated: a merge's base is not this page's, none of its blocks in the page or its history and none of its text in the page; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs. */
             409: {
                 headers: {
                     [name: string]: unknown;

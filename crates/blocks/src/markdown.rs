@@ -97,7 +97,8 @@
 //! the lines it kept change nothing. A line that names a block with no lines of its own, one
 //! followed by a blank line, another such line, the end of the list item, quote or toggle it
 //! is in, or the end of the text, reads as the empty paragraph it names, so those come back
-//! too.
+//! too. [`try_from_markdown_with_ids`] reads the blocks with the ids their lines name, while
+//! each line still stands right before its block.
 //!
 //! # What markdown loses
 //!
@@ -132,7 +133,10 @@ mod write;
 /// its own reading of them may be out of date.
 pub const MARKDOWN_DIALECT: u32 = 1;
 
-pub use parse::{MAX_DEPTH, TooDeep, from_markdown, inline_from_markdown, try_from_markdown};
+pub use parse::{
+    MAX_DEPTH, TooDeep, from_markdown, inline_from_markdown, try_from_markdown,
+    try_from_markdown_with_ids,
+};
 pub(crate) use write::{encode_id, holds_children};
 pub use write::{to_markdown, to_markdown_with_ids};
 

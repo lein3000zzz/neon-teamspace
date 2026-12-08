@@ -9,17 +9,26 @@
 //! `409 edit_conflict` once the page is at another: see [`neon_app::sync::revision`]. Markdown a caller sends, here, to
 //! a new page or over MCP, nests at most [`MAX_DEPTH`] levels of blocks: deeper is refused,
 //! as an incoming webhook refuses it, rather than read at the last level as an import is.
+//!
+//! A `merge` operation takes a copy of the page made elsewhere, with the markdown it was made
+//! from, and merges it into the page as it is now, never refused for what changed meanwhile:
+//! see [`neon_blocks::edit::Merge`]. Each block both changed apart gets a thread of comments
+//! by the caller, and the answer tells the markdown the merge left, which the copy's next
+//! merge is based on.
 
 use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use neon_app::comments::CommentService;
 use neon_app::databases::{DatabaseService, RowDetails, etag};
 use neon_app::pages::{ClientRefClaim, ClientRefTarget, client_ref_request};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
-use neon_blocks::edit::{Applied, Edit};
-use neon_blocks::markdown::{MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown};
+use neon_blocks::edit::{Applied, Conflict, Edit, MAX_MERGE_BLOCKS, Merge};
+use neon_blocks::markdown::{
+    MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown, try_from_markdown_with_ids,
+};
 use neon_domain::pages::PageKind as DomainPageKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -134,18 +143,41 @@ pub enum EditOperation {
     /// which stay as they are with their ids. The markdown reading gives, sent back with
     /// its lines naming blocks, changes nothing.
     ReplaceBody { markdown: String },
+    /// Merges a copy of the page into it as it is now: `base` is the markdown with block
+    /// ids the copy was made from, as reading gave it, and `markdown` the copy now, with or
+    /// without those lines. What the copy changed since `base` applies where the page did
+    /// not change it meanwhile; a block both changed apart keeps the page's version with the
+    /// copy's right after it, flagged with a thread of comments. An edit's only operation;
+    /// it needs no `base` revision. Each of `base` and `markdown` holds at most 20000 blocks.
+    Merge { base: String, markdown: String },
 }
 
 /// The blocks of markdown a caller sends, refused with `invalid_input` when they nest deeper
 /// than [`MAX_DEPTH`] levels.
 pub(crate) fn read_markdown(markdown: &str) -> Result<Document, ApiError> {
-    try_from_markdown(markdown).map_err(|TooDeep| {
-        ApiError::new(
+    try_from_markdown(markdown).map_err(too_deep)
+}
+
+fn too_deep(_: TooDeep) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_input",
+        format!("the markdown nests blocks more than {MAX_DEPTH} levels deep"),
+    )
+}
+
+/// The blocks of a merge's markdown, with the ids its lines name, refused with
+/// `invalid_input` when they nest too deep or are more than [`MAX_MERGE_BLOCKS`].
+fn read_merged(markdown: &str, what: &str) -> Result<Vec<neon_blocks::Block>, ApiError> {
+    let document = try_from_markdown_with_ids(markdown).map_err(too_deep)?;
+    if document.walk().count() > MAX_MERGE_BLOCKS {
+        return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_input",
-            format!("the markdown nests blocks more than {MAX_DEPTH} levels deep"),
-        )
-    })
+            format!("a merge's {what} holds at most {MAX_MERGE_BLOCKS} blocks"),
+        ));
+    }
+    Ok(document.blocks)
 }
 
 impl TryFrom<EditOperation> for Edit {
@@ -172,6 +204,11 @@ impl TryFrom<EditOperation> for Edit {
             EditOperation::ReplaceBody { markdown } => Self::ReplaceBody {
                 blocks: blocks(&markdown)?,
             },
+            EditOperation::Merge { base, markdown } => Self::Merge(Merge {
+                base: read_merged(&base, "base")?,
+                blocks: read_merged(&markdown, "markdown")?,
+                related: false,
+            }),
         })
     }
 }
@@ -179,11 +216,11 @@ impl TryFrom<EditOperation> for Edit {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditPage {
-    /// Made in order, all or none: 1 to 50.
+    /// Made in order, all or none: 1 to 50, or one `merge`.
     pub operations: Vec<EditOperation>,
     /// The revision of the page the operations were made from, as reading it or the last
     /// edit answered. Needed by `replace_range` and `replace_body`, which are refused with
-    /// `edit_conflict` once the page is at another revision.
+    /// `edit_conflict` once the page is at another revision. A merge does without it.
     #[serde(default)]
     pub base: Option<String>,
     /// A key of the client's own for this request, 1 to 64 printable ASCII characters such
@@ -201,13 +238,14 @@ pub struct EditedPage {
     pub page: Page,
     /// What each operation did, in order.
     pub results: Vec<EditResult>,
-    /// The page's revision after the edit, when it was made on its `base`: the next edit
-    /// may name it without reading again. Null otherwise, as the page may hold changes the
-    /// caller has not read.
+    /// The page's revision after the edit, when it was made on its `base`, or merged: the
+    /// next edit may name it without reading again. Null otherwise, as the page may hold
+    /// changes the caller has not read.
     pub revision: Option<String>,
     /// The page's blocks once the edit was made, as reading it then would have given them:
     /// each after a line `<!-- block <id> -->`, the blocks the edit added with their new
-    /// ids, and what anyone else changed before it, merged. For an edit sent again with its
+    /// ids, and what anyone else changed before it, merged. After a merge, what the copy
+    /// now holds, and the `base` of its next merge. For an edit sent again with its
     /// `client_ref`, the page's blocks as they are now.
     #[schema(example = "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n")]
     pub markdown: String,
@@ -228,15 +266,84 @@ pub struct EditResult {
     pub removed_ids: Vec<String>,
     /// How many times it replaced the text it was to find.
     pub replaced: usize,
+    /// The ids of the blocks a merge changed in place, in order: they keep their ids and
+    /// colours, and, while their type stays the same, the comments on the text they keep. A
+    /// block whose type changed was written anew in place, and comments on its text
+    /// detached. Empty for other operations.
+    pub changed: Vec<String>,
+    /// The ids of the blocks a merge moved, in order. Empty for other operations.
+    pub moved: Vec<String>,
+    /// The blocks a merge found changed in the page and in the copy apart, in order. Empty
+    /// for other operations.
+    pub conflicts: Vec<MergeConflict>,
 }
 
-impl From<Applied> for EditResult {
-    fn from(applied: Applied) -> Self {
+/// A block a merge found changed in the page and in the copy merged, each another way.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MergeConflict {
+    pub kind: ConflictKind,
+    /// The block flagged: the page's own, which stays, or for `deleted_in_page` the copy's
+    /// version, put back.
+    pub block_id: String,
+    /// For `changed`, the copy's version, written right after the page's.
+    pub copy_id: Option<String>,
+    /// The thread of comments flagging it, started by the caller: on the block, or on the
+    /// page for a block without text. For `deleted_in_copy`, which leaves the page as it
+    /// was, the caller's open thread flagging it already, when the same copy was merged
+    /// before. Null when none could be started, as when the caller comments too fast; the
+    /// merge stands all the same.
+    pub thread_id: Option<Uuid>,
+}
+
+/// How the page and the copy changed a block apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    /// Both changed it: the page's version stays, the copy's is right after it.
+    Changed,
+    /// The copy deleted it and the page changed it: it stays.
+    DeletedInCopy,
+    /// The page deleted it and the copy changed it: the copy's version is back.
+    DeletedInPage,
+}
+
+impl From<neon_blocks::edit::ConflictKind> for ConflictKind {
+    fn from(kind: neon_blocks::edit::ConflictKind) -> Self {
+        match kind {
+            neon_blocks::edit::ConflictKind::Changed => Self::Changed,
+            neon_blocks::edit::ConflictKind::DeletedInCopy => Self::DeletedInCopy,
+            neon_blocks::edit::ConflictKind::DeletedInPage => Self::DeletedInPage,
+        }
+    }
+}
+
+impl MergeConflict {
+    fn new(conflict: Conflict, thread_id: Option<Uuid>) -> Self {
+        Self {
+            kind: conflict.kind.into(),
+            block_id: conflict.block_id,
+            copy_id: conflict.copy_id,
+            thread_id,
+        }
+    }
+}
+
+impl EditResult {
+    /// What an operation did, its conflicts flagged by the threads given, in order.
+    fn new(applied: Applied, threads: Vec<Option<Uuid>>) -> Self {
+        let mut threads = threads.into_iter();
         Self {
             added: applied.added,
             removed: applied.removed,
             removed_ids: applied.removed_ids,
             replaced: applied.replaced,
+            changed: applied.changed,
+            moved: applied.moved,
+            conflicts: applied
+                .conflicts
+                .into_iter()
+                .map(|conflict| MergeConflict::new(conflict, threads.next().flatten()))
+                .collect(),
         }
     }
 }
@@ -295,12 +402,48 @@ impl From<Edited> for EditedPage {
         let markdown = to_markdown_with_ids(&edited.document);
         Self {
             page: edited.page.into(),
-            results: edited.applied.into_iter().map(Into::into).collect(),
+            results: edited
+                .applied
+                .into_iter()
+                .map(|applied| EditResult::new(applied, Vec::new()))
+                .collect(),
             revision: edited.revision,
             markdown_revision: revision_of_markdown(&markdown),
             markdown,
         }
     }
+}
+
+/// Makes the operations of an edit of a page's content as the principal, through REST and
+/// MCP alike, and starts a thread of comments, as them, on each block a merge found changed
+/// apart.
+pub(crate) async fn edit_page(
+    sync: &SyncService,
+    comments: &CommentService,
+    principal: &neon_domain::auth::Principal,
+    id: Uuid,
+    operations: Vec<EditOperation>,
+    base: Option<String>,
+) -> Result<EditedPage, ApiError> {
+    let edits = operations
+        .into_iter()
+        .map(Edit::try_from)
+        .collect::<Result<_, _>>()?;
+    let mut edited = sync.edit(principal, id, edits, base).await?;
+    let mut results = Vec::with_capacity(edited.applied.len());
+    for applied in std::mem::take(&mut edited.applied) {
+        let threads = if applied.conflicts.is_empty() {
+            Vec::new()
+        } else {
+            comments
+                .flag_conflicts(principal, id, &applied.conflicts)
+                .await
+        };
+        results.push(EditResult::new(applied, threads));
+    }
+    let mut page = EditedPage::from(edited);
+    page.results = results;
+    Ok(page)
 }
 
 /// A page's content as markdown, with a row's properties: what reading it shows.
@@ -359,11 +502,17 @@ pub(super) async fn get_markdown(
                    type meanwhile merges with it. Operations name blocks by the ids reading the \
                    markdown shows. replace_range and replace_body need base, the revision the \
                    markdown they were made from was read at: once the page is at another, they \
-                   are refused, as they would remove what was added or changed since. Editing \
-                   needs edit access to the page, out of the trash. The answer holds the page's \
-                   markdown and its revision once the edit was made, as reading it then would \
-                   have given them, so the next edit needs no read first. With `client_ref`, \
-                   an edit sent again is not made twice: it answers as the first did, with \
+                   are refused, as they would remove what was added or changed since. merge, \
+                   an edit's only operation, takes a copy of the page edited elsewhere with the \
+                   markdown it was made from, and merges it into the page as it is now: what \
+                   the copy changed applies where the page did not change it meanwhile, and a \
+                   block both changed apart keeps the page's version with the copy's right after \
+                   it, flagged with a thread of comments by the caller. It is never refused for \
+                   what changed meanwhile. Editing needs edit access to the page, out of the \
+                   trash. The answer holds the page's markdown and its revision once the edit \
+                   was made, as reading it then would have given them, so the next edit needs \
+                   no read first, and the next merge has its base. With `client_ref`, an edit \
+                   sent again is not made twice: it answers as the first did, with \
                    `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, \
                    which show the page as it is now, a base for the next edit. A page holds at \
                    most 16 MiB. Each user has 100 edits at once, through this route and MCP \
@@ -372,11 +521,11 @@ pub(super) async fn get_markdown(
     request_body = EditPage,
     responses(
         (status = OK, description = "What each operation did.", body = EditedPage),
-        (status = BAD_REQUEST, description = "invalid_input: no operations or more than 50, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.", body = ErrorBody),
+        (status = BAD_REQUEST, description = "invalid_input: no operations or more than 50, a merge beside other operations, a merge's base or markdown holding more than 20000 blocks, markdown nesting blocks more than 32 levels deep, a database, or a client_ref that is not 1 to 64 printable ASCII characters; base_required: replace_range or replace_body without base; edit_refused: an operation names a block the page lacks or blocks that are no range, or its text is not in the page, there more than once, or with all more than 10000 times, or its blocks would go in so far into a long page that one edit's writes pass more than 4000000 blocks, or take longer than a second, and nothing changed.", body = ErrorBody),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),
         (status = FORBIDDEN, description = "forbidden: the caller views the page and does not edit it, or it is in the trash; or insufficient_scope.", body = ErrorBody),
         (status = NOT_FOUND, description = "not_found.", body = ErrorBody),
-        (status = CONFLICT, description = "edit_conflict: the page is no longer at base, and the edit replaces blocks; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
+        (status = CONFLICT, description = "edit_conflict: the page is no longer at base, and the edit replaces blocks; base_unrelated: a merge's base is not this page's, none of its blocks in the page or its history and none of its text in the page; nothing changed. client_ref_reused: the client_ref was sent with another request; or client_ref_in_progress, with Retry-After: the request first sent with it still runs.", body = ErrorBody),
         (status = PAYLOAD_TOO_LARGE, description = "document_too_large: the page would grow past what it holds, or the operations' markdown makes more than 100000 blocks, table rows and cells, runs of text, line breaks and mentions together.", body = ErrorBody),
         (status = TOO_MANY_REQUESTS, description = "rate_limited: too many edits of pages' content; Retry-After says when to try again.", body = ErrorBody),
         (status = SERVICE_UNAVAILABLE, description = "unavailable: the server is stopping; or busy, with Retry-After: the caller has 8 large answers on their way already, and the edit, whose answer may be large, was not made: read them, then send it again.", body = ErrorBody),
@@ -402,13 +551,16 @@ pub(super) async fn edit_markdown(
         let state = state.clone();
         let principal = principal.clone();
         async move {
-            let edits = body
-                .operations
-                .into_iter()
-                .map(Edit::try_from)
-                .collect::<Result<_, _>>()?;
-            let edited = state.sync.edit(&principal, id, edits, body.base).await?;
-            Ok((StatusCode::OK, EditedPage::from(edited)))
+            let edited = edit_page(
+                &state.sync,
+                &state.comments,
+                &principal,
+                id,
+                body.operations,
+                body.base,
+            )
+            .await?;
+            Ok((StatusCode::OK, edited))
         }
     };
     let Some(client_ref) = client_ref else {

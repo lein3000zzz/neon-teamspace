@@ -367,6 +367,7 @@ merges with it and stays where they typed it, unless the operation removes that 
 | `replace_range` | `from`, `to`, `markdown` | Replaces the blocks from `from` to `to`, siblings in order, both included; `to` is `from` unless set. Empty `markdown` removes them. |
 | `find_replace` | `find`, `replace`, `all` | Replaces the text, in every block's text, table cells and code included. |
 | `replace_body` | `markdown` | Replaces every block, but those that come out the same, which stay with their ids. The markdown `read_page` gave, sent back unchanged, changes nothing. |
+| `merge` | `base`, `markdown` | Merges a copy of the page you edited into the page as it is now; see [Merging a copy](#merging-a-copy). An edit's only operation. |
 
 `find_replace` matches the text exactly, character for character, case included, and within
 one line, so neither `find` nor `replace` may hold a line break. The replacement takes the
@@ -396,10 +397,12 @@ bring back. So:
 - An edit made on its `base` answers the `revision` it leaves the page at, which is the
   `base` of the next edit, so a series of edits needs one read. One made off its `base`, or
   without one, answers a null `revision`, as the page may hold what the caller has not read.
+  A merge needs no `base` and always answers a `revision`, that of the markdown it left.
 - Either way, an edit answers the page's `markdown` with block ids once it was made, the
   blocks it added with their new ids and whatever else the page held merged in, as reading
   the page then would have shown it, and `markdown_revision`, that markdown's revision. It
-  is a read: the next edit may name `markdown_revision` as its `base`.
+  is a read: the next edit may name `markdown_revision` as its `base`, and the next merge
+  takes `markdown` as its `base`.
 
 The page in an edit's answer, as in `read_page`, names who changed its content last and when,
 `last_edited_by` and `content_updated_at`, as of the page's last stored snapshot. Those move
@@ -441,6 +444,77 @@ past that are refused at once. Markdown, an edit's or `create_page`'s, nests blo
   ]
 }}
 ```
+
+### Merging a copy
+
+An agent that edits a page at length, or a program that keeps a page in a file, works on a
+copy while people go on typing in the page. `merge` takes that copy and the markdown it was
+made from, and makes the copy's changes to the page as it is now. Nothing the others typed
+is lost, and the server never refuses the edit for what changed meanwhile.
+
+```json
+{"name": "edit_page", "arguments": {
+  "page_id": "0193a5b2-0000-7000-8000-0000000000a1",
+  "operations": [{"op": "merge",
+    "base": "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n\n<!-- block 0193a5b2-0000-7000-8000-0000000000b2 -->\nShip it\n",
+    "markdown": "# Plan\n\nShip it on Friday\n\nThen tell the team\n"}]
+}}
+```
+
+- `base` is the markdown `read_page` gave, its lines naming blocks included, or the
+  `markdown` the last merge answered. `markdown` is the copy now, with or without those
+  lines.
+- The server compares the three block by block, as `read_page` shows them. It knows the
+  base's blocks by their ids, and the copy's by their ids where it kept the lines, else by
+  what they hold. A block the copy holds that the base does not, it added; one the base holds
+  that the copy does not, it deleted; one it holds changed, or elsewhere, it edited or moved.
+  Markdown written another way, such as `*` for bullets or `__bold__`, is no change.
+- Each of the copy's changes to a block the page left alone applies. An edited block keeps
+  its id and colours, and, while its type stays the same, the comments on the text it keeps.
+  The merge rewrites only the text that changed, so whatever someone types elsewhere in the
+  block stays. A block whose type changes, such as a paragraph made a heading or an item
+  made a checklist item, is written anew in place, and comments on its text detach. An
+  added block goes after the block the copy has it after, and after anything the page added
+  at that place. A moved block keeps its id and colours.
+- A change the page made the same way counts once, so a copy merged twice, as when an
+  answer was lost, changes nothing the second time.
+- The merge never adds or deletes an empty paragraph, which markdown shows by its line
+  alone, so a copy kept without those lines deletes none of them.
+
+When the copy and the page changed a block apart, the merge keeps both and flags it:
+
+| `kind` | What happened | What the merge does |
+|---|---|---|
+| `changed` | Both changed it, each another way. | Keeps the page's version, and writes the copy's right after it, and after the blocks shown after it. |
+| `deleted_in_copy` | The copy deleted it; the page changed it. | Keeps it. |
+| `deleted_in_page` | The page deleted it; the copy changed it. | Puts the copy's version back where the copy has it. |
+
+For each of these the caller starts a comment thread on the block, saying what happened and
+what to do. For `changed` it reads "This block was changed here and in a synced copy at the
+same time. The synced version is right below; keep one." A block without text, such as a
+divider or an image, gets its thread on the page instead. Teammates and agents see it in
+the page's comments, and settle it by deleting one version. A `deleted_in_copy` conflict
+leaves the page as it was, so the same copy merged again reports it again, with the thread
+already flagging it while that thread is open, and starts no other.
+
+The result lists the ids of the blocks the merge `added`, removed (`removed_ids`, with their
+count in `removed`), `changed` in place and `moved`, and its `conflicts`. Each conflict has
+its `kind`, the `block_id` it flags, the `copy_id` of the copy's version for `changed`, and
+the `thread_id` of its thread. That is null when the server could not start one, as when
+the caller comments too fast; the merge stands anyway. The answer's `markdown` is the page
+with its block ids as the merge left it, and `revision` and `markdown_revision` are its
+revision. The copy now holds that markdown, and it is the `base` of the next merge.
+
+Merged into the wrong page, a base would delete and place blocks at random. So when none of
+the base's blocks is in the page or its [history](/docs/guides/history/), and none of its
+text is in the page, the merge answers `409 base_unrelated` and changes nothing. Blocks
+without text, such as a divider, are no text in common. Read the page again then.
+
+`merge` is an edit's only operation and needs no `base` revision. Its `base` and `markdown`
+hold at most 20000 blocks each, and both travel in one request of at most 2 MiB. Over REST,
+`PATCH /api/v1/pages/{id}/markdown` takes the edit's `client_ref` for a merge as for any
+edit: a merge sent again with it is not made again, starts no thread, and answers with the
+first answer's results and the page's `markdown` as it is now.
 
 ## Claiming a task
 
