@@ -26,8 +26,10 @@ use neon_app::pages::{ClientRefClaim, ClientRefTarget, client_ref_request};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Conflict, Edit, MAX_MERGE_BLOCKS, Merge};
+use neon_blocks::embeds::TitleEmbeds;
 use neon_blocks::markdown::{
-    MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown, try_from_markdown_with_ids,
+    MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown_with_embeds,
+    try_from_markdown_with_ids,
 };
 use neon_domain::pages::PageKind as DomainPageKind;
 use schemars::JsonSchema;
@@ -141,7 +143,8 @@ pub enum EditOperation {
     },
     /// Replaces every block with those of `markdown`, but those that come out the same,
     /// which stay as they are with their ids. The markdown reading gives, sent back with
-    /// its lines naming blocks, changes nothing.
+    /// its lines naming blocks, changes nothing, but that a paragraph that is `![[Title]]`
+    /// alone becomes an embed once exactly one page the caller sees has that title.
     ReplaceBody { markdown: String },
     /// Merges a copy of the page into it as it is now: `base` is the markdown with block
     /// ids the copy was made from, as reading gave it, and `markdown` the copy now, with or
@@ -152,10 +155,10 @@ pub enum EditOperation {
     Merge { base: String, markdown: String },
 }
 
-/// The blocks of markdown a caller sends, refused with `invalid_input` when they nest deeper
-/// than [`MAX_DEPTH`] levels.
-pub(crate) fn read_markdown(markdown: &str) -> Result<Document, ApiError> {
-    try_from_markdown(markdown).map_err(too_deep)
+/// The blocks of markdown a caller sends, with the paragraphs among them that embed a page by
+/// title alone, refused with `invalid_input` when they nest deeper than [`MAX_DEPTH`] levels.
+pub(crate) fn read_markdown(markdown: &str) -> Result<(Document, TitleEmbeds), ApiError> {
+    try_from_markdown_with_embeds(markdown).map_err(too_deep)
 }
 
 fn too_deep(_: TooDeep) -> ApiError {
@@ -180,35 +183,43 @@ fn read_merged(markdown: &str, what: &str) -> Result<Vec<neon_blocks::Block>, Ap
     Ok(document.blocks)
 }
 
-impl TryFrom<EditOperation> for Edit {
-    type Error = ApiError;
-
-    fn try_from(operation: EditOperation) -> Result<Self, ApiError> {
-        let blocks = |markdown: &str| read_markdown(markdown).map(|document| document.blocks);
-        Ok(match operation {
-            EditOperation::Append { markdown } => Self::Append {
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::InsertAfter { block_id, markdown } => Self::InsertAfter {
-                block_id,
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::ReplaceRange { from, to, markdown } => Self::ReplaceRange {
-                to: to.unwrap_or_else(|| from.clone()),
-                from,
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::FindReplace { find, replace, all } => {
-                Self::FindReplace { find, replace, all }
+impl EditOperation {
+    /// The edit the operation makes, with the paragraphs of the blocks it writes that embed a
+    /// page by title alone.
+    pub(crate) fn read(self) -> Result<(Edit, TitleEmbeds), ApiError> {
+        let read = |markdown: &str| {
+            read_markdown(markdown).map(|(document, embeds)| (document.blocks, embeds))
+        };
+        Ok(match self {
+            Self::Append { markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::Append { blocks }, embeds)
             }
-            EditOperation::ReplaceBody { markdown } => Self::ReplaceBody {
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::Merge { base, markdown } => Self::Merge(Merge {
-                base: read_merged(&base, "base")?,
-                blocks: read_merged(&markdown, "markdown")?,
-                related: false,
-            }),
+            Self::InsertAfter { block_id, markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::InsertAfter { block_id, blocks }, embeds)
+            }
+            Self::ReplaceRange { from, to, markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                let to = to.unwrap_or_else(|| from.clone());
+                (Edit::ReplaceRange { from, to, blocks }, embeds)
+            }
+            Self::FindReplace { find, replace, all } => (
+                Edit::FindReplace { find, replace, all },
+                TitleEmbeds::default(),
+            ),
+            Self::ReplaceBody { markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::ReplaceBody { blocks }, embeds)
+            }
+            Self::Merge { base, markdown } => (
+                Edit::Merge(Merge {
+                    base: read_merged(&base, "base")?,
+                    blocks: read_merged(&markdown, "markdown")?,
+                    related: false,
+                }),
+                TitleEmbeds::default(),
+            ),
         })
     }
 }
@@ -427,9 +438,9 @@ pub(crate) async fn edit_page(
 ) -> Result<EditedPage, ApiError> {
     let edits = operations
         .into_iter()
-        .map(Edit::try_from)
+        .map(EditOperation::read)
         .collect::<Result<_, _>>()?;
-    let mut edited = sync.edit(principal, id, edits, base).await?;
+    let mut edited = sync.edit_with_embeds(principal, id, edits, base).await?;
     let mut results = Vec::with_capacity(edited.applied.len());
     for applied in std::mem::take(&mut edited.applied) {
         let threads = if applied.conflicts.is_empty() {
@@ -469,7 +480,10 @@ pub(crate) async fn page_markdown(
     description = "Its blocks as markdown, each block's id on a line of its own before it, \
                    `<!-- block <id> -->`, which the edits name, and for a row its properties \
                    with their values and etags, which `PATCH /rows/{id}` names in `expect`; and \
-                   the revision they are at, which an edit replacing blocks names as its base. A \
+                   the revision they are at, which an edit replacing blocks names as its base. \
+                   The markdown is Neon's dialect, version 2: GitHub-flavoured markdown with \
+                   callouts, highlights and page embeds as Obsidian writes them, and Obsidian's \
+                   math and wikilinks kept as written. A \
                    database has no body of its own: read its rows.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     responses(
@@ -509,14 +523,18 @@ pub(super) async fn get_markdown(
                    block both changed apart keeps the page's version with the copy's right after \
                    it, flagged with a thread of comments by the caller. It is never refused for \
                    what changed meanwhile. Editing needs edit access to the page, out of the \
-                   trash. The answer holds the page's markdown and its revision once the edit \
-                   was made, as reading it then would have given them, so the next edit needs \
-                   no read first, and the next merge has its base. With `client_ref`, an edit \
-                   sent again is not made twice: it answers as the first did, with \
-                   `Idempotent-Replayed: true`, but for `markdown` and `markdown_revision`, \
-                   which show the page as it is now, a base for the next edit. A page holds at \
-                   most 16 MiB. Each user has 100 edits at once, through this route and MCP \
-                   together, then two a second.",
+                   trash. A paragraph that other operations write as `![[Title]]` alone embeds \
+                   the one page of that title out of the trash the caller sees in the \
+                   workspace, its case aside, of the first 100 titles the operations name \
+                   together, and stays text otherwise, as it does escaped, \
+                   `!\\[\\[Title\\]\\]`. The answer holds the page's markdown and its \
+                   revision once the edit was made, as reading it then would have given them, \
+                   so the next edit needs no read first, and the next merge has its base. With \
+                   `client_ref`, an edit sent again is not made twice: it answers as the first \
+                   did, with `Idempotent-Replayed: true`, but for `markdown` and \
+                   `markdown_revision`, which show the page as it is now, a base for the next \
+                   edit. A page holds at most 16 MiB. Each user has 100 edits at once, through \
+                   this route and MCP together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(

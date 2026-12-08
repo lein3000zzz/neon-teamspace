@@ -26,6 +26,7 @@
 
 mod access;
 mod client_refs;
+mod embeds;
 mod error;
 mod favorites;
 mod imports;
@@ -62,6 +63,7 @@ pub use client_refs::{
     CLIENT_REF_KEPT, ClientRefClaim, ClientRefTarget, ClientRefTicket, MAX_CLIENT_REF,
     check_client_ref, client_ref_request,
 };
+pub use embeds::{Embedding, MAX_EMBED_TITLES};
 pub use error::PageError;
 pub use imports::{Imported, ImportedContent, ImportedPage};
 pub use listing::{ListedPage, ListingQuery, PageListing};

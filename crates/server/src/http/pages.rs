@@ -381,10 +381,12 @@ pub struct CreatePage {
     summary = "Create a page",
     description = "Under a page the caller edits, at the top of a teamspace they are in, or as \
                    one of their private pages, which guests have none of. The caller edits it. \
-                   It starts with the content of `markdown`, if any. Nothing goes under a \
-                   database or a row: a database's subpages are its rows, added at \
-                   `/databases/{id}/rows`. With `client_ref`, a request sent again makes no \
-                   second page: it answers as the first did, with `Idempotent-Replayed: true`.",
+                   It starts with the content of `markdown`, if any, where a paragraph that \
+                   is `![[Title]]` alone embeds the one page of that title the caller sees, \
+                   of the first 100 titles. Nothing goes under a database or a row: a \
+                   database's subpages are its rows, added at `/databases/{id}/rows`. With \
+                   `client_ref`, a request sent again makes no second page: it answers as the \
+                   first did, with `Idempotent-Replayed: true`.",
     params(("id" = Uuid, Path, description = "The workspace's id.")),
     request_body = CreatePage,
     responses(
@@ -414,9 +416,10 @@ pub(super) async fn create_page(
             let location = location(body.parent_id, body.teamspace_id, body.private)?;
             let content = match &body.markdown {
                 Some(markdown) => {
+                    let (document, embeds) = super::content::read_markdown(markdown)?;
                     state
                         .sync
-                        .first_snapshot(&super::content::read_markdown(markdown)?)
+                        .new_page_content(&principal, id, location, document, &embeds)
                         .await?
                 }
                 None => None,

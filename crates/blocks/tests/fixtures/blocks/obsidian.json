@@ -1,0 +1,49 @@
+[
+  {
+    "type": "callout",
+    "props": { "kind": "note" },
+    "content": "A note with no title"
+  },
+  {
+    "type": "callout",
+    "props": { "kind": "warning", "title": "Mind the gap", "fold": "open" },
+    "content": [
+      { "type": "text", "text": "Folds, and starts ", "styles": {} },
+      { "type": "text", "text": "open", "styles": { "bold": true } }
+    ],
+    "children": [
+      { "type": "paragraph", "content": "A paragraph inside it" },
+      { "type": "bulletListItem", "content": "and a list" },
+      {
+        "type": "callout",
+        "props": { "kind": "tip", "title": "Nested", "fold": "closed" },
+        "content": "A callout in a callout, folded"
+      }
+    ]
+  },
+  {
+    "type": "callout",
+    "props": { "kind": "quote" },
+    "content": "",
+    "children": [{ "type": "paragraph", "content": "Only children" }]
+  },
+  {
+    "type": "paragraph",
+    "content": [
+      { "type": "text", "text": "Plain, ", "styles": {} },
+      { "type": "text", "text": "highlighted", "styles": { "backgroundColor": "yellow" } },
+      { "type": "text", "text": " and ", "styles": {} },
+      { "type": "text", "text": "bold highlighted", "styles": { "backgroundColor": "yellow", "bold": true } },
+      { "type": "text", "text": ", then ", "styles": {} },
+      { "type": "text", "text": "red", "styles": { "backgroundColor": "red" } }
+    ]
+  },
+  {
+    "type": "embed",
+    "props": { "pageId": "0193a5b2-0000-7000-8000-0000000000a1", "title": "Roadmap" }
+  },
+  {
+    "type": "embed",
+    "props": {}
+  }
+]

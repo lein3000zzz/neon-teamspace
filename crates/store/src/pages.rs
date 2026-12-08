@@ -679,6 +679,64 @@ pub async fn titled_for(
     .await
 }
 
+/// Of the same pages [`titled_for`] looks among, those whose titles are one of `titles`,
+/// their case aside, each with the one of `titles` it is: for each title the most recently
+/// changed first, at most `per_title` of them.
+pub async fn titled_any_of_for(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    guest: bool,
+    titles: &[String],
+    per_title: i64,
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    Ok(sqlx::query!(
+        r#"WITH RECURSIVE shared (id, depth) AS (
+               SELECT s.page_id, 0 FROM page_shares s
+               JOIN pages r ON r.id = s.page_id
+               WHERE s.user_id = $2 AND r.workspace_id = $1
+             UNION
+               SELECT c.id, d.depth + 1 FROM shared d
+               JOIN pages c ON c.parent_id = d.id
+               WHERE d.depth < $6
+           ),
+           visible AS MATERIALIZED (
+               SELECT p.id FROM pages p
+               LEFT JOIN teamspaces t ON t.id = p.teamspace_id
+               WHERE p.workspace_id = $1 AND p.trashed_at IS NULL
+                 AND ((NOT $3 AND p.teamspace_id IS NOT NULL
+                       AND (t.access <> 'private'
+                            OR EXISTS (SELECT 1 FROM teamspace_members m
+                                       WHERE m.teamspace_id = p.teamspace_id
+                                         AND m.user_id = $2)))
+                      OR (NOT $3 AND p.owner_id = $2)
+                      OR p.id IN (SELECT id FROM shared))
+           ),
+           matched AS (
+               SELECT p.id, w.title,
+                      row_number() OVER (
+                          PARTITION BY w.title
+                          ORDER BY GREATEST(p.updated_at, p.content_updated_at) DESC, p.id
+                      ) AS rank
+               FROM pages p
+               JOIN visible v ON v.id = p.id
+               JOIN unnest($4::text[]) AS w (title) ON lower(p.title) = lower(w.title)
+           )
+           SELECT id AS "id!", title AS "title!" FROM matched WHERE rank <= $5"#,
+        workspace_id,
+        user_id,
+        guest,
+        titles,
+        per_title,
+        WALK_LIMIT,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.title))
+    .collect())
+}
+
 /// Which of `ids` are `root` or under it, or no longer exist: the pages a change to
 /// `root` and the pages under it may concern, of those open.
 pub async fn within(

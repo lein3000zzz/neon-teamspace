@@ -1,0 +1,217 @@
+[
+  {
+    "id": "block-1",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "one",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "two words",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-2",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "mid",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "word",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": "highlight",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-3",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "bold",
+        "styles": {
+          "bold": true,
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "italic",
+        "styles": {
+          "italic": true,
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "struck",
+        "styles": {
+          "strike": true,
+          "backgroundColor": "yellow"
+        }
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-4",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "only part",
+        "styles": {
+          "bold": true,
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": " of it",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-5",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "a highlight\nover a line break",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-6",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "a == b == c stays text, a === b too",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-7",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "===three=== stays text, and so does ==this==",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-8",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "(y)",
+        "styles": {
+          "backgroundColor": "yellow"
+        }
+      },
+      {
+        "type": "text",
+        "text": "z",
+        "styles": {}
+      }
+    ],
+    "children": []
+  }
+]

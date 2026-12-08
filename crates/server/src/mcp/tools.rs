@@ -323,7 +323,11 @@ pub(crate) const TOOLS: [Spec; 26] = [
                       expect. Images are `![name](url)` and other files \
                       `:::file [name](url)`, `:::video` or `:::audio`; a url \
                       /api/v1/files/{id} is a file kept on this server, which GET with the same \
-                      token reads. Upload one with POST /api/v1/pages/{id}/files. A database \
+                      token reads. Upload one with POST /api/v1/pages/{id}/files. A callout is \
+                      a quote opening `> [!kind] Title`, a highlight `==text==`, and another \
+                      page shown in this one `![[Title]]{page:<id>}`; written `![[Title]]` \
+                      alone, unescaped, it shows the one page of that title you see, of the \
+                      first 100 titles a write names. A database \
                       itself has no body: use get_database and query_database. With \
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
@@ -374,7 +378,8 @@ pub(crate) const TOOLS: [Spec; 26] = [
                       open sees it at once, and what they type meanwhile stays. Operations: \
                       append, insert_after a block, replace_range of sibling blocks (empty \
                       markdown removes them), find_replace of text within one line (once, unless \
-                      all), replace_body (blocks that stay the same are kept). Blocks are named \
+                      all), replace_body (blocks that stay the same are kept, but that a \
+                      `![[Title]]` alone may now embed the page of that title). Blocks are named \
                       by the ids read_page shows; markdown nests at most 32 levels deep. \
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \
@@ -1674,10 +1679,19 @@ async fn create_page(
     given: CreatePageArguments,
 ) -> Result<Json, ToolError> {
     let at = location(given.parent_id, given.teamspace_id, given.private)?;
-    let content = match &given.markdown {
-        Some(markdown) => s
+    let markdown = given.markdown.as_deref().map(read_markdown).transpose()?;
+    let workspace_id = new_page_workspace(
+        s,
+        principal,
+        given.workspace_id,
+        given.parent_id,
+        given.teamspace_id,
+    )
+    .await?;
+    let content = match markdown {
+        Some((document, embeds)) => s
             .sync
-            .first_snapshot(&read_markdown(markdown)?)
+            .new_page_content(principal, workspace_id, at, document, &embeds)
             .await
             .map_err(refused)?,
         None => None,
@@ -1690,14 +1704,6 @@ async fn create_page(
         content,
     };
     let placement = given.placement.map(Into::into).unwrap_or_default();
-    let workspace_id = new_page_workspace(
-        s,
-        principal,
-        given.workspace_id,
-        given.parent_id,
-        given.teamspace_id,
-    )
-    .await?;
     let created = s
         .pages
         .create_page(principal, workspace_id, at, placement, new)

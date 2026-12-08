@@ -29,6 +29,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit, EditError, Merge};
+use neon_blocks::embeds::TitleEmbeds;
 use neon_blocks::markdown::to_markdown_with_ids;
 use neon_domain::auth::Principal;
 use neon_domain::pages::{PageAccess, PageKind};
@@ -41,7 +42,7 @@ use yrs::sync::{Message, SyncMessage};
 
 use super::document::{Command, Made, Unedited};
 use super::{CloseReason, JOIN_ATTEMPTS, LoadError, SyncService, protocol};
-use crate::pages::{ImportedContent, PageError, PageView};
+use crate::pages::{Embedding, ImportedContent, Location, PageError, PageView};
 use crate::ratelimit::Bucket;
 
 /// The most parts one edit has.
@@ -208,6 +209,26 @@ impl SyncService {
         edits: Vec<Edit>,
         base: Option<String>,
     ) -> Result<Edited, ContentError> {
+        let edits = edits
+            .into_iter()
+            .map(|edit| (edit, TitleEmbeds::default()))
+            .collect();
+        self.edit_with_embeds(principal, page_id, edits, base).await
+    }
+
+    /// As [`edit`](Self::edit), each edit read from markdown with the paragraphs of its
+    /// blocks that embed a page by title alone, `![[Title]]`: each embeds the page of that
+    /// title the principal sees, the titles of all the edits looked up together, at most
+    /// [`MAX_EMBED_TITLES`](crate::pages::MAX_EMBED_TITLES) of them. See
+    /// [`PageService::resolve_embeds`](crate::pages::PageService::resolve_embeds).
+    pub async fn edit_with_embeds(
+        &self,
+        principal: &Principal,
+        page_id: Uuid,
+        edits: Vec<(Edit, TitleEmbeds)>,
+        base: Option<String>,
+    ) -> Result<Edited, ContentError> {
+        let (mut edits, embeds): (Vec<Edit>, Vec<TitleEmbeds>) = edits.into_iter().unzip();
         self.observe("edit", async {
             if edits.is_empty() || edits.len() > MAX_EDITS {
                 return Err(ContentError::InvalidInput(format!(
@@ -227,6 +248,17 @@ impl SyncService {
                 .within_nodes(nodes)
                 .map_err(ContentError::TooManyNodes)?;
             let view = self.editable(principal, page_id).await?;
+            let mut writes: Vec<Embedding<'_>> = edits
+                .iter_mut()
+                .zip(&embeds)
+                .filter(|(_, embeds)| !embeds.is_empty())
+                .filter_map(|(edit, embeds)| Some((edit.blocks_mut()?.as_mut_slice(), embeds)))
+                .collect();
+            self.inner
+                .pages
+                .resolve_embeds(principal, view.page.workspace_id, &mut writes)
+                .await?;
+            drop(writes);
             let parts: Vec<&'static str> = edits.iter().map(Edit::name).collect();
             let workspace_id = view.page.workspace_id;
             let author = principal.user.id;
@@ -417,6 +449,42 @@ impl SyncService {
             });
         }
         Err(ContentError::Unavailable(CloseReason::ServerError))
+    }
+
+    /// The first snapshot of a page the principal makes at `location` in the workspace,
+    /// holding `document`, as [`first_snapshot`](Self::first_snapshot) makes it: read from
+    /// markdown, each paragraph `embeds` names embeds the page of its title the principal
+    /// sees, as an edit's does. That is looked up only once the blocks are within the most
+    /// written at once, and only when the principal may make a page there: otherwise making
+    /// it is refused anyway, as it would be without them.
+    pub async fn new_page_content(
+        &self,
+        principal: &Principal,
+        workspace_id: Uuid,
+        location: Location,
+        mut document: Document,
+        embeds: &TitleEmbeds,
+    ) -> Result<Option<ImportedContent>, ContentError> {
+        self.inner
+            .within_nodes(document.nodes())
+            .map_err(ContentError::TooManyNodes)?;
+        if !embeds.is_empty()
+            && self
+                .inner
+                .pages
+                .may_create(principal, workspace_id, location)
+                .await?
+        {
+            self.inner
+                .pages
+                .resolve_embeds(
+                    principal,
+                    workspace_id,
+                    &mut [(document.blocks.as_mut_slice(), embeds)],
+                )
+                .await?;
+        }
+        self.first_snapshot(&document).await
     }
 
     /// The first snapshot of a new page's document, holding `document`: `None` for no

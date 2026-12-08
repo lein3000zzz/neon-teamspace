@@ -21,14 +21,20 @@
 //! | image | `![name](url "caption")` on a line of its own |
 //! | video, audio, file | `:::video [name](url "caption")`, `:::audio ...`, `:::file ...` |
 //! | database | `:::database <databaseId>`, or `:::database <databaseId> view=<viewId>` |
+//! | callout | `> [!kind]` with `+` or `-` when it folds, and its title; its text and children on the `> ` lines after |
+//! | embed | `![[Title]]{page:<id>}` on a line of its own |
 //! | bold, italic, strikethrough | `**bold**`, `*italic*`, `~~strike~~`; `<strong>`, `<em>` and `<del>` where the delimiters would not parse |
+//! | highlight, a yellow background | `==highlight==`; `<mark>` where the delimiters would not parse |
 //! | underline | `<u>underline</u>` |
 //! | inline code | `` `code` `` |
 //! | link | `[text](url)` |
 //! | mention | `@[Name](user:<id>)` for a person, agent or integration, `@[Title](page:<id>)` for a page |
 //!
-//! Children nest under list items, by indentation, and under toggles. The children of other
-//! blocks are written after their parent, at its level.
+//! Children nest under list items, by indentation, under toggles, and in callouts. The
+//! children of other blocks are written after their parent, at its level.
+//!
+//! The markdown is Neon's dialect, version [`MARKDOWN_DIALECT`]: GitHub-flavoured markdown,
+//! the extension below, and the parts of Obsidian's syntax this section names.
 //!
 //! # The extension
 //!
@@ -60,6 +66,45 @@
 //! `~`, so a UUID is written as it is, and any other word on the line makes it text. A line
 //! of colons that closes nothing is text, as is a line that starts with an escaped colon,
 //! `\:::`.
+//!
+//! # Obsidian's syntax
+//!
+//! A callout is a quote whose first line is `[!kind]`, as Obsidian writes one:
+//!
+//! ```markdown
+//! > [!warning]- Mind the gap
+//! > The callout's text.
+//! >
+//! > - Its children, any markdown.
+//! ```
+//!
+//! The kind is one of [`CalloutKind`](crate::CalloutKind)'s, or another name Obsidian gives
+//! one, such as `tldr` for `abstract`, in any case; it is written by its own name. `+` or `-`
+//! right after the brackets makes it fold, open or closed to start with. The rest of the line
+//! is its title, read as plain text. The lines after it, up to a line of `>` alone, are its
+//! text, and the blocks after that its children. A quote of a kind Neon does not know stays a
+//! quote.
+//!
+//! An embed shows another page in this one. It is written `![[Title]]{page:<id>}` on a line
+//! of its own: the page's title when it was embedded, a backslash escaping `\`, `[`, `]` and
+//! `|` in it, and the page's id, encoded as a database's. Without `{page:…}`, `![[Title]]` is
+//! text, like any wikilink. Alone in its paragraph, as written, the server may make it an
+//! embed of the page its title names: [`from_markdown_with_embeds`] tells where those
+//! paragraphs are, and [`crate::embeds`] how. Escaped, `!\[\[Title\]\]` reads as the same
+//! text, but is never made an embed.
+//!
+//! `==text==` is highlighted: its background is [`HIGHLIGHT_COLOR`](crate::HIGHLIGHT_COLOR).
+//! `==` opens a highlight before anything but whitespace and closes one after anything but
+//! whitespace, a run of `=` longer than two is text, and an escaped `\=` is text. A
+//! background of another colour is not written.
+//!
+//! Math, `$…$` and `$$…$$`, and wikilinks, `[[…]]`, are text, kept exactly as they are
+//! written: backslashes and markdown inside them are not read. Math may go on over several
+//! lines, as Obsidian writes display math, `$$` on lines of their own: its line breaks are
+//! the text's, written as line endings alone, without `\`. So are footnotes, block
+//! references, `%%comments%%` and Dataview: Neon gives them no meaning, and writes them back
+//! as they were. The writer escapes `$`, `[`, `]`, `==` and the like only where they would
+//! read as something else.
 //!
 //! # Mentions
 //!
@@ -104,15 +149,18 @@
 //!
 //! - Block ids. Read blocks have none until they are written into a document.
 //! - Text and background colours, of blocks and of text, and text alignment, except a table
-//!   column's.
+//!   column's and a highlight's yellow.
 //! - Empty paragraphs, unless written with their ids.
 //! - The nesting of children under blocks other than list items and toggles.
 //! - Tables' column widths, header columns, spans and cell colours, and a table without a
 //!   header row, which comes back with its first row as the header.
 //! - Images' and videos' preview widths and whether files show a preview.
 //! - A numbered list item that restarts at 1 right after another numbered list.
-//! - Whitespace at the edges of bold, italic and strikethrough text, which is written
-//!   outside the style.
+//! - Whitespace at the edges of bold, italic, strikethrough and highlighted text, which is
+//!   written outside the style.
+//! - The styles of a callout's title, which is plain text, links and mentions in it reading
+//!   as their text, and the name a callout's kind was written with when it is another of
+//!   Obsidian's names for it.
 //! - Nesting deeper than [`MAX_DEPTH`] levels of blocks. Reading, a quote or list item that
 //!   would be deeper is left out, its content read at its parent's level; a toggle, quote or
 //!   list item at the last level holds no children, which follow it there instead; and a line
@@ -126,17 +174,18 @@
 mod parse;
 mod write;
 
+pub use parse::{
+    MAX_DEPTH, TooDeep, from_markdown, from_markdown_with_embeds, inline_from_markdown,
+    try_from_markdown, try_from_markdown_with_embeds, try_from_markdown_with_ids,
+};
+
 /// The version of the markdown this module reads and writes, which the API tells clients
 /// as `markdown_dialect`. Bump it by one whenever the same markdown comes to mean other
 /// blocks, or the same blocks come to be written otherwise, such as a new syntax read or an
 /// escape written differently: a client that keeps copies of pages as markdown then knows
-/// its own reading of them may be out of date.
-pub const MARKDOWN_DIALECT: u32 = 1;
-
-pub use parse::{
-    MAX_DEPTH, TooDeep, from_markdown, inline_from_markdown, try_from_markdown,
-    try_from_markdown_with_ids,
-};
+/// its own reading of them may be out of date. Version 2 added callouts, highlights, embeds,
+/// and math and wikilinks kept as written.
+pub const MARKDOWN_DIALECT: u32 = 2;
 pub(crate) use write::{encode_id, holds_children};
 pub use write::{to_markdown, to_markdown_with_ids};
 

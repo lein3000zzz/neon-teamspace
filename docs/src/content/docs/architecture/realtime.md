@@ -20,7 +20,8 @@ import { WebsocketProvider } from "y-websocket";
 
 const doc = new Y.Doc();
 const url = `${location.origin.replace(/^http/, "ws")}/ws/pages`;
-const provider = new WebsocketProvider(url, pageId, doc);
+// The blocks the editor knows, numbered as the web app's EDITOR_SCHEMA: see below.
+const provider = new WebsocketProvider(url, pageId, doc, { params: { schema: "1" } });
 // BlockNote's collaboration options take this fragment.
 const fragment = doc.getXmlFragment("document-store");
 ```
@@ -37,6 +38,14 @@ The server checks the request before it upgrades, in this order:
 
 `?comments=true` after the room asks for the page's [comment messages](#comment-messages)
 too, as the web app does: y-websocket's `params` option adds it.
+
+`?schema=` names the version of the blocks the client's editor knows, their types and their
+props, which goes up whenever a release adds one. The web app sends its own. An editor that
+lacks a block type deletes such blocks from the document as it loads it, for everyone, so a
+connection on a session cookie, which only the web app has, that names a version older than
+the server's, or none, is upgraded and then closed at once with `4426`, before anything of
+the document is sent. The web app then loads the page again, for the editor the release
+brought. A client on an API token or an OAuth token need not send it.
 
 The origin check stops cross-site WebSocket hijacking. The check that guards requests that
 change something covers `POST`, `PATCH` and `DELETE`, and an upgrade is a `GET`; without its
@@ -329,13 +338,16 @@ awareness echo keeps that from happening while the page is open.
 | `4408` | The client fell behind on what the server sent. |
 | `4413` | The change would make the document larger than the server keeps. |
 | `4422` | An update that needs changes the server does not have. Reconnect, to sync them. |
+| `4426` | A connection on a session cookie from an editor older than the server's, which names an older `?schema=`, or none. Load the page again. |
 | `4429` | Too many messages. |
 
 y-websocket reconnects after any close but 4400 to 4499. A client should stop after `4401`,
 which needs a new sign-in, after `4403`, `4404`, `4413` and `1009`, which reconnecting does
 not cure, as the same change would be sent again, and after `1003` and `1007`, which mean it
 sent what the server cannot read. It should reconnect after `4408` and `4429` after a pause,
-and at once after the rest, `4422` included. The web app does so.
+and at once after the rest, `4422` included. The web app does so, and loads the page again
+after `4426`, at most once a minute; past that, it says a new version came and offers to load
+the page.
 
 ## Stopping
 

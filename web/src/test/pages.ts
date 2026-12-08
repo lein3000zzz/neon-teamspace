@@ -308,6 +308,21 @@ export function fakePages(options: Options = {}) {
       const found = find(String(params["id"]));
       return found ? HttpResponse.json(found) : missing();
     }),
+    // A page's content: a paragraph naming it, as the server writes markdown with ids.
+    http.get(`${base}/markdown`, ({ params }) => {
+      const found = find(String(params["id"]));
+      if (found === undefined) {
+        return missing();
+      }
+      if (found.kind === "database") {
+        return apiError(400, "invalid_input", "a database has no body");
+      }
+      return HttpResponse.json({
+        page: found,
+        markdown: `<!-- block block-1 -->\nThe **${found.title}** page.\n`,
+        revision: "AAAAAAAAAAAAAAAAAAAAAA",
+      });
+    }),
     http.patch(
       base,
       record((body, params) => {

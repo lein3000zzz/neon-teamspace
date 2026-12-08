@@ -1000,3 +1000,62 @@ async fn an_edit_refused_for_large_answers_on_their_way_was_not_made(pool: PgPoo
     let read = t.ada.get(&markdown).await;
     assert_eq!(markdown_of(&read).matches("Then more").count(), 1);
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_body_sent_back_unchanged_embeds_a_page_its_title_has_come_to_name(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let create = |title: &str, markdown: &str| json!({"teamspace_id": general, "title": title, "markdown": markdown});
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let created = t
+        .ada
+        .post(&pages, create("Notes", "Intro\n\n![[Roadmap]]"))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let markdown = format!("/api/v1/pages/{}/markdown", id(&created));
+    let read = t.ada.get(&markdown).await;
+    // No page has the title yet: it is the text it reads as, written as Obsidian has it.
+    assert_eq!(text(markdown_of(&read)), "Intro\n\n![[Roadmap]]");
+    let ids = block_ids(markdown_of(&read));
+
+    let roadmap = id(&t.ada.post(&pages, create("Roadmap", "")).await);
+    let sent = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"base": read.body["revision"], "operations": [
+                {"op": "replace_body", "markdown": markdown_of(&read)},
+            ]})),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    // Sent back unchanged, every block stays but that paragraph, which embeds the page now.
+    assert_eq!(sent.body["results"][0]["removed_ids"], json!([ids[1]]));
+    let embed = format!("![[Roadmap]]{{page:{roadmap}}}");
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(text(markdown_of(&read)), format!("Intro\n\n{embed}"));
+    assert_eq!(block_ids(markdown_of(&read))[0], ids[0]);
+
+    // Escaped, it stays text whatever the page; as Obsidian writes it, it embeds the page.
+    let appended = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [
+                {"op": "append", "markdown": "!\\[\\[Roadmap\\]\\]"},
+                {"op": "append", "markdown": "![[roadmap|the plan]]"},
+            ]})),
+        )
+        .await;
+    assert_eq!(appended.status, StatusCode::OK, "{}", appended.body);
+    let read = t.ada.get(&markdown).await;
+    assert_eq!(
+        text(markdown_of(&read)),
+        format!("Intro\n\n{embed}\n\n![[Roadmap]]\n\n{embed}")
+    );
+}

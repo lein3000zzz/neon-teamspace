@@ -129,6 +129,19 @@ impl Edit {
         }
     }
 
+    /// The blocks it writes, if any: for a merge, its copy's.
+    pub fn blocks_mut(&mut self) -> Option<&mut Vec<Block>> {
+        match self {
+            Self::Append { blocks }
+            | Self::InsertAfter { blocks, .. }
+            | Self::ReplaceRange { blocks, .. }
+            | Self::ReplaceBody { blocks }
+            | Self::Restore { blocks } => Some(blocks),
+            Self::Merge(merge) => Some(&mut merge.blocks),
+            Self::FindReplace { .. } => None,
+        }
+    }
+
     /// A short name, for logs and metric labels.
     pub fn name(&self) -> &'static str {
         match self {
@@ -182,7 +195,8 @@ pub enum EditError {
     #[error(
         "blocks {from} and {to} are not siblings: a range runs between blocks under the same \
          block, or both at the top; markdown writes the blocks under a paragraph, a heading \
-         and other blocks but list items, toggles and quotes after it, though they are under it"
+         and other blocks but list items, toggles, quotes and callouts after it, though they \
+         are under it"
     )]
     NotSiblings { from: String, to: String },
     #[error("block {to} comes before block {from}: a range runs from its first block to its last")]

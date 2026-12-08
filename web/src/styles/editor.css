@@ -262,6 +262,233 @@ html .bn-root [data-database-embed] {
 }
 
 /*
+ * Callouts, each kind in its own hue, Obsidian's, at the accent's lightness and
+ * chroma, so its colour keeps the accent's contrast on the ground in every
+ * palette and mode: a tint behind the box, a bar down its side, and its icon
+ * and title in the colour. A quote is in the palette's muted ink. The kinds'
+ * colours are set wherever a kind is named, the kind menu's items too.
+ */
+[data-callout] {
+  --callout-h: 250;
+  --callout: oklch(var(--accent-l) var(--accent-c) var(--callout-h));
+  --callout-soft: oklch(var(--accent-l) var(--accent-c) var(--callout-h) / 0.1);
+}
+[data-callout="abstract"] {
+  --callout-h: 200;
+}
+[data-callout="tip"] {
+  --callout-h: 180;
+}
+[data-callout="success"] {
+  --callout-h: 145;
+}
+[data-callout="question"] {
+  --callout-h: 75;
+}
+[data-callout="warning"] {
+  --callout-h: 55;
+}
+[data-callout="failure"],
+[data-callout="danger"],
+[data-callout="bug"] {
+  --callout-h: 25;
+}
+[data-callout="example"] {
+  --callout-h: 295;
+}
+[data-callout="quote"] {
+  --callout: var(--fg-muted);
+  --callout-soft: var(--hover);
+}
+[data-callout] .callout-menu-icon {
+  color: var(--callout);
+}
+
+html .bn-root .callout {
+  margin-block: 0.25rem;
+  border-left: 3px solid var(--callout);
+  border-radius: var(--radius);
+  background-color: var(--callout-soft);
+  padding: 0.375rem 0.75rem 0.5rem 0.5rem;
+}
+html .bn-root .callout-header {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  color: var(--callout);
+  font-weight: 600;
+}
+html .bn-root .callout-icon,
+html .bn-root .callout-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: none;
+  border-radius: calc(var(--radius) * 0.75);
+  background: transparent;
+  color: var(--callout);
+}
+html .bn-root .callout-kind-button,
+html .bn-root .callout-fold {
+  cursor: pointer;
+}
+html .bn-root .callout-kind-button:hover,
+html .bn-root .callout-fold:hover {
+  background-color: var(--hover);
+}
+html .bn-root .callout-icon svg,
+html .bn-root .callout-fold svg {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+html .bn-root .callout-fold svg {
+  transition: rotate 120ms ease;
+}
+html .bn-root .callout-fold[aria-expanded="true"] svg {
+  rotate: 90deg;
+}
+html .bn-root .callout-title {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--callout);
+  font: inherit;
+  font-weight: 600;
+}
+/* With no title of its own, a callout shows its kind's name, as Obsidian does. */
+html .bn-root .callout-title::placeholder {
+  color: var(--callout);
+  opacity: 1;
+}
+html .bn-root .callout-title:focus-visible,
+html .bn-root .callout-kind-button:focus-visible,
+html .bn-root .callout-fold:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+html .bn-root .callout:not([data-open]) > .callout-body {
+  display: none;
+}
+html .bn-root .callout-body {
+  padding-left: 0.25rem;
+}
+
+/*
+ * A page embedded in another, as a card in the palette's raised surface and
+ * lines, set in the interface's font: its icon, title and the start of its
+ * text. One the reader may not see is drawn dashed, with a lock.
+ */
+html .bn-root .embed-card {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-block: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--raised);
+  padding: 0.75rem;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  text-decoration: none;
+}
+html .bn-root a.embed-card:hover {
+  border-color: var(--fg-muted);
+  background-color: var(--hover);
+}
+html .bn-root a.embed-card:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+html .bn-root .embed-card[data-embed="hidden"],
+html .bn-root .embed-card[data-embed="failed"],
+html .bn-root .embed-card[data-embed="unset"] {
+  border-style: dashed;
+  background-color: transparent;
+}
+html .bn-root .embed-card[data-embed="loading"] {
+  min-height: 3.5rem;
+}
+html .bn-root .embed-card[data-embed="picker"] {
+  flex-direction: column;
+  gap: 0.5rem;
+}
+html .bn-root .embed-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--fg-muted);
+}
+html .bn-root .embed-icon svg {
+  width: 1rem;
+  height: 1rem;
+}
+html .bn-root .embed-body {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+html .bn-root .embed-title {
+  font-weight: 600;
+}
+html .bn-root .embed-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.875em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+html .bn-root .embed-search {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) * 0.75);
+  background-color: var(--bg);
+  padding: 0.375rem 0.5rem;
+  color: var(--fg);
+  font: inherit;
+}
+html .bn-root .embed-search:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+html .bn-root .embed-results {
+  display: grid;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+html .bn-root .embed-results button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border: none;
+  border-radius: calc(var(--radius) * 0.75);
+  background: transparent;
+  padding: 0.375rem 0.5rem;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+html .bn-root .embed-results button:hover,
+html .bn-root .embed-results button:focus-visible {
+  background-color: var(--hover);
+}
+
+/*
  * The text each inline thread is on, underlined and tinted, the open one
  * stronger. The underline marks it where colours are forced too. Mentions
  * are styled with the app's, in index.css, as comments show them as well.
