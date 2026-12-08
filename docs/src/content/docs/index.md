@@ -13,7 +13,7 @@ hero:
       variant: secondary
 ---
 
-:::note[0.2.2, the latest release]
+:::note[0.2.3, the latest release]
 Accounts, workspaces and teamspaces, pages edited together in real time with their history,
 databases with their boards, comments, mentions and the inbox, search, agents over MCP and
 the API, OAuth for their clients, webhooks both ways and attachments work, in the API and
@@ -21,9 +21,14 @@ the web app, with the Docker images that serve them. 0.2.0 added the desktop and
 [apps](/docs/guides/apps/), editing on phones and tablets, and updates from the admin
 settings. 0.2.1 reworked the [admin settings](/docs/admin/settings/), sent the test mail to
 any address, and reached outside the stack through an
-[HTTP proxy](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies). 0.2.2 lets an
+[HTTP proxy](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies). 0.2.2 let an
 OAuth or MCP connection work in several workspaces, in all of them, or with
-[full access](/docs/guides/oauth/#access-levels). The
+[full access](/docs/guides/oauth/#access-levels). 0.2.3 adds Obsidian's callouts,
+highlights and embedded pages to the editor and to [Neon markdown](/docs/reference/markdown/),
+and what a client needs to keep a copy of a workspace in sync: a
+[listing of what changed](/docs/guides/pages/#listing-every-page), requests safe to
+[send again](/docs/guides/pages/#sending-a-request-again), and
+[merging a copy](/docs/guides/agents-over-mcp/#merging-a-copy) of a page. The
 [changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md) lists what
 each release brings. Pages say what exists today and mark the rest of the design as
 **Planned**.
