@@ -4138,8 +4138,10 @@ export interface components {
             /** @description The ids of the blocks it added, in order, those under them left out. */
             added: string[];
             /**
-             * @description The ids of the blocks a merge changed in place, in order: they keep their ids,
-             *     colours and comments. Empty for other operations.
+             * @description The ids of the blocks a merge changed in place, in order: they keep their ids and
+             *     colours, and, while their type stays the same, the comments on the text they keep. A
+             *     block whose type changed was written anew in place, and comments on its text
+             *     detached. Empty for other operations.
              */
             changed: string[];
             /**

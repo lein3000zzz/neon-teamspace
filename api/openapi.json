@@ -20386,7 +20386,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The ids of the blocks a merge changed in place, in order: they keep their ids,\ncolours and comments. Empty for other operations."
+            "description": "The ids of the blocks a merge changed in place, in order: they keep their ids and\ncolours, and, while their type stays the same, the comments on the text they keep. A\nblock whose type changed was written anew in place, and comments on its text\ndetached. Empty for other operations."
           },
           "conflicts": {
             "type": "array",

@@ -464,10 +464,12 @@ is lost, and the server never refuses the edit for what changed meanwhile.
   that the copy does not, it deleted; one it holds changed, or elsewhere, it edited or moved.
   Markdown written another way, such as `*` for bullets or `__bold__`, is no change.
 - Each of the copy's changes to a block the page left alone applies. An edited block keeps
-  its id, its colours and its comments. The merge rewrites only the text that changed, so
-  whatever someone types elsewhere in the block stays. An added block goes after the block
-  the copy has it after, and after anything the page added at that place. A moved block
-  keeps its id and colours.
+  its id and colours, and, while its type stays the same, the comments on the text it keeps.
+  The merge rewrites only the text that changed, so whatever someone types elsewhere in the
+  block stays. A block whose type changes, such as a paragraph made a heading or an item
+  made a checklist item, is written anew in place, and comments on its text detach. An
+  added block goes after the block the copy has it after, and after anything the page added
+  at that place. A moved block keeps its id and colours.
 - A change the page made the same way counts once, so a copy merged twice, as when an
   answer was lost, changes nothing the second time.
 - The merge never adds or deletes an empty paragraph, which markdown shows by its line

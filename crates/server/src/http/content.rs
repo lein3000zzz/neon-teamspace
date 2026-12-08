@@ -239,8 +239,10 @@ pub struct EditResult {
     pub removed_ids: Vec<String>,
     /// How many times it replaced the text it was to find.
     pub replaced: usize,
-    /// The ids of the blocks a merge changed in place, in order: they keep their ids,
-    /// colours and comments. Empty for other operations.
+    /// The ids of the blocks a merge changed in place, in order: they keep their ids and
+    /// colours, and, while their type stays the same, the comments on the text they keep. A
+    /// block whose type changed was written anew in place, and comments on its text
+    /// detached. Empty for other operations.
     pub changed: Vec<String>,
     /// The ids of the blocks a merge moved, in order. Empty for other operations.
     pub moved: Vec<String>,
