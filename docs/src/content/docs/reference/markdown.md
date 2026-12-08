@@ -13,9 +13,10 @@ has how the server does it.
 
 ## Its version
 
-The dialect has a version, now **2**. It changes whenever some markdown comes to read as
-other blocks than before, so a client that converts the dialect itself can tell whether it
-knows the server's, and stop rather than mangle a note.
+The dialect has a version, now **2**, which `GET /api/v1/whoami` and the MCP `whoami` tool
+give as `markdown_dialect`. It changes whenever some markdown comes to read as other blocks
+than before, so a client that converts the dialect itself can tell whether it knows the
+server's, and stop rather than mangle a note.
 
 | Version | What it brought |
 |---|---|
