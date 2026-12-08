@@ -8,8 +8,9 @@
 //! the editor writes, so the server can export, import and index pages, and apply edits to a
 //! live document. [`markdown`] converts a `Document` to and from GitHub-flavoured markdown,
 //! with a small extension for blocks markdown has no syntax for. [`diff`] compares two
-//! versions of a document block by block, for a page's history, and [`anchors`] finds where
-//! the ranges of text inline threads of comments are on stand in a document.
+//! versions of a document block by block, for a page's history, [`anchors`] finds where
+//! the ranges of text inline threads of comments are on stand in a document, and [`embeds`]
+//! finds the pages markdown embeds by title alone, for the server to name.
 //!
 //! Like `neon-domain`, it does no I/O and has no async code.
 
@@ -17,6 +18,7 @@ mod align;
 pub mod anchors;
 pub mod diff;
 pub mod edit;
+pub mod embeds;
 mod files;
 mod ids;
 mod inline;
@@ -27,13 +29,13 @@ mod ydoc;
 
 pub use ids::{IdSource, SequentialIds};
 pub use model::{
-    AudioProps, Block, BlockKind, CheckListItemProps, CodeBlockProps, DEFAULT_COLOR,
-    DEFAULT_LANGUAGE, DatabaseProps, Document, FileProps, HeadingProps, ImageProps, Inline, Link,
-    Mention, MentionKind, MentionProps, NoProps, NumberedListItemProps, QuoteProps, StyledText,
-    Styles, TableCell, TableCellProps, TableContent, TableProps, TableRow, TextAlignment,
-    TextProps, nodes,
+    AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
+    CodeBlockProps, DEFAULT_COLOR, DEFAULT_LANGUAGE, DatabaseProps, Document, EmbedProps,
+    FileProps, HIGHLIGHT_COLOR, HeadingProps, ImageProps, Inline, Link, Mention, MentionKind,
+    MentionProps, NoProps, NumberedListItemProps, QuoteProps, StyledText, Styles, TableCell,
+    TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps, nodes,
 };
 pub use ydoc::{
-    AppendRefused, Deadline, FRAGMENT, Lenient, MAX_WALK, MentionItem, NotADocument, ReadError,
-    TooFar, append, fragment, mention_items, read, read_doc, read_lenient, replace,
+    AppendRefused, Deadline, EDITOR_SCHEMA, FRAGMENT, Lenient, MAX_WALK, MentionItem, NotADocument,
+    ReadError, TooFar, append, fragment, mention_items, read, read_doc, read_lenient, replace,
 };

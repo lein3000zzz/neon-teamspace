@@ -8,6 +8,9 @@ test.use({
 /** A page id no page has. */
 const NO_PAGE = "0193a5b2-0000-7000-8000-0000000000a1";
 
+/** The version of the blocks the web app's editor knows: its `EDITOR_SCHEMA`. */
+const EDITOR_SCHEMA = 1;
+
 test("Caddy passes /ws on to the server, which wants a session first", async ({ request }) => {
   const response = await request.get(`/ws/pages/${NO_PAGE}`);
 
@@ -55,18 +58,23 @@ test("a page's document opens over a WebSocket through Caddy, within the app's p
   expect(created.status()).toBe(201);
   const { id: pageId } = (await created.json()) as { id: string };
 
-  // The browser opens it as y-websocket would, with the session cookie, and the server
-  // starts the sync: its first message is sync step 1, tagged 0 and 0.
-  const first = await page.evaluate(async (path) => {
-    const url = `${location.origin.replace(/^http/, "ws")}${path}`;
-    const socket = new WebSocket(url);
-    socket.binaryType = "arraybuffer";
-    const data = await new Promise<ArrayBuffer>((resolve, reject) => {
-      socket.addEventListener("message", (event) => resolve(event.data as ArrayBuffer));
-      socket.addEventListener("close", (event) => reject(new Error(`closed: ${event.code}`)));
-    });
-    socket.close();
-    return Array.from(new Uint8Array(data).slice(0, 2));
-  }, `/ws/pages/${pageId}`);
-  expect(first).toEqual([0, 0]);
+  // The browser opens it as the web app's y-websocket does, with the session cookie and the
+  // version of its editor, and the server starts the sync: its first message is sync step 1,
+  // tagged 0 and 0. Without the version, as an editor older than the server's, it is closed
+  // with 4426 instead, before anything of the document.
+  const opened = (path: string) =>
+    page.evaluate(async (path) => {
+      const url = `${location.origin.replace(/^http/, "ws")}${path}`;
+      const socket = new WebSocket(url);
+      socket.binaryType = "arraybuffer";
+      return new Promise<number[] | number>((resolve) => {
+        socket.addEventListener("message", (event) => {
+          resolve(Array.from(new Uint8Array(event.data as ArrayBuffer).slice(0, 2)));
+          socket.close();
+        });
+        socket.addEventListener("close", (event) => resolve(event.code));
+      });
+    }, path);
+  expect(await opened(`/ws/pages/${pageId}?schema=${EDITOR_SCHEMA}`)).toEqual([0, 0]);
+  expect(await opened(`/ws/pages/${pageId}`)).toBe(4426);
 });

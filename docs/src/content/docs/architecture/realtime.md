@@ -20,7 +20,8 @@ import { WebsocketProvider } from "y-websocket";
 
 const doc = new Y.Doc();
 const url = `${location.origin.replace(/^http/, "ws")}/ws/pages`;
-const provider = new WebsocketProvider(url, pageId, doc);
+// The blocks the editor knows, numbered as the web app's EDITOR_SCHEMA: see below.
+const provider = new WebsocketProvider(url, pageId, doc, { params: { schema: "1" } });
 // BlockNote's collaboration options take this fragment.
 const fragment = doc.getXmlFragment("document-store");
 ```
@@ -37,6 +38,14 @@ The server checks the request before it upgrades, in this order:
 
 `?comments=true` after the room asks for the page's [comment messages](#comment-messages)
 too, as the web app does: y-websocket's `params` option adds it.
+
+`?schema=` names the version of the blocks the client's editor knows, their types and their
+props, which goes up whenever a release adds one. The web app sends its own. An editor that
+lacks a block type deletes such blocks from the document as it loads it, for everyone, so a
+connection on a session cookie, which only the web app has, that names a version older than
+the server's, or none, is upgraded and then closed at once with `4426`, before anything of
+the document is sent. The web app then loads the page again, for the editor the release
+brought. A client on an API token or an OAuth token need not send it.
 
 The origin check stops cross-site WebSocket hijacking. The check that guards requests that
 change something covers `POST`, `PATCH` and `DELETE`, and an upgrade is a `GET`; without its
@@ -257,14 +266,19 @@ mentions as it is made, from its maker; an import records them and tells nobody.
 An update the server applies waits a quarter of a second, or until 256 KiB of them wait, and
 is then logged in `page_updates` with the others in one statement, in order, each with its
 author. Consecutive updates of one author merge into one row, so typing logs a row per pause
-rather than per key.
+rather than per key. An edit of the server's, or blocks it appends, are logged at once, with
+whatever waits before them, before the edit answers: what its caller hears was made, and what
+a [`client_ref`](/docs/guides/pages/#sending-a-request-again) keeps as made, outlives the
+server stopping.
 
 Once 500 updates, or 4 MiB of them, are logged after the latest snapshot, and whenever a
 document unloads or the server stops, the whole document is saved as a snapshot in one
 transaction that:
 
 1. replaces the page's row in `page_snapshots` with the encoded document and its state
-   vector, and the number of the last update it holds;
+   vector, and the number of the last update it holds: or, when it holds updates not logged
+   yet, as when the server stops within the quarter of a second, a number of its own past
+   every update logged;
 2. deletes the updates it holds from `page_updates`;
 3. sets `pages.search_text` to the document's plain text, from its blocks, which
    [search](/docs/guides/search/) reads from then on;
@@ -272,6 +286,11 @@ transaction that:
    author as `last_edited_by`, unless the page's title, icon, cover or style changed later;
 5. keeps the document's blocks as a [version](/docs/guides/history/), with the authors of
    the updates it took in, unless they show the same as the latest version.
+
+Update numbers only grow, across every page, so the larger of a page's last update logged
+and its snapshot's number is the number of its document's latest change: the `content_seq`
+that [page trees and listings](/docs/guides/pages/#listing-every-page) give, which
+moves on whenever the document changes.
 
 Yjs updates commute, so loading applies the snapshot and the updates after it in any order
 to the same document. A write that fails is logged and tried again, after half a second at
@@ -319,13 +338,16 @@ awareness echo keeps that from happening while the page is open.
 | `4408` | The client fell behind on what the server sent. |
 | `4413` | The change would make the document larger than the server keeps. |
 | `4422` | An update that needs changes the server does not have. Reconnect, to sync them. |
+| `4426` | A connection on a session cookie from an editor older than the server's, which names an older `?schema=`, or none. Load the page again. |
 | `4429` | Too many messages. |
 
 y-websocket reconnects after any close but 4400 to 4499. A client should stop after `4401`,
 which needs a new sign-in, after `4403`, `4404`, `4413` and `1009`, which reconnecting does
 not cure, as the same change would be sent again, and after `1003` and `1007`, which mean it
 sent what the server cannot read. It should reconnect after `4408` and `4429` after a pause,
-and at once after the rest, `4422` included. The web app does so.
+and at once after the rest, `4422` included. The web app does so, and loads the page again
+after `4426`, at most once a minute; past that, it says a new version came and offers to load
+the page.
 
 ## Stopping
 
@@ -366,7 +388,7 @@ database's `database_id`:
 |---|---|---|
 | `ready` | `access`: `edit` or `view` | First, once the connection hears every change. |
 | `access` | `access` | What the person may do with the database changed. |
-| `row_created` | `row`: the row as a query lists it, without `access` and `group` | A row was added. |
+| `row_created` | `row`: the row as a query lists it, without `access`, `group` and `etags` | A row was added. |
 | `row_updated` | `row_id`; `values`, those that changed, by property id, `null` for those cleared; `title` when it changed; `last_edited_at`, `last_edited_by` | A row's values or title changed. |
 | `row_moved` | As `row_updated`, with `position`, the row's new key among the rows | A row was placed elsewhere, or moved to another group, whose value is then among `values`. |
 | `row_trashed` | `row_id` | A row went to the trash. |

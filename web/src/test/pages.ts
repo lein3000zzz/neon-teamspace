@@ -167,6 +167,8 @@ export function fakePages(options: Options = {}) {
     title: entry.title,
     access: entry.access,
     child_count: childrenOf(entry.id, space).length,
+    updated_at: entry.updated_at,
+    content_seq: 0,
     ...(entry.parent_id ? { parent_id: entry.parent_id } : {}),
     ...(entry.teamspace_id ? { teamspace_id: entry.teamspace_id } : {}),
     ...(entry.owner_id ? { owner_id: entry.owner_id } : {}),
@@ -305,6 +307,21 @@ export function fakePages(options: Options = {}) {
     http.get(base, ({ params }) => {
       const found = find(String(params["id"]));
       return found ? HttpResponse.json(found) : missing();
+    }),
+    // A page's content: a paragraph naming it, as the server writes markdown with ids.
+    http.get(`${base}/markdown`, ({ params }) => {
+      const found = find(String(params["id"]));
+      if (found === undefined) {
+        return missing();
+      }
+      if (found.kind === "database") {
+        return apiError(400, "invalid_input", "a database has no body");
+      }
+      return HttpResponse.json({
+        page: found,
+        markdown: `<!-- block block-1 -->\nThe **${found.title}** page.\n`,
+        revision: "AAAAAAAAAAAAAAAAAAAAAA",
+      });
     }),
     http.patch(
       base,

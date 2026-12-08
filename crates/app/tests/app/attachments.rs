@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use neon_app::attachments::{
     AttachmentError, AttachmentService, BlobError, BlobRead, BlobStore, BlobWriter, CleanupReport,
-    ObjectBlobs,
+    ObjectBlobs, RepeatTicket,
 };
 use neon_app::history::HistoryService;
 use neon_app::pages::{Location, NewPage, PageUpdate};
@@ -966,4 +966,109 @@ async fn uploads_run_a_few_at_once_and_one_that_stops_sending_is_given_up_on(poo
         .expect_err("given up on");
     assert!(matches!(error, AttachmentError::Body(_)), "{error:?}");
     admit(t.ada.clone()).await.expect("its place came back");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_upload_sent_again_is_let_in_and_read_as_an_upload_is(pool: PgPool) {
+    let t = files(pool).await;
+    let attachments = AttachmentService::builder_with_store(
+        t.h.pool.clone(),
+        Arc::clone(&t.h.settings),
+        t.h.pages.clone(),
+        t.sync.clone(),
+        Arc::clone(&t.store) as Arc<dyn BlobStore>,
+    )
+    .limiter(Arc::clone(&t.h.limiter) as Arc<dyn neon_app::ratelimit::RateLimiter>)
+    .clock(t.h.time.clock())
+    .uploads_at_once(2, 3)
+    .upload_idle(Duration::from_millis(200))
+    .build();
+    let page = t.page("Uploads", None).await;
+    let busy = |admitted: Result<RepeatTicket, AttachmentError>| {
+        matches!(admitted, Err(AttachmentError::Busy))
+    };
+    let chunks = |content: Vec<u8>| {
+        futures_util::stream::iter(
+            content
+                .chunks(16)
+                .map(|chunk| Ok::<_, String>(Bytes::copy_from_slice(chunk)))
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    // A repeat takes a place among the uploads running, as an upload does.
+    let upload = attachments
+        .admit_upload(&t.ada, page, FileKind::Image, None, 0)
+        .await
+        .expect("an upload");
+    let repeat = attachments
+        .admit_repeat(&t.ada, None, 0)
+        .await
+        .expect("a repeat");
+    assert!(busy(attachments.admit_repeat(&t.ada, None, 0).await));
+    assert!(matches!(
+        attachments
+            .admit_upload(&t.ada, page, FileKind::Image, None, 0)
+            .await,
+        Err(AttachmentError::Busy)
+    ));
+    drop(upload);
+
+    // Its file is read to its end, and hashed.
+    let digest = attachments
+        .digest_repeat(repeat, chunks(png()))
+        .await
+        .expect("read");
+    assert_eq!(digest, Some(<[u8; 32]>::from(Sha256::digest(png()))));
+
+    // One declared larger than the largest file is refused before it is read; one that
+    // turns out larger is no file an upload kept.
+    let max = attachments.max_file_bytes();
+    assert!(matches!(
+        attachments.admit_repeat(&t.ada, Some(max + 1), 0).await,
+        Err(AttachmentError::TooLarge { .. })
+    ));
+    t.h.set("attachments.max_file_bytes", json!(1024)).await;
+    let repeat = attachments
+        .admit_repeat(&t.ada, None, 0)
+        .await
+        .expect("a repeat");
+    assert_eq!(repeat.max(), 1024);
+    assert_eq!(
+        attachments
+            .digest_repeat(repeat, chunks(vec![b'a'; 2048]))
+            .await
+            .expect("read"),
+        None
+    );
+
+    // One that sends the file's start, then nothing, is given up on, and its place comes
+    // back.
+    let _held = attachments
+        .admit_repeat(&t.ada, None, 0)
+        .await
+        .expect("a repeat");
+    let stalled = attachments
+        .admit_repeat(&t.ada, None, 0)
+        .await
+        .expect("a repeat");
+    assert!(busy(attachments.admit_repeat(&t.ada, None, 0).await));
+    let start = futures_util::stream::iter([Ok::<_, String>(Bytes::from_static(b"\x89PNG"))])
+        .chain(futures_util::stream::pending());
+    let error = attachments
+        .digest_repeat(stalled, start)
+        .await
+        .expect_err("given up on");
+    assert!(matches!(error, AttachmentError::Body(_)), "{error:?}");
+    let _again = attachments
+        .admit_repeat(&t.ada, None, 0)
+        .await
+        .expect("its place came back");
+
+    // Past the caller's rate of uploads, refused.
+    t.h.limiter.refuse(neon_app::ratelimit::Bucket::FileUpload);
+    assert!(matches!(
+        attachments.admit_repeat(&t.dee, None, 0).await,
+        Err(AttachmentError::RateLimited { .. })
+    ));
 }

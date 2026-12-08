@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO client_refs (user_id, client_ref, request, created_at, expires_at,\n                                    running_until)\n           VALUES ($1, $2, $3, $4, $5, $6)\n           ON CONFLICT (user_id, client_ref) DO UPDATE\n           SET request = EXCLUDED.request, status = NULL, response = NULL,\n               created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at,\n               running_until = EXCLUDED.running_until\n           WHERE client_refs.expires_at <= $4 OR client_refs.running_until <= $4\n           RETURNING true AS \"taken!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "taken!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3f7bae264897cf4e2c0e6db8c935ba2a24d2f459164772738c39a98d5daa57ad"
+}

@@ -1,6 +1,7 @@
 //! Pages: creating, changing, moving, trashing, restoring and deleting them, the trees they
-//! make, sharing them, favorites, importing trees of them and outlining them for exports,
-//! and the trash's hourly purge.
+//! make, a workspace's listing of them for clients that keep a copy, sharing them,
+//! favorites, importing trees of them and outlining them for exports, the keys clients
+//! name their requests by, and the trash's hourly purge.
 //!
 //! Every use case asks [`authorize`](neon_domain::workspaces::authorize) before it acts, so
 //! who may do what is decided in one place, the domain. A change to a workspace's tree locks
@@ -24,9 +25,12 @@
 //! `error`.
 
 mod access;
+mod client_refs;
+mod embeds;
 mod error;
 mod favorites;
 mod imports;
+mod listing;
 mod operations;
 mod outlines;
 mod shares;
@@ -55,8 +59,14 @@ use crate::standing::{Standing, owner_of};
 use crate::sync::{Broadcaster, LocalBroadcaster};
 
 pub use access::{AccessChange, AccessChanges, Fanout, NoListener};
+pub use client_refs::{
+    CLIENT_REF_KEPT, ClientRefClaim, ClientRefTarget, ClientRefTicket, MAX_CLIENT_REF,
+    check_client_ref, client_ref_request,
+};
+pub use embeds::{Embedding, MAX_EMBED_TITLES};
 pub use error::PageError;
 pub use imports::{Imported, ImportedContent, ImportedPage};
+pub use listing::{ListedPage, ListingQuery, PageListing};
 pub use operations::{Location, NewPage, PageUpdate};
 pub(crate) use operations::{Target, in_workspace};
 pub use outlines::{OutlinePage, TeamspaceOutline};

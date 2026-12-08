@@ -170,6 +170,53 @@ pub async fn threads(
     .collect())
 }
 
+/// A page's open threads that `author` started, whose first comment, theirs, says one of
+/// `bodies` word for word, oldest first and at most `limit`, each with that comment's body.
+pub async fn open_threads_saying(
+    executor: impl PgExecutor<'_>,
+    page_id: Uuid,
+    author: Uuid,
+    bodies: &[String],
+    limit: i64,
+) -> sqlx::Result<Vec<(Thread, String)>> {
+    Ok(sqlx::query!(
+        r#"SELECT t.id AS "id!", t.workspace_id AS "workspace_id!", t.page_id AS "page_id!",
+                  t.anchor_start, t.anchor_end, t.quote, t.resolved_at, t.resolved_by,
+                  t.created_by, t.created_at AS "created_at!", f.body AS "body!"
+           FROM comment_threads t
+           CROSS JOIN LATERAL (
+               SELECT author_id, body FROM comments WHERE thread_id = t.id ORDER BY id LIMIT 1
+           ) f
+           WHERE t.page_id = $1 AND t.resolved_at IS NULL AND t.created_by = $2
+             AND f.author_id = $2 AND f.body = ANY($3)
+           ORDER BY t.id
+           LIMIT $4"#,
+        page_id,
+        author,
+        bodies,
+        limit,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let thread = Thread::from(ThreadRow {
+            id: row.id,
+            workspace_id: row.workspace_id,
+            page_id: row.page_id,
+            anchor_start: row.anchor_start,
+            anchor_end: row.anchor_end,
+            quote: row.quote,
+            resolved_at: row.resolved_at,
+            resolved_by: row.resolved_by,
+            created_by: row.created_by,
+            created_at: row.created_at,
+        });
+        (thread, row.body)
+    })
+    .collect())
+}
+
 /// How many of a page's threads are open.
 pub async fn count_open_threads(executor: impl PgExecutor<'_>, page_id: Uuid) -> sqlx::Result<i64> {
     sqlx::query_scalar!(

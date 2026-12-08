@@ -782,3 +782,148 @@ async fn a_page_takes_one_of_its_own_images_as_its_cover(pool: PgPool) {
     assert_eq!(removed.body["cover_image"], Value::Null);
     assert_eq!(removed.body["cover"], Value::Null);
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_file_sent_again_with_its_client_ref_is_kept_once(pool: PgPool) {
+    let db = pool.clone();
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let page = page_in_general(&t.ada, &t.workspace, "Plan").await;
+    let keyed = |kind: &str, client_ref: &str, name: &str, content: &[u8]| {
+        let body = form(&[("file", Some(name), content)]);
+        let uri = format!("/api/v1/pages/{page}/files?kind={kind}&client_ref={client_ref}");
+        let cookie = t.ada.cookie().to_owned();
+        let app = t.ada.app().clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                &uri,
+                &[(COOKIE.as_str(), &cookie)],
+                Some(&format!("multipart/form-data; boundary={BOUNDARY}")),
+                body,
+            )
+            .await
+        }
+    };
+    let files = || async {
+        let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM files")
+            .fetch_one(&db)
+            .await
+            .expect("counted");
+        count
+    };
+
+    let first = keyed("image", "shot-1", "C:\\shots\\diagram.png", &png()).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.json());
+    assert_eq!(first.json()["name"], "diagram.png");
+    assert!(first.headers.get("idempotent-replayed").is_none());
+    let again = keyed("image", "shot-1", "C:\\shots\\diagram.png", &png()).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.json());
+    assert_eq!(
+        again
+            .headers
+            .get("idempotent-replayed")
+            .map(|value| value.as_bytes()),
+        Some(b"true".as_slice())
+    );
+    assert_eq!(again.json(), first.json());
+    assert_eq!(files().await, 1);
+
+    // Another file, name or kind with the key is refused, and keeps nothing.
+    let mut other = png();
+    other.push(0);
+    for (kind, name, content) in [
+        ("image", "diagram.png", other.as_slice()),
+        ("image", "other.png", png().as_slice()),
+        ("file", "diagram.png", png().as_slice()),
+    ] {
+        let reused = keyed(kind, "shot-1", name, content).await;
+        assert_eq!(reused.status, StatusCode::CONFLICT, "{kind} {name}");
+        assert_eq!(reused.json()["error"]["code"], "client_ref_reused");
+    }
+    assert_eq!(files().await, 1);
+    let malformed = keyed("image", "%09", "diagram.png", &png()).await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+
+    // Sent again, it is let in as an upload is: declared larger than a form of the largest
+    // file can be, it is refused before any of it is read.
+    let declared = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/pages/{page}/files?kind=image&client_ref=shot-1"),
+        &[
+            (COOKIE.as_str(), t.ada.cookie()),
+            ("content-length", "999999999"),
+        ],
+        Some(&format!("multipart/form-data; boundary={BOUNDARY}")),
+        form(&[("file", Some("C:\\shots\\diagram.png"), &png())]),
+    )
+    .await;
+    assert_eq!(declared.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(declared.code(), "file_too_large");
+}
+
+/// Lets each person's first upload in, then refuses every other, as if they had used
+/// theirs up.
+#[derive(Default)]
+struct OneUpload(std::sync::Mutex<std::collections::HashSet<String>>);
+
+#[async_trait::async_trait]
+impl RateLimiter for OneUpload {
+    async fn check(&self, bucket: Bucket, key: &str) -> Result<(), Limited> {
+        if bucket != Bucket::FileUpload {
+            return Ok(());
+        }
+        let first = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned());
+        if first {
+            Ok(())
+        } else {
+            Err(Limited {
+                retry_after: std::time::Duration::from_secs(3),
+            })
+        }
+    }
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_upload_sent_again_takes_the_caller_s_rate_as_an_upload_does(pool: PgPool) {
+    let blobs = Arc::new(neon_app::attachments::ObjectBlobs::new(Arc::new(
+        object_store::memory::InMemory::new(),
+    )));
+    let state =
+        state_with_blobs(pool, blobs, Arc::new(OneUpload::default()), Clock::system()).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let page = page_in_general(&t.ada, &t.workspace, "Plan").await;
+    let uri = format!("/api/v1/pages/{page}/files?kind=image&client_ref=shot-1");
+    let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
+    let headers = [(COOKIE.as_str(), t.ada.cookie())];
+    let keyed = || {
+        send(
+            &app,
+            Method::POST,
+            &uri,
+            &headers,
+            Some(&content_type),
+            form(&[("file", Some("diagram.png"), &png())]),
+        )
+    };
+
+    let first = keyed().await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.json());
+    let again = keyed().await;
+    assert_eq!(
+        again.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        again.json()
+    );
+    assert_eq!(again.code(), "rate_limited");
+    assert_eq!(again.header("retry-after"), "3");
+}

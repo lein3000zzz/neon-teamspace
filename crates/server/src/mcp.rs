@@ -585,8 +585,9 @@ pub(crate) mod tests_support {
     pub(crate) use super::server::INSTRUCTIONS;
     pub(crate) use super::tools::MAX_SPAN;
 
-    /// The tools a connection to one workspace is offered, in order.
-    pub(crate) const ONE_WORKSPACE_TOOLS: [&str; 23] = [
+    /// The tools a connection to one workspace is offered, in order: those it was offered
+    /// before connections spanned workspaces, then those added since.
+    pub(crate) const ONE_WORKSPACE_TOOLS: [&str; 24] = [
         "whoami",
         "list_members",
         "list_teamspaces",
@@ -610,5 +611,6 @@ pub(crate) mod tests_support {
         "add_comment",
         "get_inbox",
         "mark_read",
+        "list_pages",
     ];
 }

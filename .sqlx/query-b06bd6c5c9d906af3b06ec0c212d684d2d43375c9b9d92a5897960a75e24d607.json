@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM client_refs\n         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND running_until = $4\n           AND status IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b06bd6c5c9d906af3b06ec0c212d684d2d43375c9b9d92a5897960a75e24d607"
+}

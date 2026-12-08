@@ -46,15 +46,23 @@ use yrs::{
 use crate::ids::IdSource;
 use crate::inline::{Marks, Piece, to_inline, to_pieces};
 use crate::model::{
-    AudioProps, Block, BlockKind, CheckListItemProps, CodeBlockProps, DEFAULT_COLOR, DatabaseProps,
-    Document, FileProps, HeadingProps, ImageProps, Inline, Mention, MentionKind, NoProps,
-    NumberedListItemProps, QuoteProps, TableCell, TableCellProps, TableContent, TableProps,
-    TableRow, TextAlignment, TextProps,
+    AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
+    CodeBlockProps, DEFAULT_COLOR, DatabaseProps, Document, EmbedProps, FileProps, HeadingProps,
+    ImageProps, Inline, Mention, MentionKind, NoProps, NumberedListItemProps, QuoteProps,
+    TableCell, TableCellProps, TableContent, TableProps, TableRow, TextAlignment, TextProps,
 };
 
 /// The name of the `XmlFragment` that holds a page's blocks, which the web app passes to
 /// BlockNote's collaboration options.
 pub const FRAGMENT: &str = "document-store";
+
+/// The version of the blocks the web app's editor knows, their types and their props: the
+/// web's `EDITOR_SCHEMA`, in `web/src/components/editor/custom-blocks.ts`, which is the
+/// same. It goes up whenever a block type or a prop is added. An editor that lacks a type
+/// deletes such blocks from the shared document as it loads it, for everyone, so the
+/// server turns away the web app's connections that name an older version, or none, and
+/// the editor loads again, as the new release has it.
+pub const EDITOR_SCHEMA: u32 = 1;
 
 pub(crate) const BLOCK_GROUP: &str = "blockGroup";
 pub(crate) const BLOCK_CONTAINER: &str = "blockContainer";
@@ -647,13 +655,32 @@ pub(crate) fn read_kind<T: ReadTxn>(
                 view_id: attrs.optional_string("viewId")?,
             },
         },
+        // As the editor shows a callout of a kind or fold its schema lacks, which pasted HTML
+        // or another client may give it: another of Obsidian's names for a kind as that kind,
+        // any other as a note, and a fold that is none of the three as one that does not fold.
+        "callout" => BlockKind::Callout {
+            props: CalloutProps {
+                kind: CalloutKind::from_type(&attrs.string("kind", CalloutKind::Note.as_str())?)
+                    .unwrap_or_default(),
+                title: attrs.string("title", "")?,
+                fold: CalloutFold::parse(&attrs.string("fold", CalloutFold::None.as_str())?)
+                    .unwrap_or_default(),
+            },
+            content: inline()?,
+        },
+        "embed" => BlockKind::Embed {
+            props: EmbedProps {
+                page_id: attrs.string("pageId", "")?,
+                title: attrs.string("title", "")?,
+            },
+        },
         _ => return Err(ReadError::UnknownBlock(name.to_owned())),
     })
 }
 
 /// The block type's name, if it is one of the schema's.
 fn static_name(name: &str) -> Option<&'static str> {
-    const NAMES: [&str; 15] = [
+    const NAMES: [&str; 17] = [
         "paragraph",
         "heading",
         "bulletListItem",
@@ -669,6 +696,8 @@ fn static_name(name: &str) -> Option<&'static str> {
         "audio",
         "file",
         "database",
+        "callout",
+        "embed",
     ];
     NAMES.into_iter().find(|known| *known == name)
 }
@@ -998,20 +1027,6 @@ impl Writer<'_, '_> {
     fn alignment(&mut self, alignment: TextAlignment) {
         self.set("textAlignment", alignment.as_str());
     }
-
-    fn number(&mut self, name: &str, value: Option<f64>) {
-        self.set(name, value.map_or(Any::Undefined, number));
-    }
-
-    fn optional_string(&mut self, name: &str, value: Option<&str>) {
-        self.set(name, value.map_or(Any::Undefined, Any::from));
-    }
-
-    fn text(&mut self, props: &TextProps) {
-        self.set("backgroundColor", props.background_color.as_str());
-        self.set("textColor", props.text_color.as_str());
-        self.alignment(props.text_alignment);
-    }
 }
 
 /// A number as Yjs encodes a JavaScript number: whole numbers in range as integers.
@@ -1028,81 +1043,114 @@ fn number(value: f64) -> Any {
 /// Writes a block's props and content into its content element, made empty and named after
 /// its type.
 pub(crate) fn write_kind(txn: &mut TransactionMut<'_>, element: &XmlElementRef, kind: &BlockKind) {
-    let mut attrs = Writer {
-        txn: &mut *txn,
-        element,
-    };
+    for (name, value) in attributes(kind) {
+        element.insert_attribute(txn, name, value);
+    }
     match kind {
-        BlockKind::Paragraph { props, content }
-        | BlockKind::BulletListItem { props, content }
-        | BlockKind::ToggleListItem { props, content } => {
-            attrs.text(props);
-            write_inline(txn, element, content);
-        }
-        BlockKind::Heading { props, content } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("textColor", props.text_color.as_str());
-            attrs.alignment(props.text_alignment);
-            attrs.set("level", i64::from(props.level));
-            attrs.set("isToggleable", props.is_toggleable);
-            write_inline(txn, element, content);
-        }
-        BlockKind::NumberedListItem { props, content } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("textColor", props.text_color.as_str());
-            attrs.alignment(props.text_alignment);
-            attrs.number("start", props.start.map(f64::from));
-            write_inline(txn, element, content);
-        }
-        BlockKind::CheckListItem { props, content } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("textColor", props.text_color.as_str());
-            attrs.alignment(props.text_alignment);
-            attrs.set("checked", props.checked);
-            write_inline(txn, element, content);
-        }
-        BlockKind::Quote { props, content } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("textColor", props.text_color.as_str());
-            write_inline(txn, element, content);
-        }
-        BlockKind::CodeBlock { props, code } => {
-            attrs.set("language", props.language.as_str());
+        BlockKind::Paragraph { content, .. }
+        | BlockKind::BulletListItem { content, .. }
+        | BlockKind::ToggleListItem { content, .. }
+        | BlockKind::Heading { content, .. }
+        | BlockKind::NumberedListItem { content, .. }
+        | BlockKind::CheckListItem { content, .. }
+        | BlockKind::Quote { content, .. }
+        | BlockKind::Callout { content, .. } => write_inline(txn, element, content),
+        BlockKind::CodeBlock { code, .. } => {
             if !code.is_empty() {
                 element.push_back(txn, XmlTextPrelim::new(code.as_str()));
             }
         }
-        BlockKind::Divider { .. } => {}
-        BlockKind::Table { props, content } => {
-            attrs.set("textColor", props.text_color.as_str());
-            write_table(txn, element, content);
+        BlockKind::Table { content, .. } => write_table(txn, element, content),
+        BlockKind::Divider { .. }
+        | BlockKind::Image { .. }
+        | BlockKind::Video { .. }
+        | BlockKind::Audio { .. }
+        | BlockKind::File { .. }
+        | BlockKind::Database { .. }
+        | BlockKind::Embed { .. } => {}
+    }
+}
+
+/// The attributes of a block's content element, its props, in the order the editor writes
+/// them.
+pub(crate) fn attributes(kind: &BlockKind) -> Vec<(&'static str, Any)> {
+    let colors = |background: &str, text: &str| {
+        vec![
+            ("backgroundColor", Any::from(background)),
+            ("textColor", Any::from(text)),
+        ]
+    };
+    let alignment = |alignment: TextAlignment| ("textAlignment", Any::from(alignment.as_str()));
+    let optional_number = |value: Option<f64>| value.map_or(Any::Undefined, number);
+    match kind {
+        BlockKind::Paragraph { props, .. }
+        | BlockKind::BulletListItem { props, .. }
+        | BlockKind::ToggleListItem { props, .. } => {
+            let mut attributes = colors(&props.background_color, &props.text_color);
+            attributes.push(alignment(props.text_alignment));
+            attributes
         }
-        BlockKind::Image { props } | BlockKind::Video { props } => {
-            attrs.alignment(props.text_alignment);
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("name", props.name.as_str());
-            attrs.set("url", props.url.as_str());
-            attrs.set("caption", props.caption.as_str());
-            attrs.set("showPreview", props.show_preview);
-            attrs.number("previewWidth", props.preview_width);
+        BlockKind::Heading { props, .. } => {
+            let mut attributes = colors(&props.background_color, &props.text_color);
+            attributes.push(alignment(props.text_alignment));
+            attributes.push(("level", i64::from(props.level).into()));
+            attributes.push(("isToggleable", props.is_toggleable.into()));
+            attributes
         }
-        BlockKind::Audio { props } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("name", props.name.as_str());
-            attrs.set("url", props.url.as_str());
-            attrs.set("caption", props.caption.as_str());
-            attrs.set("showPreview", props.show_preview);
+        BlockKind::NumberedListItem { props, .. } => {
+            let mut attributes = colors(&props.background_color, &props.text_color);
+            attributes.push(alignment(props.text_alignment));
+            attributes.push(("start", optional_number(props.start.map(f64::from))));
+            attributes
         }
-        BlockKind::File { props } => {
-            attrs.set("backgroundColor", props.background_color.as_str());
-            attrs.set("name", props.name.as_str());
-            attrs.set("url", props.url.as_str());
-            attrs.set("caption", props.caption.as_str());
+        BlockKind::CheckListItem { props, .. } => {
+            let mut attributes = colors(&props.background_color, &props.text_color);
+            attributes.push(alignment(props.text_alignment));
+            attributes.push(("checked", props.checked.into()));
+            attributes
         }
-        BlockKind::Database { props } => {
-            attrs.set("databaseId", props.database_id.as_str());
-            attrs.optional_string("viewId", props.view_id.as_deref());
-        }
+        BlockKind::Quote { props, .. } => colors(&props.background_color, &props.text_color),
+        BlockKind::CodeBlock { props, .. } => vec![("language", props.language.as_str().into())],
+        BlockKind::Divider { .. } => Vec::new(),
+        BlockKind::Table { props, .. } => vec![("textColor", props.text_color.as_str().into())],
+        BlockKind::Image { props } | BlockKind::Video { props } => vec![
+            alignment(props.text_alignment),
+            ("backgroundColor", props.background_color.as_str().into()),
+            ("name", props.name.as_str().into()),
+            ("url", props.url.as_str().into()),
+            ("caption", props.caption.as_str().into()),
+            ("showPreview", props.show_preview.into()),
+            ("previewWidth", optional_number(props.preview_width)),
+        ],
+        BlockKind::Audio { props } => vec![
+            ("backgroundColor", props.background_color.as_str().into()),
+            ("name", props.name.as_str().into()),
+            ("url", props.url.as_str().into()),
+            ("caption", props.caption.as_str().into()),
+            ("showPreview", props.show_preview.into()),
+        ],
+        BlockKind::File { props } => vec![
+            ("backgroundColor", props.background_color.as_str().into()),
+            ("name", props.name.as_str().into()),
+            ("url", props.url.as_str().into()),
+            ("caption", props.caption.as_str().into()),
+        ],
+        BlockKind::Database { props } => vec![
+            ("databaseId", props.database_id.as_str().into()),
+            (
+                "viewId",
+                props.view_id.as_deref().map_or(Any::Undefined, Any::from),
+            ),
+        ],
+        BlockKind::Callout { props, .. } => vec![
+            ("kind", props.kind.as_str().into()),
+            ("title", props.title.as_str().into()),
+            ("fold", props.fold.as_str().into()),
+        ],
+        BlockKind::Embed { props } => vec![
+            ("pageId", props.page_id.as_str().into()),
+            ("title", props.title.as_str().into()),
+        ],
     }
 }
 
@@ -1110,6 +1158,11 @@ pub(crate) fn write_kind(txn: &mut TransactionMut<'_>, element: &XmlElementRef, 
 /// hard break and each mention an element between them, a mention's attributes in its
 /// props' order. The element is new and empty: its nodes go in at index 0, the last first.
 fn write_inline(txn: &mut TransactionMut<'_>, element: &XmlElementRef, content: &[Inline]) {
+    write_nodes_at(txn, element, 0, &inline_nodes(content));
+}
+
+/// Inline content as the nodes y-prosemirror writes of it.
+fn inline_nodes(content: &[Inline]) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut texts: Vec<(String, Marks)> = Vec::new();
     for piece in to_pieces(content) {
@@ -1126,14 +1179,25 @@ fn write_inline(txn: &mut TransactionMut<'_>, element: &XmlElementRef, content: 
         }
     }
     close_text(&mut nodes, &mut texts);
+    nodes
+}
+
+/// Writes inline nodes into an element at `index`, the last first, so each goes in where the
+/// walk to `index` ends.
+fn write_nodes_at(
+    txn: &mut TransactionMut<'_>,
+    element: &XmlElementRef,
+    index: u32,
+    nodes: &[Node],
+) {
     for node in nodes.iter().rev() {
         match node {
-            Node::Text(runs) => write_text(txn, element, runs),
+            Node::Text(runs) => write_text(txn, element, index, runs),
             Node::Break => {
-                element.insert(txn, 0, XmlElementPrelim::empty(HARD_BREAK));
+                element.insert(txn, index, XmlElementPrelim::empty(HARD_BREAK));
             }
             Node::Mention(mention) => {
-                let node = element.insert(txn, 0, XmlElementPrelim::empty(MENTION));
+                let node = element.insert(txn, index, XmlElementPrelim::empty(MENTION));
                 let props = &mention.props;
                 let mut attrs = Writer {
                     txn: &mut *txn,
@@ -1165,14 +1229,37 @@ fn close_text(nodes: &mut Vec<Node>, texts: &mut Vec<(String, Marks)>) {
 /// The formatting value a mark has on a run, if the run has the mark.
 type MarkValue = fn(&Marks) -> Option<Any>;
 
-/// One `XmlText` of the runs, at index 0 of the element. The text goes in first, a run at a
+/// The marks of the schema, each with its formatting value on a run, in the schema's order.
+fn marks() -> [(&'static str, MarkValue); 8] {
+    [
+        (BOLD, |m| flag(m.styles.bold)),
+        (ITALIC, |m| flag(m.styles.italic)),
+        (UNDERLINE, |m| flag(m.styles.underline)),
+        (STRIKE, |m| flag(m.styles.strike)),
+        (CODE, |m| flag(m.styles.code)),
+        (TEXT_COLOR, |m| {
+            m.styles.text_color.as_deref().map(string_value)
+        }),
+        (BACKGROUND_COLOR, |m| {
+            m.styles.background_color.as_deref().map(string_value)
+        }),
+        (LINK, |m| m.link.as_deref().map(|href| single("href", href))),
+    ]
+}
+
+/// One `XmlText` of the runs, at `index` of the element. The text goes in first, a run at a
 /// time in one pass, so every range a mark covers starts and ends between two of the text's
 /// items and none needs splitting; each mark is then applied over the ranges it covers, one
 /// attribute at a time and in the schema's order: an insert with several attributes at once
 /// would add them in a hash map's order, which differs from run to run, and so would the
 /// update's bytes.
-fn write_text(txn: &mut TransactionMut<'_>, element: &XmlElementRef, runs: &[(String, Marks)]) {
-    let text = element.insert(txn, 0, XmlTextPrelim::new(""));
+fn write_text(
+    txn: &mut TransactionMut<'_>,
+    element: &XmlElementRef,
+    index: u32,
+    runs: &[(String, Marks)],
+) {
+    let text = element.insert(txn, index, XmlTextPrelim::new(""));
     text.apply_delta(
         txn,
         runs.iter()
@@ -1186,21 +1273,7 @@ fn write_text(txn: &mut TransactionMut<'_>, element: &XmlElementRef, runs: &[(St
         end = start + units(chunk, kind);
         spans.push((start, end));
     }
-    let marks: [(&str, MarkValue); 8] = [
-        (BOLD, |m| flag(m.styles.bold)),
-        (ITALIC, |m| flag(m.styles.italic)),
-        (UNDERLINE, |m| flag(m.styles.underline)),
-        (STRIKE, |m| flag(m.styles.strike)),
-        (CODE, |m| flag(m.styles.code)),
-        (TEXT_COLOR, |m| {
-            m.styles.text_color.as_deref().map(string_value)
-        }),
-        (BACKGROUND_COLOR, |m| {
-            m.styles.background_color.as_deref().map(string_value)
-        }),
-        (LINK, |m| m.link.as_deref().map(|href| single("href", href))),
-    ];
-    for (name, value_of) in marks {
+    for (name, value_of) in marks() {
         let mut ranges: Vec<(u32, u32, Any)> = Vec::new();
         let mut open: Option<(u32, u32, Any)> = None;
         for ((_, marks), &(start, end)) in runs.iter().zip(&spans) {
@@ -1361,6 +1434,10 @@ fn column_positions(rows: &[TableRow]) -> Vec<Vec<usize>> {
     }
     positions
 }
+
+mod update;
+
+pub(crate) use update::update_kind;
 
 #[cfg(test)]
 mod tests {
@@ -1581,12 +1658,84 @@ mod tests {
             let mut txn = doc.transact_mut();
             let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
             let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
-            container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+            container.push_back(&mut txn, XmlElementPrelim::empty("column"));
         }
         assert_eq!(
             read_doc(&doc),
-            Err(ReadError::UnknownBlock("callout".into()))
+            Err(ReadError::UnknownBlock("column".into()))
         );
+    }
+
+    #[test]
+    fn callouts_and_embeds_hold_their_props_in_attributes() {
+        let document = Document::new(vec![
+            Block::new(BlockKind::Callout {
+                props: CalloutProps {
+                    kind: CalloutKind::Warning,
+                    title: "Mind the gap".into(),
+                    fold: CalloutFold::Closed,
+                },
+                content: Inline::plain("Its text"),
+            })
+            .with_id("c")
+            .with_children(vec![Block::paragraph("inside").with_id("p")]),
+            Block::new(BlockKind::Embed {
+                props: EmbedProps {
+                    page_id: "0193a5b2-0000-7000-8000-0000000000a1".into(),
+                    title: "Roadmap".into(),
+                },
+            })
+            .with_id("e"),
+        ]);
+        assert_eq!(round_trip(&document), document);
+    }
+
+    #[test]
+    fn a_callout_of_a_kind_or_fold_the_schema_lacks_reads_as_the_editor_shows_it() {
+        // Another of Obsidian's names reads as the kind it names, and a name nobody gives a
+        // kind as a note; a fold that is none of the three, as one that does not fold.
+        let cases = [
+            ("tldr", "open", CalloutKind::Abstract, CalloutFold::Open),
+            (
+                "Warning",
+                "closed",
+                CalloutKind::Warning,
+                CalloutFold::Closed,
+            ),
+            ("x", "shut", CalloutKind::Note, CalloutFold::None),
+        ];
+        for (kind, fold, read_kind, read_fold) in cases {
+            let doc = Doc::with_client_id(1);
+            let fragment = fragment(&doc);
+            {
+                let mut txn = doc.transact_mut();
+                let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+                let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                container.insert_attribute(&mut txn, "id", "c");
+                let element = container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+                element.insert_attribute(&mut txn, "kind", kind);
+                element.insert_attribute(&mut txn, "fold", fold);
+                let children = container.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+                let child = children.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                child.insert_attribute(&mut txn, "id", "p");
+                child.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            }
+            let expected = Document::new(vec![
+                Block::new(BlockKind::Callout {
+                    props: CalloutProps {
+                        kind: read_kind,
+                        title: String::new(),
+                        fold: read_fold,
+                    },
+                    content: Vec::new(),
+                })
+                .with_id("c")
+                .with_children(vec![Block::paragraph("").with_id("p")]),
+            ]);
+            assert_eq!(read_doc(&doc), Ok(expected.clone()), "{kind} {fold}");
+            let lenient = read_lenient(&doc.transact(), &fragment);
+            assert_eq!((lenient.document, lenient.dropped), (expected, 0));
+        }
     }
 
     #[test]
@@ -1649,8 +1798,8 @@ mod tests {
                 .expect("a group");
             // An unknown block between the two, and one under the first.
             let unknown = group.insert(&mut txn, 1, XmlElementPrelim::empty(BLOCK_CONTAINER));
-            let callout = unknown.push_back(&mut txn, XmlElementPrelim::empty("callout"));
-            let nested = callout.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+            let column = unknown.push_back(&mut txn, XmlElementPrelim::empty("column"));
+            let nested = column.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
             nested.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
             let first = group
                 .get(&txn, 0)
@@ -1881,5 +2030,12 @@ mod tests {
             .map(|cell| (cell.props.colspan, cell.props.rowspan))
             .collect();
         assert_eq!(spans, [(u32::MAX, u32::MAX), (1, u32::MAX)]);
+    }
+
+    #[test]
+    fn the_editor_schema_is_the_web_apps() {
+        let web = include_str!("../../../web/src/components/editor/custom-blocks.ts");
+        let line = format!("export const EDITOR_SCHEMA = {EDITOR_SCHEMA};");
+        assert!(web.lines().any(|found| found == line), "{line}");
     }
 }

@@ -2,7 +2,9 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { reloadPage } from "@/lib/reload";
+import { fakeComments } from "@/test/comments";
 import { databasePages, DB, fakeDatabase, fakeFeed } from "@/test/databases";
 import { renderApp } from "@/test/render-app";
 import { fakePages, page, PAGE_IDS, samplePages } from "@/test/pages";
@@ -11,6 +13,9 @@ import { authMessage, awarenessMessage, fakeSync } from "@/test/sync";
 import { fakeWorkspaces, people, TEAMSPACE_IDS } from "@/test/workspaces";
 import { afterClose, FRAGMENT, syncServer } from "./connection";
 import { collaborator } from "./cursor";
+import { EDITOR_SCHEMA } from "./custom-blocks";
+
+vi.mock("@/lib/reload", () => ({ reloadPage: vi.fn<() => void>() }));
 
 const PATH = `/w/design/p/${PAGE_IDS.roadmap}`;
 /** A database no database is: deleted, or never shared with the user. */
@@ -40,7 +45,10 @@ describe("the live editor", () => {
     renderApp(PATH);
 
     expect(await indicator("Connected")).toBeInTheDocument();
-    expect(sync.urls).toEqual([`ws://localhost:3000/ws/pages/${PAGE_IDS.roadmap}?comments=true`]);
+    // It names the blocks this editor knows, for the server to turn away an older one.
+    expect(sync.urls).toEqual([
+      `ws://localhost:3000/ws/pages/${PAGE_IDS.roadmap}?comments=true&schema=${EDITOR_SCHEMA}`,
+    ]);
     await waitFor(async () => expect(await content()).toHaveAttribute("contenteditable", "true"));
   });
 
@@ -211,6 +219,139 @@ describe("the live editor", () => {
     );
   });
 
+  it("draws a callout in its kind, folds it, and changes its kind, fold and title", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      callout("block-1", { kind: "tip", title: "", fold: "closed" }, "Hidden text"),
+    ]);
+    const { user } = renderApp(PATH);
+    await waitFor(async () => expect(await content()).toHaveAttribute("contenteditable", "true"));
+
+    const region = within(await screen.findByRole("region", { name: "Page content" }));
+    await waitFor(() => expect(region.getByText("Hidden text")).toBeInTheDocument());
+    const box = () => region.getByText("Hidden text").closest(".callout");
+    // With no title, it shows its kind's name; folded closed, it hides its content.
+    expect(region.getByRole("textbox", { name: "Callout title" })).toHaveAttribute(
+      "placeholder",
+      "Tip",
+    );
+    expect(box()).toHaveAttribute("data-callout", "tip");
+    expect(box()).not.toHaveAttribute("data-open");
+    await user.click(region.getByRole("button", { name: "Show the callout's content" }));
+    expect(box()).toHaveAttribute("data-open");
+    await user.click(region.getByRole("button", { name: "Hide the callout's content" }));
+    expect(box()).not.toHaveAttribute("data-open");
+
+    await user.click(region.getByRole("button", { name: "Callout: Tip" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Warning" }));
+    await waitFor(() => expect(blockAttribute(blocks, 0, "kind")).toBe("warning"));
+    await user.click(region.getByRole("button", { name: "Callout: Warning" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Always open" }));
+    await waitFor(() => expect(blockAttribute(blocks, 0, "fold")).toBe("none"));
+    expect(box()).toHaveAttribute("data-open");
+    expect(region.queryByRole("button", { name: /callout's content/ })).toBeNull();
+
+    const title = region.getByRole("textbox", { name: "Callout title" });
+    await user.type(title, "Mind the gap{Enter}");
+    await waitFor(() => expect(blockAttribute(blocks, 0, "title")).toBe("Mind the gap"));
+    await user.type(title, " too{Escape}");
+    expect(title).toHaveValue("Mind the gap");
+    expect(blockAttribute(blocks, 0, "title")).toBe("Mind the gap");
+  });
+
+  it("draws a callout of a kind or fold it does not know as Obsidian reads it", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      callout("block-1", { kind: "bogus", title: "", fold: "sideways" }, "Unknown"),
+      callout("block-2", { kind: "TLDR", title: "", fold: "closed" }, "Another name"),
+      callout("block-3", { kind: "constructor", title: "", fold: "none" }, "Not a kind"),
+    ]);
+    renderApp(PATH);
+    const region = within(await screen.findByRole("region", { name: "Page content" }));
+    await waitFor(() => expect(region.getByText("Unknown")).toBeInTheDocument());
+
+    const box = (text: string) => region.getByText(text).closest(".callout");
+    expect(box("Unknown")).toHaveAttribute("data-callout", "note");
+    expect(box("Unknown")).toHaveAttribute("data-fold", "none");
+    expect(box("Unknown")).toHaveAttribute("data-open");
+    expect(box("Not a kind")).toHaveAttribute("data-callout", "note");
+    expect(box("Another name")).toHaveAttribute("data-callout", "abstract");
+    expect(region.getAllByRole("button", { name: "Callout: Note" })).toHaveLength(2);
+    expect(region.getByRole("button", { name: "Callout: Abstract" })).toBeInTheDocument();
+  });
+
+  it("puts a callout and an embedded page in from the slash menu", async () => {
+    // The slash menu keeps where its trigger is as a DOMRect's JSON, which jsdom's lack.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect());
+    fakeWorkspaces();
+    fakePages();
+    fakeComments({ pages: samplePages().filter((each) => each.id === PAGE_IDS.q1) });
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [paragraph("block-1", "")]);
+    const { user } = renderApp(PATH);
+    const editor = await content();
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+
+    await user.click(editor);
+    // The menu's first item is the one picked: what was typed matches it alone.
+    await user.keyboard("/callout");
+    await waitFor(() =>
+      expect(document.querySelector("[role='option'][aria-selected='true']")).toHaveTextContent(
+        "Callout",
+      ),
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(blockType(blocks, 0)).toBe("callout"));
+    expect(blockAttribute(blocks, 0, "kind")).toBe("note");
+
+    // Enter in its text starts a block inside it; Enter in that empty block leaves it.
+    await user.keyboard("Inside{Enter}");
+    await waitFor(() => expect(childCount(blocks, 0)).toBe(1));
+    await user.keyboard("{Enter}/embedded");
+    await waitFor(() =>
+      expect(document.querySelector("[role='option'][aria-selected='true']")).toHaveTextContent(
+        "Embedded page",
+      ),
+    );
+    await user.keyboard("{Enter}");
+    const search = await screen.findByRole("textbox", { name: "Find a page to embed" });
+    await user.type(search, "Q1");
+    await user.click(await screen.findByRole("button", { name: "Q1" }));
+    await waitFor(() => expect(blockType(blocks, 1)).toBe("embed"));
+    expect(blockAttribute(blocks, 1, "pageId")).toBe(PAGE_IDS.q1);
+    expect(await screen.findByRole("link", { name: "Embedded page: Q1" })).toBeInTheDocument();
+  });
+
+  it("shows an embedded page as a card that opens it, and No access for one the user may not see", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      embed("block-1", PAGE_IDS.q1, "An old title"),
+      embed("block-2", "0193a5b2-0000-7000-8000-0000000000e9", "Somebody's secret"),
+    ]);
+    const { user, router } = renderApp(PATH);
+
+    const card = await screen.findByRole("link", { name: "Embedded page: Q1" });
+    expect(await within(card).findByText("The Q1 page.")).toBeInTheDocument();
+    expect(await screen.findByText("No access")).toBeInTheDocument();
+    expect(screen.queryByText("Somebody's secret")).toBeNull();
+    await user.click(card);
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/w/design/p/${PAGE_IDS.q1}`));
+  });
+
   it("says when the connection dropped, and when it is back", async () => {
     fakeWorkspaces();
     fakePages();
@@ -357,6 +498,32 @@ describe("the live editor", () => {
     expect(sync.urls).toHaveLength(2);
   });
 
+  it("loads the page again when the server's editor is newer, once in a while at most", async () => {
+    vi.mocked(reloadPage).mockClear();
+    sessionStorage.clear();
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const view = renderApp(PATH);
+    await indicator("Connected");
+
+    sync.close(4426, "the editor is older than the server's");
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Reload page" })).toBeNull();
+    view.unmount();
+
+    // The page that loaded again came with the older editor still: it says so instead.
+    const { user } = renderApp(PATH);
+    await indicator("Connected");
+    sync.close(4426, "the editor is older than the server's");
+    expect(await indicator("Disconnected")).toBeInTheDocument();
+    expect(screen.getByText(/Neon was updated since this page was loaded/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Reload page" }));
+    expect(reloadPage).toHaveBeenCalledTimes(2);
+  });
+
   it("is read-only for someone who only views the page", async () => {
     fakeWorkspaces({ role: "member" });
     fakePages({
@@ -374,6 +541,33 @@ describe("the live editor", () => {
     expect(await content()).toHaveAttribute("contenteditable", "false");
     expect(screen.queryByRole("textbox", { name: "Page title" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Roadmap" })).toBeInTheDocument();
+  });
+
+  it("names a callout's kind to a reader who only views the page", async () => {
+    fakeWorkspaces({ role: "member" });
+    fakePages({
+      pages: [
+        page(
+          { id: PAGE_IDS.roadmap, title: "Roadmap", teamspace: TEAMSPACE_IDS.open, access: "view" },
+          "a0",
+        ),
+      ],
+    });
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [
+      callout("block-1", { kind: "warning", title: "Mind the gap", fold: "none" }, "Careful"),
+    ]);
+    renderApp(PATH);
+
+    expect(await content()).toHaveAttribute("contenteditable", "false");
+    const region = within(await screen.findByRole("region", { name: "Page content" }));
+    await waitFor(() => expect(region.getByText("Mind the gap")).toBeInTheDocument());
+    // The kind is in the title's text, for those who cannot see its icon and colours.
+    expect(region.getByText("Mind the gap")).toHaveTextContent("Warning: Mind the gap");
+    expect(region.getByText("Warning:")).toHaveClass("sr-only");
+    expect(region.queryByRole("button", { name: /^Callout:/ })).toBeNull();
   });
 
   it("names the others who have the page open", async () => {
@@ -458,6 +652,7 @@ describe("what follows a close from the server", () => {
     expect(afterClose(4404)).toBe("accessLost");
     expect(afterClose(1009)).toBe("tooLarge");
     expect(afterClose(4413)).toBe("tooLarge");
+    expect(afterClose(4426)).toBe("outdated");
     expect(afterClose(1007)).toBe("failed");
     expect(afterClose(4400)).toBe("failed");
   });
@@ -489,6 +684,48 @@ function blockAttribute(blocks: Y.XmlElement, index: number, name: string): unkn
   const container = blocks.get(index);
   const block = container instanceof Y.XmlElement ? container.get(0) : undefined;
   return block instanceof Y.XmlElement ? block.getAttribute(name) : undefined;
+}
+
+/** The type of a block, as the server's copy of the document holds it. */
+function blockType(blocks: Y.XmlElement, index: number): string | undefined {
+  const container = blocks.get(index);
+  const block = container instanceof Y.XmlElement ? container.get(0) : undefined;
+  return block instanceof Y.XmlElement ? block.nodeName : undefined;
+}
+
+/** How many blocks are under a block, as the server's copy of the document holds them. */
+function childCount(blocks: Y.XmlElement, index: number): number {
+  const container = blocks.get(index);
+  const group = container instanceof Y.XmlElement ? container.get(1) : undefined;
+  return group instanceof Y.XmlElement ? group.length : 0;
+}
+
+/** A callout block with its text, in the structure BlockNote keeps blocks in. */
+function callout(
+  id: string,
+  props: { kind: string; title: string; fold: string },
+  text: string,
+): Y.XmlElement {
+  const element = new Y.XmlElement("callout");
+  element.setAttribute("kind", props.kind);
+  element.setAttribute("title", props.title);
+  element.setAttribute("fold", props.fold);
+  element.insert(0, [new Y.XmlText(text)]);
+  const container = new Y.XmlElement("blockContainer");
+  container.setAttribute("id", id);
+  container.insert(0, [element]);
+  return container;
+}
+
+/** A block embedding a page, in the structure BlockNote keeps blocks in. */
+function embed(id: string, pageId: string, title: string): Y.XmlElement {
+  const element = new Y.XmlElement("embed");
+  element.setAttribute("pageId", pageId);
+  element.setAttribute("title", title);
+  const container = new Y.XmlElement("blockContainer");
+  container.setAttribute("id", id);
+  container.insert(0, [element]);
+  return container;
 }
 
 /** A database block, in the structure BlockNote keeps blocks in. */

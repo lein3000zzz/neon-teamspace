@@ -911,6 +911,132 @@ pub async fn use_token(
     Ok(())
 }
 
+/// Marks a token used at `at`, unless it was before: an access token's first use.
+pub async fn use_token_once(
+    executor: impl PgExecutor<'_>,
+    id: Uuid,
+    at: OffsetDateTime,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE oauth_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL",
+        id,
+        at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Records what a refresh token's exchange gave: the access token and refresh token it
+/// issued, and the seed their secrets were made from.
+pub async fn record_successors(
+    executor: impl PgExecutor<'_>,
+    id: Uuid,
+    access: Uuid,
+    refresh: Uuid,
+    seed: &[u8],
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE oauth_tokens
+         SET successor_access = $2, successor_refresh = $3, successor_seed = $4
+         WHERE id = $1",
+        id,
+        access,
+        refresh,
+        seed,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// What a refresh token's exchange gave, while its seed is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successors {
+    pub seed: Vec<u8>,
+    /// The access token issued, by hash, and the refresh token.
+    pub access_hash: Vec<u8>,
+    pub access: Token,
+    pub refresh_hash: Vec<u8>,
+    pub refresh: Token,
+}
+
+/// What the exchange of the refresh token `id` gave, while its seed is kept and both tokens
+/// it issued are there.
+pub async fn successors(
+    executor: impl PgExecutor<'_>,
+    id: Uuid,
+) -> sqlx::Result<Option<Successors>> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT o.successor_seed AS "seed!",
+                  a.hash AS access_hash, a.id AS access_id, a.grant_id AS access_grant,
+                  a.kind AS access_kind, a.scopes AS access_scopes, a.access AS access_access,
+                  a.all_workspaces AS access_all, a.workspace_ids AS access_ids,
+                  a.created_at AS access_created, a.expires_at AS access_expires,
+                  a.used_at AS access_used,
+                  r.hash AS refresh_hash, r.id AS refresh_id, r.grant_id AS refresh_grant,
+                  r.kind AS refresh_kind, r.scopes AS refresh_scopes,
+                  r.access AS refresh_access, r.all_workspaces AS refresh_all,
+                  r.workspace_ids AS refresh_ids, r.created_at AS refresh_created,
+                  r.expires_at AS refresh_expires, r.used_at AS refresh_used
+           FROM oauth_tokens o
+           JOIN oauth_tokens a ON a.id = o.successor_access
+           JOIN oauth_tokens r ON r.id = o.successor_refresh
+           WHERE o.id = $1 AND o.successor_seed IS NOT NULL"#,
+        id,
+    )
+    .fetch_optional(executor)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Successors {
+        seed: row.seed,
+        access_hash: row.access_hash,
+        access: Token::try_from(TokenRow {
+            id: row.access_id,
+            grant_id: row.access_grant,
+            kind: row.access_kind,
+            scopes: row.access_scopes,
+            access: row.access_access,
+            all_workspaces: row.access_all,
+            workspace_ids: row.access_ids,
+            created_at: row.access_created,
+            expires_at: row.access_expires,
+            used_at: row.access_used,
+        })?,
+        refresh_hash: row.refresh_hash,
+        refresh: Token::try_from(TokenRow {
+            id: row.refresh_id,
+            grant_id: row.refresh_grant,
+            kind: row.refresh_kind,
+            scopes: row.refresh_scopes,
+            access: row.refresh_access,
+            all_workspaces: row.refresh_all,
+            workspace_ids: row.refresh_ids,
+            created_at: row.refresh_created,
+            expires_at: row.refresh_expires,
+            used_at: row.refresh_used,
+        })?,
+    }))
+}
+
+/// Forgets the seeds of the refresh tokens exchanged before `before`, which may no longer be
+/// sent again, and says how many.
+pub async fn forget_seeds(
+    executor: impl PgExecutor<'_>,
+    before: OffsetDateTime,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query!(
+        "UPDATE oauth_tokens SET successor_seed = NULL
+         WHERE successor_seed IS NOT NULL AND used_at < $1",
+        before,
+    )
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// A token of either kind by its hash.
 pub async fn token(executor: impl PgExecutor<'_>, hash: &[u8]) -> sqlx::Result<Option<Token>> {
     sqlx::query_as!(

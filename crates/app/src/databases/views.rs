@@ -72,6 +72,8 @@ impl DatabaseService {
                 config: config_json(&settings.to_spec())?,
             };
             repo::insert_view(&mut *tx, &view).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -131,6 +133,8 @@ impl DatabaseService {
             stored.layout = layout;
             stored.config = config_json(&settings.to_spec())?;
             repo::update_view(&mut *tx, &stored).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -166,6 +170,8 @@ impl DatabaseService {
                 .ok_or(DatabaseError::NotFound(NO_VIEW))?;
             view.position = place(&mut tx, &stored, Some(view_id), placement).await?;
             repo::set_view_positions(&mut *tx, &[view_id], &[view.position.clone()]).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -220,6 +226,8 @@ impl DatabaseService {
                 config: config_json(&spec)?,
             };
             repo::insert_view(&mut *tx, &view).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -257,6 +265,8 @@ impl DatabaseService {
                 ));
             }
             repo::delete_view(&mut *tx, view_id).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,

@@ -35,8 +35,8 @@ export type FeedState = {
 
 const STARTING: FeedState = { status: "connecting", closedBy: null };
 
-/** A row as a feed message carries it: without what the caller may do, or its group. */
-type FedRow = Omit<Row, "access" | "group">;
+/** A row as a feed message carries it: without what the caller may do, its group or its etags. */
+type FedRow = Omit<Row, "access" | "group" | "etags">;
 
 type RowChange = {
   row_id: string;

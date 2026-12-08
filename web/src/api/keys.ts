@@ -79,6 +79,8 @@ export const keys = {
   /** Every page of a workspace read one by one, with what hangs under each. */
   pages: (id: string) => ["workspaces", id, "pages"],
   page: (id: string, pageId: string) => ["workspaces", id, "pages", pageId],
+  /** The start of a page's text, as an embed of it shows it. */
+  pagePreview: (id: string, pageId: string) => ["workspaces", id, "pages", pageId, "preview"],
   breadcrumbs: (id: string, pageId: string) => ["workspaces", id, "pages", pageId, "breadcrumbs"],
   shares: (id: string, pageId: string) => ["workspaces", id, "pages", pageId, "shares"],
   comments: (id: string, pageId: string) => ["workspaces", id, "pages", pageId, "comments"],
