@@ -13,8 +13,9 @@ Every error response has the same body: `{\"error\": {\"code\": string, \"messag
 `message` says what went wrong, for people. A body that is not JSON answers \
 `400 invalid_json`; JSON with a field missing, unknown or of the wrong type answers \
 `400 invalid_input`, its message naming the field. A request with several wrong fields, \
-such as settings, also lists each in `problems`, and a refused claim lists who holds the \
-row in `holders`. A rate-limited request answers 429 with `Retry-After`.\n\n\
+such as settings, also lists each in `problems`, a refused claim lists who holds the \
+row in `holders`, and a change to a row refused with `property_conflict` lists the properties \
+it found changed in `conflicts`. A rate-limited request answers 429 with `Retry-After`.\n\n\
 A request authenticates with the session cookie that `POST /api/v1/auth/login` sets, or with \
 `Authorization: Bearer nw_…`, an API token. A token's scopes decide what it may do: `read` \
 for safe methods, `write` for the others, `admin` for `/api/v1/admin`. A token bound to a \

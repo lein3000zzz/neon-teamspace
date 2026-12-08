@@ -376,7 +376,7 @@ database's `database_id`:
 |---|---|---|
 | `ready` | `access`: `edit` or `view` | First, once the connection hears every change. |
 | `access` | `access` | What the person may do with the database changed. |
-| `row_created` | `row`: the row as a query lists it, without `access` and `group` | A row was added. |
+| `row_created` | `row`: the row as a query lists it, without `access`, `group` and `etags` | A row was added. |
 | `row_updated` | `row_id`; `values`, those that changed, by property id, `null` for those cleared; `title` when it changed; `last_edited_at`, `last_edited_by` | A row's values or title changed. |
 | `row_moved` | As `row_updated`, with `position`, the row's new key among the rows | A row was placed elsewhere, or moved to another group, whose value is then among `values`. |
 | `row_trashed` | `row_id` | A row went to the trash. |

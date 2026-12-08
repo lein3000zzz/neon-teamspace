@@ -17,11 +17,11 @@
 //! reads that cover workspaces cover every one it reaches. Every other connection works in its
 //! one workspace, exactly as before: see [`spans`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use neon_app::comments::{Placing, ThreadQuery};
-use neon_app::databases::{NewDatabase, NewRow, QueryInput};
+use neon_app::databases::{Expected, NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
 use neon_app::pages::{ListingQuery, NewPage};
 use neon_app::workspaces::NewWorkspace;
@@ -40,7 +40,7 @@ use super::Services;
 use crate::http::ApiError;
 use crate::http::comments::{CommentList, PostedComment, ThreadList};
 use crate::http::content::{EditOperation, EditedPage, page_markdown, read_markdown};
-use crate::http::database_rows::{QueryAnswer, Row};
+use crate::http::database_rows::{ChangedRow, QueryAnswer, Row};
 use crate::http::databases::{
     AddProperty, Database, Filter, NumberFormat, OptionChange, Property, PropertyKind, Sort,
     embed_in, embedding,
@@ -114,8 +114,8 @@ impl ToolError {
 impl From<ApiError> for ToolError {
     /// The API's answer as a tool's. A wait the API would send as `Retry-After` is the
     /// error's `retry_after`, in whole seconds rounded up, and its message says it too; the
-    /// holders of a row a claim was refused for are its `holders`, as the API's error has
-    /// them.
+    /// holders of a row a claim was refused for are its `holders`, and the properties a
+    /// change to a row found changed its `conflicts`, as the API's error has them.
     fn from(error: ApiError) -> Self {
         let wait = error
             .retry_after()
@@ -127,6 +127,7 @@ impl From<ApiError> for ToolError {
         let details = match wait {
             Some(seconds) => Some(("retry_after", json!(seconds))),
             None if !error.holders().is_empty() => Some(("holders", json!(error.holders()))),
+            None if !error.conflicts().is_empty() => Some(("conflicts", json!(error.conflicts()))),
             None => None,
         };
         Self {
@@ -319,7 +320,8 @@ pub(crate) const TOOLS: [Spec; 26] = [
         description: "A page's blocks as markdown, each block's id on a line of its own before \
                       it, `<!-- block <id> -->`, which edit_page names; the revision they are \
                       at, which edit_page takes as base; and for a row of a database, its \
-                      properties with their values. Images are `![name](url)` and other files \
+                      properties with their values and etags, which update_row takes as \
+                      expect. Images are `![name](url)` and other files \
                       `:::file [name](url)`, `:::video` or `:::audio`; a url \
                       /api/v1/files/{id} is a file kept on this server, which GET with the same \
                       token reads. Upload one with POST /api/v1/pages/{id}/files. A database \
@@ -441,7 +443,8 @@ pub(crate) const TOOLS: [Spec; 26] = [
                       own, a part at a time: pass `next` back as `after` for the next part. \
                       Values come by property id; get_database names the properties. A filter \
                       is a condition {property, operator, value} or {\"and\": [...]} / \
-                      {\"or\": [...]}; `value` may be `me` for a person property.",
+                      {\"or\": [...]}; `value` may be `me` for a person property. etags: true \
+                      gives each row its properties' etags, which update_row takes as expect.",
         offered: Offer::Every,
         writes: false,
         destructive: false,
@@ -499,7 +502,11 @@ pub(crate) const TOOLS: [Spec; 26] = [
         title: "Update a row",
         description: "Sets the values named, by property id or name, of a row named by row_id, \
                       or by database_id and its unique id such as NW-42; null clears one, and \
-                      the others stay.",
+                      the others stay. expect names the etag each property should be at, as \
+                      read_page gave it: if someone changed one since, nothing changes and the \
+                      call is refused with property_conflict, listing each such property with \
+                      its value and etag now in conflicts; with partial: true, the other values \
+                      change and the answer lists those in conflicts.",
         offered: Offer::Every,
         writes: true,
         destructive: true,
@@ -970,14 +977,20 @@ pub(crate) async fn call(
                 database_id,
                 unique_id,
                 values,
+                expect,
+                partial,
             } = arguments(given)?;
             let row_id = row_named(s, principal, row_id, database_id, unique_id).await?;
-            let row = s
+            let expected = Expected {
+                etags: expect.unwrap_or_default(),
+                partial,
+            };
+            let updated = s
                 .databases
-                .update_row(principal, row_id, values)
+                .update_row_expecting(principal, row_id, values, expected)
                 .await
                 .map_err(refused)?;
-            answer(Row::from(row))
+            answer(ChangedRow::from(updated))
         }
         "claim_task" => {
             let ClaimArguments {
@@ -1260,6 +1273,9 @@ struct QueryArguments {
     /// Your UTC offset in minutes, which `today` is told at; 0 when absent.
     #[serde(default)]
     utc_offset_minutes: Option<i16>,
+    /// True to have each row with its properties' etags, which update_row takes as expect.
+    #[serde(default)]
+    etags: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1379,6 +1395,15 @@ struct UpdateRowArguments {
     /// The values to set, by property id or name, as create_row takes them; null clears
     /// one.
     values: Map<String, Json>,
+    /// The etag each property should be at, by property id or name, as read_page or
+    /// query_database with etags gave it: a property at another etag changed since, and is
+    /// not changed.
+    #[serde(default)]
+    expect: Option<BTreeMap<String, String>>,
+    /// When a property is not at the etag expect names: true to change the others' values
+    /// and list it in the answer's conflicts; false or absent to change nothing.
+    #[serde(default)]
+    partial: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1733,6 +1758,7 @@ async fn query(
         limit: given.limit,
         after: given.after,
         utc_offset_minutes: given.utc_offset_minutes,
+        etags: given.etags,
     };
     let answered = s
         .databases

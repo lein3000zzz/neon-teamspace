@@ -15,9 +15,12 @@
 //! at once with the values they name, off the async workers; the rows of the part answered
 //! with are then read whole, each at most
 //! [`MAX_ROW_BYTES`](neon_domain::databases::MAX_ROW_BYTES). Values are plain data: each
-//! change sets the properties it names, and of two changes to one property, the last wins.
-//! A change to a row's values holds its database's schema and locks the row while it is
-//! checked and written, so changes to the schema wait for it, and it for them. The webhook
+//! change sets the properties it names, and of two changes to one property, the last wins,
+//! unless the later one names the [`etag`] it expects each property at: then a property
+//! changed since it was read is left as it is, and the change is refused or, if it asks,
+//! made without it. A change to a row's values holds its database's schema and locks the
+//! row while it is checked and written, so changes to the schema wait for it, and it for
+//! them. The webhook
 //! deliveries a change to a row's values makes are queued on its transaction, whoever
 //! writes it: see [`webhooks`](crate::webhooks). Once a change commits it goes to everyone
 //! following the database, through the [`Broadcaster`](crate::sync::Broadcaster): see
@@ -28,6 +31,7 @@
 //! log line holds a property's value: ids and counts only.
 
 mod error;
+mod etags;
 pub(crate) mod events;
 mod export;
 mod live;
@@ -36,7 +40,7 @@ mod schema;
 mod tasks;
 mod views;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -59,9 +63,13 @@ use crate::Read;
 use crate::pages::{Context, PageError, PageService, PageView, key_among, renumbered};
 
 pub use error::DatabaseError;
+pub use etags::etag;
 pub use export::{ExportRow, ExportTable};
 pub use live::{Admission, Follow, LiveDatabases, LiveDatabasesBuilder, LiveLimits};
-pub use rows::{DEFAULT_PAGE, GroupMove, MAX_PAGE, NewRow, QueryInput, QueryResult, RowMove};
+pub use rows::{
+    Conflict, DEFAULT_PAGE, Expected, GroupMove, MAX_PAGE, NewRow, QueryInput, QueryResult,
+    RowMove, UpdatedRow,
+};
 pub use schema::{NewDatabase, NewProperty, PropertyChange, PropertySpec};
 pub use tasks::{Holder, MAX_TASKS, RowDetails, Task, TaskStatus};
 pub use views::{NewView, ViewChange};
@@ -107,13 +115,29 @@ pub struct RowView {
     pub values: Map<String, Json>,
     pub created_at: OffsetDateTime,
     pub created_by: Option<Uuid>,
+    /// When its title, values, icon, place, cover, font, width or body last changed: the
+    /// later of `updated_at` and `content_updated_at`. Like `updated_at`, it does not move
+    /// when a change to the database's properties rewrites values.
     pub last_edited_at: OffsetDateTime,
     pub last_edited_by: Option<Uuid>,
+    /// When the row last changed through itself or its page: its title, values, icon,
+    /// place, cover, font or width. A change to the database's properties that rewrites
+    /// values, as a new type, deleted options, a deleted property or a new unique id prefix
+    /// do, does not move it: read the rows again when the properties change, and compare
+    /// `etags` to find which values did. A body edit moves `content_updated_at` instead, and
+    /// with it a last edited time property's value.
+    pub updated_at: OffsetDateTime,
+    /// When its body last changed.
+    pub content_updated_at: OffsetDateTime,
     /// Set while it is in the trash.
     pub trashed_at: Option<OffsetDateTime>,
     pub access: PageAccess,
     /// In a grouped query, the group it is listed in.
     pub group: Option<GroupKey>,
+    /// The etag of each property the caller sees, by property id, the properties without a
+    /// value included: see [`etag`]. Set on a row read or changed on its own, and on a
+    /// query's rows when it asks for them.
+    pub etags: Option<BTreeMap<String, String>>,
 }
 
 /// The database use cases. Cheap to clone; clones share everything.
@@ -465,9 +489,12 @@ pub(crate) fn row_view(
         created_by: row.created_by,
         last_edited_at: page.last_edited_at(),
         last_edited_by: row.last_edited_by,
+        updated_at: page.updated_at,
+        content_updated_at: page.content_updated_at,
         trashed_at: page.trashed_at,
         access,
         group: None,
+        etags: None,
     }
 }
 

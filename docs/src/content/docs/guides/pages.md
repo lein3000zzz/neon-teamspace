@@ -82,7 +82,8 @@ member, is not told who made, changed, trashed or owns the page.
 ## Content as markdown
 
 `GET /api/v1/pages/{id}/markdown` reads a page's blocks as markdown, each block's id on a
-line `<!-- block <id> -->` before it, and for a row its properties with their values, as
+line `<!-- block <id> -->` before it, and for a row its properties with their values and
+[etags](/docs/guides/databases/#values-someone-changed-meanwhile), as
 [Agents over MCP](/docs/guides/agents-over-mcp/#block-ids) shows. `PATCH` on the same path
 edits them by those ids, through the page's live document, so whoever has the page open sees
 the change at once, and what they type meanwhile stays. Its `operations` append blocks,

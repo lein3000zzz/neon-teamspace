@@ -1,7 +1,7 @@
 //! A database's rows: querying them, making them, reading and changing their values, moving
 //! them, and finding one by its unique id.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use neon_domain::auth::Principal;
 use neon_domain::databases::filter::{Context as Today, FilterSpec, Fit};
@@ -20,6 +20,7 @@ use time::UtcOffset;
 use tracing::info;
 use uuid::Uuid;
 
+use super::etags::{etag, with_etags};
 use super::events::{Event, Snapshot};
 use super::schema::member_names;
 use super::{
@@ -55,6 +56,8 @@ pub struct QueryInput {
     pub after: Option<String>,
     /// The caller's UTC offset, which dates are told at: 0 unless set.
     pub utc_offset_minutes: Option<i16>,
+    /// Each row with its etags.
+    pub etags: bool,
 }
 
 /// A part of a query's answer.
@@ -97,6 +100,36 @@ pub struct GroupMove {
     pub view_id: Uuid,
     pub from: GroupKey,
     pub to: GroupKey,
+}
+
+/// What a change to a row's values expects to find, so that it does not overwrite unawares
+/// a value someone changed since it was read.
+#[derive(Debug, Clone, Default)]
+pub struct Expected {
+    /// The etag each property is expected at, by property id or name, as a row's etags gave
+    /// it when it was read. A property it does not name is not checked.
+    pub etags: BTreeMap<String, String>,
+    /// Changes the properties that are as expected when others are not, rather than none.
+    pub partial: bool,
+}
+
+/// A property a change found at another value than it expected, and left as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub property: Property,
+    /// Its value now, as rows give it; `None` without one.
+    pub value: Option<Json>,
+    /// Its etag now.
+    pub etag: String,
+}
+
+/// A row after a change to its values, and the properties the change left as they were,
+/// as they were not what it expected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatedRow {
+    pub row: RowView,
+    /// In the schema's order; empty when every property was as expected.
+    pub conflicts: Vec<Conflict>,
 }
 
 /// What a change to a row's values sets.
@@ -174,6 +207,43 @@ fn parse_values(schema: &Schema, values: &Map<String, Json>) -> Result<Changes, 
         }
     }
     Ok(changes)
+}
+
+/// The properties `expected` names, by id or name, whose etag in `now`, a row as its caller
+/// sees it, is not the one expected: in the schema's order, each with its value and etag now.
+/// `seen` is the schema the caller sees.
+fn conflicts_of(
+    seen: &Schema,
+    now: &RowView,
+    expected: &BTreeMap<String, String>,
+) -> Result<Vec<Conflict>, DatabaseError> {
+    let mut wanted: Vec<(Uuid, &str)> = Vec::with_capacity(expected.len());
+    for (key, tag) in expected {
+        let property = seen.find(key).ok_or_else(|| {
+            DatabaseError::InvalidInput(format!("the database has no property {key:?}"))
+        })?;
+        if wanted.iter().any(|(id, _)| *id == property.id) {
+            return Err(DatabaseError::InvalidInput(format!(
+                "what the change expects names {:?} twice",
+                property.name
+            )));
+        }
+        wanted.push((property.id, tag));
+    }
+    Ok(seen
+        .properties
+        .iter()
+        .filter_map(|property| {
+            let (_, tag) = wanted.iter().find(|(id, _)| *id == property.id)?;
+            let value = now.values.get(&property.id.to_string());
+            let current = etag(value);
+            (current != *tag).then(|| Conflict {
+                property: property.clone(),
+                value: value.cloned(),
+                etag: current,
+            })
+        })
+        .collect())
 }
 
 impl DatabaseService {
@@ -328,6 +398,9 @@ impl DatabaseService {
                         members_hidden,
                     );
                     view.group = entry.group;
+                    if input.etags {
+                        view = with_etags(&opened.schema, view);
+                    }
                     view
                 })
                 .collect();
@@ -453,13 +526,14 @@ impl DatabaseService {
             };
             self.publish(database_id, &Event::RowCreated(&snapshot));
             let access = opened.context.access().unwrap_or(PageAccess::Edit);
-            Ok(row_view(
+            let view = row_view(
                 &opened.schema,
                 Some(database_id),
                 snapshot.stored(),
                 access,
                 opened.context.members_hidden(),
-            ))
+            );
+            Ok(with_etags(&opened.schema, view))
         })
         .await
     }
@@ -510,6 +584,24 @@ impl DatabaseService {
         row_id: Uuid,
         values: Map<String, Json>,
     ) -> Result<RowView, DatabaseError> {
+        self.update_row_expecting(principal, row_id, values, Expected::default())
+            .await
+            .map(|updated| updated.row)
+    }
+
+    /// Sets the values `values` names, as [`update_row`](Self::update_row) does, once each
+    /// property `expected` names is at the etag it expects, as the caller sees the row.
+    /// Otherwise nothing changes, and [`DatabaseError::PropertyConflict`] lists the
+    /// properties that are not, with their values now; or with `partial`, the values of the
+    /// others change and the answer lists those. The row's page is held from the check to
+    /// the write, so a rename meanwhile is found too.
+    pub async fn update_row_expecting(
+        &self,
+        principal: &Principal,
+        row_id: Uuid,
+        values: Map<String, Json>,
+        expected: Expected,
+    ) -> Result<UpdatedRow, DatabaseError> {
         self.observe("update_row", async {
             if values.is_empty() {
                 return Err(DatabaseError::InvalidInput(
@@ -523,14 +615,58 @@ impl DatabaseService {
             let schema = schema_of(&mut tx, data.database_id).await?;
             // Someone who does not see the database knows of no property but the title, and
             // learns of none from what is refused.
-            let named = if context.parent_seen() {
-                parse_values(&schema, &values)
+            let seen = if context.parent_seen() {
+                schema.clone()
             } else {
-                parse_values(&schema.title_only(), &values)
+                schema.title_only()
             };
-            let changes = named?;
-            check_people(&mut tx, &context, &changes, Some(&data.cells)).await?;
+            let mut changes = parse_values(&seen, &values)?;
             let mut page = context.page().clone();
+            let mut conflicts = Vec::new();
+            if !expected.etags.is_empty() {
+                page = pages_repo::lock(&mut *tx, row_id)
+                    .await?
+                    .ok_or(DatabaseError::NotFound(NO_ROW))?;
+                let current = Snapshot {
+                    schema: schema.clone(),
+                    page: page.clone(),
+                    number: data.number,
+                    cells: data.cells.clone(),
+                };
+                let now = snapshot_view(&current, data.database_id, &context);
+                conflicts = conflicts_of(&seen, &now, &expected.etags)?;
+                if !conflicts.is_empty() {
+                    if !expected.partial {
+                        return Err(DatabaseError::PropertyConflict(conflicts));
+                    }
+                    let kept: Map<String, Json> = values
+                        .iter()
+                        .filter(|(key, _)| {
+                            seen.find(key).is_some_and(|property| {
+                                conflicts
+                                    .iter()
+                                    .all(|conflict| conflict.property.id != property.id)
+                            })
+                        })
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect();
+                    changes = parse_values(&seen, &kept)?;
+                    if changes.properties.is_empty() {
+                        info!(
+                            user_id = %principal.user.id,
+                            database_id = %data.database_id,
+                            row_id = %row_id,
+                            conflicts = conflicts.len(),
+                            "database row left as it was"
+                        );
+                        return Ok(UpdatedRow {
+                            row: now,
+                            conflicts,
+                        });
+                    }
+                }
+            }
+            check_people(&mut tx, &context, &changes, Some(&data.cells)).await?;
             page.last_edited_by = Some(principal.user.id);
             page.updated_at = self.now();
             match &changes.title {
@@ -562,6 +698,7 @@ impl DatabaseService {
                 database_id = %data.database_id,
                 row_id = %row_id,
                 values = changes.properties.len(),
+                conflicts = conflicts.len(),
                 "database row changed"
             );
             let snapshot = Snapshot {
@@ -577,7 +714,10 @@ impl DatabaseService {
                     properties: &changes.properties,
                 },
             );
-            Ok(snapshot_view(&snapshot, data.database_id, &context))
+            Ok(UpdatedRow {
+                row: snapshot_view(&snapshot, data.database_id, &context),
+                conflicts,
+            })
         })
         .await
     }
@@ -704,16 +844,18 @@ impl DatabaseService {
     }
 }
 
-/// A row as the principal of `context`, the row's, sees it: without its database's id when
-/// they see the row only through its own share, as its page leaves out the page above it.
+/// A row as the principal of `context`, the row's, sees it, with its etags: without its
+/// database's id when they see the row only through its own share, as its page leaves out
+/// the page above it.
 pub(super) fn snapshot_view(snapshot: &Snapshot, database_id: Uuid, context: &Context) -> RowView {
-    row_view(
+    let view = row_view(
         &snapshot.schema,
         context.parent_seen().then_some(database_id),
         snapshot.stored(),
         context.access().unwrap_or(PageAccess::View),
         context.members_hidden(),
-    )
+    );
+    with_etags(&snapshot.schema, view)
 }
 
 /// A row's page and what the rules need to know of it; a page that is not a row is not
