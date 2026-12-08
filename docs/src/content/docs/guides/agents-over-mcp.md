@@ -396,6 +396,48 @@ bring back. So:
 - An edit made on its `base` answers the `revision` it leaves the page at, which is the
   `base` of the next edit, so a series of edits needs one read. One made off its `base`, or
   without one, answers a null `revision`, as the page may hold what the caller has not read.
+  A merge needs no `base` and always answers the revision of the markdown it returns.
+
+The page in an edit's answer, as in `read_page`, names who changed its content last and when,
+`last_edited_by` and `content_updated_at`, as of the page's last stored snapshot. Those move
+as snapshots are stored, a little while after the edits they hold, as
+[real-time editing](/docs/architecture/realtime/) describes, so right after an edit they may
+still name the change before it, someone else's. The pages `resources/list` gives as changed
+last are ordered by the same time.
+
+`replace_body` compares blocks as `read_page` shows them, so send its markdown back with the
+lines naming blocks. Those lines keep the empty paragraphs, such as the one the editor keeps
+last, and whatever someone types in a block that stays merges with the edit. A block shown
+after a paragraph it is under stays while that paragraph does. When the paragraph changes,
+the blocks under it are written anew after it.
+
+A page always keeps a block, so removing every one leaves an empty paragraph. A request
+holds at most 2 MiB, its markdown included, so large content goes in several `append`
+operations, each in a call of its own. A page holds at
+most 16 MiB, and an edit past that answers `document_too_large`, as does markdown, an edit's
+or `create_page`'s, that makes more than 100,000 blocks, table rows and cells, runs of text,
+line breaks and mentions: the server counts them before it writes any. Writing blocks far
+into a long page takes the server time for every block before the place, so one edit's
+writes may pass at most 4 million blocks in all, counted once for each block written: 2000
+blocks appended to a page of 2000 do, and are refused with `edit_refused`, while the same
+blocks in two edits, or nearer the top, go in. Blocks removed from a page count as well, as
+the server passes them too, so an edit whose writes would take longer than a second is
+refused the same way, before anything changes. The server weighs what
+`find_replace` would add before it adds any of it, so replacements that would grow the page
+past that are refused at once. Markdown, an edit's or `create_page`'s, nests blocks at most
+32 levels deep, as [Page documents](/docs/architecture/documents/) describes; deeper answers
+`invalid_input` and changes nothing.
+
+```json
+{"name": "edit_page", "arguments": {
+  "page_id": "0193a5b2-0000-7000-8000-0000000000a1",
+  "operations": [
+    {"op": "find_replace", "find": "Status: open", "replace": "Status: done"},
+    {"op": "insert_after", "block_id": "0193a5b2-0000-7000-8000-0000000000b4",
+     "markdown": "## Results\n\n- Login fixed\n- Tests added"}
+  ]
+}}
+```
 
 ### Merging a copy
 
@@ -462,47 +504,6 @@ page again then.
 
 `merge` is an edit's only operation and needs no `base` revision. Its `base` and `markdown`
 hold at most 20000 blocks each, and both travel in one request of at most 2 MiB.
-
-The page in an edit's answer, as in `read_page`, names who changed its content last and when,
-`last_edited_by` and `content_updated_at`, as of the page's last stored snapshot. Those move
-as snapshots are stored, a little while after the edits they hold, as
-[real-time editing](/docs/architecture/realtime/) describes, so right after an edit they may
-still name the change before it, someone else's. The pages `resources/list` gives as changed
-last are ordered by the same time.
-
-`replace_body` compares blocks as `read_page` shows them, so send its markdown back with the
-lines naming blocks. Those lines keep the empty paragraphs, such as the one the editor keeps
-last, and whatever someone types in a block that stays merges with the edit. A block shown
-after a paragraph it is under stays while that paragraph does. When the paragraph changes,
-the blocks under it are written anew after it.
-
-A page always keeps a block, so removing every one leaves an empty paragraph. A request
-holds at most 2 MiB, its markdown included, so large content goes in several `append`
-operations, each in a call of its own. A page holds at
-most 16 MiB, and an edit past that answers `document_too_large`, as does markdown, an edit's
-or `create_page`'s, that makes more than 100,000 blocks, table rows and cells, runs of text,
-line breaks and mentions: the server counts them before it writes any. Writing blocks far
-into a long page takes the server time for every block before the place, so one edit's
-writes may pass at most 4 million blocks in all, counted once for each block written: 2000
-blocks appended to a page of 2000 do, and are refused with `edit_refused`, while the same
-blocks in two edits, or nearer the top, go in. Blocks removed from a page count as well, as
-the server passes them too, so an edit whose writes would take longer than a second is
-refused the same way, before anything changes. The server weighs what
-`find_replace` would add before it adds any of it, so replacements that would grow the page
-past that are refused at once. Markdown, an edit's or `create_page`'s, nests blocks at most
-32 levels deep, as [Page documents](/docs/architecture/documents/) describes; deeper answers
-`invalid_input` and changes nothing.
-
-```json
-{"name": "edit_page", "arguments": {
-  "page_id": "0193a5b2-0000-7000-8000-0000000000a1",
-  "operations": [
-    {"op": "find_replace", "find": "Status: open", "replace": "Status: done"},
-    {"op": "insert_after", "block_id": "0193a5b2-0000-7000-8000-0000000000b4",
-     "markdown": "## Results\n\n- Login fixed\n- Tests added"}
-  ]
-}}
-```
 
 ## Claiming a task
 
