@@ -896,7 +896,7 @@ fn blocks_that_do_not_read_stay() {
         };
         let container = group.insert(&mut txn, 2, XmlElementPrelim::empty("blockContainer"));
         container.insert_attribute(&mut txn, "id", "unknown");
-        container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+        container.push_back(&mut txn, XmlElementPrelim::empty("column"));
     }
     let lenient = |page: &Page| {
         let fragment = fragment(&page.doc);
@@ -944,7 +944,7 @@ fn a_block_holding_one_that_does_not_read_keeps_its_children_when_its_type_chang
         let under_child = element(child.get(&txn, 1));
         let container = under_child.insert(&mut txn, 1, XmlElementPrelim::empty("blockContainer"));
         container.insert_attribute(&mut txn, "id", "unknown");
-        container.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+        container.push_back(&mut txn, XmlElementPrelim::empty("column"));
     }
     let lenient = |page: &Page| {
         let fragment = fragment(&page.doc);
