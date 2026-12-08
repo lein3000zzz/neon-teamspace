@@ -7,3 +7,8 @@
 # a scan of the whole history, such as of a mirror clone, still finds it. It never opened
 # anything.
 d39631937ae38805af7ae4860c9a6b8a7592fdd0:web/src/test/workspaces.ts:generic-api-key:50
+
+# A made-up access mark, sixteen hex digits, in a unit test of the page listing's cursor
+# (crates/app/src/pages/listing.rs). A later commit on the same branch writes it as a plain
+# string, but CI scans every commit of a pull request.
+5125b55626fbdaea9cd8994fc00eb9596c304841:crates/app/src/pages/listing.rs:generic-api-key:282
