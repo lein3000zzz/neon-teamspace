@@ -44,6 +44,30 @@ impl<T: Serialize> IntoResponse for Json<T> {
     }
 }
 
+/// A JSON request body, read as [`Json`] reads it, with the bytes it came as: for a route
+/// that tells requests apart by their body, as `client_ref` does.
+#[derive(Debug, Clone)]
+pub struct JsonBytes<T>(pub T, pub Bytes);
+
+impl<T, S> FromRequest<S> for JsonBytes<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        let (parts, body) = request.into_parts();
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(|rejection| ApiError::from(JsonRejection::from(rejection)))?;
+        let request = Request::from_parts(parts, Body::from(bytes.clone()));
+        let axum::Json(value) =
+            <axum::Json<T> as FromRequest<S>>::from_request(request, state).await?;
+        Ok(Self(value, bytes))
+    }
+}
+
 /// Parameters from the route's path.
 #[derive(Debug, Clone, Copy, Default, FromRequestParts)]
 #[from_request(via(axum::extract::Path), rejection(ApiError))]

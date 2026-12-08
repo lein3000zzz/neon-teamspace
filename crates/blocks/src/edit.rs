@@ -35,6 +35,9 @@
 //!   rewritten only when it differs, so whatever is typed meanwhile in a block the version
 //!   has as the page does stays; the page's others go, and the version's others are written
 //!   with their ids.
+//! - **Merge** makes the changes a copy of the page made since the blocks it was made from,
+//!   its base, to the page as it is now, keeping what changed in the page meanwhile, and
+//!   tells the blocks both changed apart: see [`merge`].
 //!
 //! A page keeps at least one block: an edit that removes every block leaves an empty
 //! paragraph, as the editor does. Each edit checks what it needs before it changes
@@ -68,6 +71,9 @@ const MAX_COMPARISONS: usize = 4_000_000;
 /// The most times one find and replace replaces its text.
 pub const MAX_REPLACEMENTS: usize = 10_000;
 
+/// The most blocks a merge's base, and its copy, each hold, at any depth.
+pub const MAX_MERGE_BLOCKS: usize = 20_000;
+
 /// A change to a page's blocks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -95,11 +101,14 @@ pub enum Edit {
     ReplaceBody { blocks: Vec<Block> },
     /// Makes the page hold exactly `blocks`, keeping the blocks it has as they are there.
     Restore { blocks: Vec<Block> },
+    /// Merges the changes a copy of the page made since its base into it.
+    Merge(Merge),
 }
 
 impl Edit {
     /// Whether it may remove blocks that are there: replacing a range or the body. Made from
-    /// a stale read of the page, it would remove what was added or changed since.
+    /// a stale read of the page, it would remove what was added or changed since. A merge
+    /// removes only what its copy removed and the page did not change since, so it is not one.
     pub fn removes(&self) -> bool {
         matches!(
             self,
@@ -115,7 +124,21 @@ impl Edit {
             | Self::ReplaceRange { blocks, .. }
             | Self::ReplaceBody { blocks }
             | Self::Restore { blocks } => crate::nodes(blocks),
+            Self::Merge(merge) => crate::nodes(&merge.blocks),
             Self::FindReplace { .. } => 0,
+        }
+    }
+
+    /// The blocks it writes, if any: for a merge, its copy's.
+    pub fn blocks_mut(&mut self) -> Option<&mut Vec<Block>> {
+        match self {
+            Self::Append { blocks }
+            | Self::InsertAfter { blocks, .. }
+            | Self::ReplaceRange { blocks, .. }
+            | Self::ReplaceBody { blocks }
+            | Self::Restore { blocks } => Some(blocks),
+            Self::Merge(merge) => Some(&mut merge.blocks),
+            Self::FindReplace { .. } => None,
         }
     }
 
@@ -128,6 +151,7 @@ impl Edit {
             Self::FindReplace { .. } => "find_replace",
             Self::ReplaceBody { .. } => "replace_body",
             Self::Restore { .. } => "restore",
+            Self::Merge(_) => "merge",
         }
     }
 
@@ -153,6 +177,12 @@ pub struct Applied {
     pub removed_ids: Vec<String>,
     /// How many times it replaced the text it was to find.
     pub replaced: usize,
+    /// The ids of the blocks a merge changed in place, in document order.
+    pub changed: Vec<String>,
+    /// The ids of the blocks a merge moved, in document order.
+    pub moved: Vec<String>,
+    /// The blocks a merge found changed apart, in document order.
+    pub conflicts: Vec<Conflict>,
 }
 
 /// Why an edit cannot be made. The messages name blocks by id and never quote the page.
@@ -165,7 +195,8 @@ pub enum EditError {
     #[error(
         "blocks {from} and {to} are not siblings: a range runs between blocks under the same \
          block, or both at the top; markdown writes the blocks under a paragraph, a heading \
-         and other blocks but list items, toggles and quotes after it, though they are under it"
+         and other blocks but list items, toggles, quotes and callouts after it, though they \
+         are under it"
     )]
     NotSiblings { from: String, to: String },
     #[error("block {to} comes before block {from}: a range runs from its first block to its last")]
@@ -192,6 +223,11 @@ pub enum EditError {
     TooManyMatches(usize),
     #[error("the replacements would add more text than the page has room for")]
     TooLarge,
+    #[error(
+        "the base is not this page's: none of its blocks is in the page or its history, and it \
+         shares no text with the page"
+    )]
+    Unrelated,
     #[error(transparent)]
     TooFar(#[from] TooFar),
     #[error(transparent)]
@@ -227,6 +263,7 @@ pub fn apply(
         }
         Edit::ReplaceBody { blocks } => replace_body(txn, fragment, blocks, ids, deadline),
         Edit::Restore { blocks } => restore::restore(txn, fragment, blocks, ids, deadline),
+        Edit::Merge(merge) => merge::merge(txn, fragment, merge, ids, deadline),
     }
 }
 
@@ -442,7 +479,7 @@ fn replace_range(
         added,
         removed: removed as usize,
         removed_ids,
-        replaced: 0,
+        ..Applied::default()
     })
 }
 
@@ -831,7 +868,7 @@ fn replace_body(
         added,
         removed,
         removed_ids,
-        replaced: 0,
+        ..Applied::default()
     })
 }
 
@@ -995,6 +1032,9 @@ pub(crate) fn common<K: PartialEq>(old: &[Option<K>], new: &[K]) -> Vec<(usize, 
     pairs
 }
 
+pub mod merge;
 mod restore;
 #[cfg(test)]
 mod tests;
+
+pub use merge::{Conflict, ConflictKind, Merge};

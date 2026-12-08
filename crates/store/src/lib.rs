@@ -6,6 +6,7 @@
 
 pub mod agents;
 pub mod api_tokens;
+pub mod client_refs;
 pub mod comments;
 pub mod databases;
 pub mod documents;

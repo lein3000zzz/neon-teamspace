@@ -12,7 +12,7 @@ use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neon_app::crypto::Envelope;
 use neon_app::sync::{Limits as SyncLimits, READ_ONLY};
-use neon_blocks::{Block, SequentialIds};
+use neon_blocks::{Block, EDITOR_SCHEMA, SequentialIds};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
@@ -115,13 +115,29 @@ async fn finish(state: &AppState, servers: impl IntoIterator<Item = Server>, pee
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Opens a page's WebSocket with `headers`, or answers the status the upgrade got instead.
+/// Opens a page's WebSocket with `headers`, as the web app's editor of this version does,
+/// or answers the status the upgrade got instead.
 async fn open(
     addr: SocketAddr,
     page: &str,
     headers: &[(&str, &str)],
 ) -> Result<Socket, StatusCode> {
-    let mut request = format!("ws://{addr}/ws/pages/{page}")
+    open_at(
+        addr,
+        &format!("/ws/pages/{page}?schema={EDITOR_SCHEMA}"),
+        headers,
+    )
+    .await
+}
+
+/// Opens the WebSocket at `path` with `headers`, or answers the status the upgrade got
+/// instead.
+async fn open_at(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<Socket, StatusCode> {
+    let mut request = format!("ws://{addr}{path}")
         .into_client_request()
         .expect("a request");
     for (name, value) in headers {
@@ -608,6 +624,55 @@ async fn upgrades_need_the_origin_a_session_and_a_page_to_see(pool: PgPool) {
     assert_eq!(plain.status, StatusCode::UPGRADE_REQUIRED);
     assert_eq!(plain.code(), "upgrade_required");
     finish(&state, [room.server], Vec::new()).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_editor_older_than_the_servers_is_turned_away_before_the_document(pool: PgPool) {
+    let state = state_of(pool, quick()).await;
+    let app = router(state.clone(), false);
+    let room = room(&state, &app).await;
+    let addr = room.server.addr;
+    let cookie = [(COOKIE.as_str(), room.team.ada.cookie())];
+    let page = room.page.as_str();
+    let mut ada = Peer::join(addr, page, room.team.ada.cookie(), "ada").await;
+    ada.write("Plan").await;
+
+    // The web app's editor of a release before, which names no version, or an older one:
+    // closed at once, with nothing of the document sent first.
+    let older = EDITOR_SCHEMA - 1;
+    for query in [
+        String::new(),
+        "?comments=true".to_owned(),
+        format!("?comments=true&schema={older}"),
+    ] {
+        let path = format!("/ws/pages/{page}{query}");
+        let socket = open_at(addr, &path, &cookie).await.expect("upgraded");
+        let mut old = Peer::over(socket, "old");
+        assert_eq!(old.read().await, Event::Closed(Some(4426)), "{query}");
+        assert_eq!(old.text(), "", "{query}");
+    }
+    // Not upgraded, it is told to upgrade, as any request is.
+    let plain = room.team.ada.get(&format!("/ws/pages/{page}")).await;
+    assert_eq!(plain.code(), "upgrade_required");
+
+    // The editor of this version, or a later one, syncs.
+    for version in [EDITOR_SCHEMA, EDITOR_SCHEMA + 1] {
+        let path = format!("/ws/pages/{page}?schema={version}");
+        let socket = open_at(addr, &path, &cookie).await.expect("upgraded");
+        let mut current = Peer::over(socket, "current");
+        current.sync().await;
+        current.until_text("Plan").await;
+    }
+    // Other clients, on an API token, need name no version.
+    let token = room.team.ada.token(&["read"]).await;
+    let path = format!("/ws/pages/{page}");
+    let socket = open_at(addr, &path, &[("authorization", &token)])
+        .await
+        .expect("a token opens the page");
+    let mut reader = Peer::over(socket, "token");
+    reader.sync().await;
+    reader.until_text("Plan").await;
+    finish(&state, [room.server], vec![ada, reader]).await;
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]

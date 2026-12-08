@@ -5,8 +5,9 @@
 //! agent is suspended, its token revoked or expired, or people are kept out, a person's
 //! token beside an agent's and one across the instance, concurrent claims, an edit
 //! merging with a page-sync client typing, a client that finds the OAuth server from
-//! `/mcp`'s challenge, connects as an agent and acts there as it, and an agent's claims and
-//! updates reaching outgoing webhooks, on a row an incoming webhook's integration made.
+//! `/mcp`'s challenge, connects as an agent and acts there as it, an agent's claims and
+//! updates reaching outgoing webhooks, on a row an incoming webhook's integration made, and
+//! an agent changing a row only where its values are as it read them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -352,6 +353,7 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
             "add_comment",
             "get_inbox",
             "mark_read",
+            "list_pages",
         ]
     );
 
@@ -363,6 +365,7 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
     assert_eq!(me["workspace"]["id"], ws.as_str());
     assert_eq!(me["workspace"]["role"], "member");
     assert_eq!(me["scopes"], json!(["read", "write"]));
+    assert_eq!(me["markdown_dialect"], 2);
     let me = ada_client.ok("whoami", json!({})).await;
     assert_eq!(me["identity"]["kind"], "human");
     assert_eq!(me["identity"]["display_name"], "ada");
@@ -417,6 +420,8 @@ async fn every_tool_acts_as_its_caller_sees(pool: PgPool) {
         plain(read["markdown"].as_str().expect("markdown")),
         "# Goals\n\n- one\n- two\n\nShip it\n\nDone."
     );
+    assert_eq!(edited["markdown"], read["markdown"]);
+    assert_eq!(edited["markdown_revision"], read["revision"]);
     let (code, message) = scout_client
         .refused(
             "edit_page",
@@ -2376,6 +2381,62 @@ async fn the_tools_refuse_markdown_nested_deeper_than_blocks_may(pool: PgPool) {
     finish(&state, server).await;
 }
 
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_tools_read_and_write_callouts_highlights_and_embeds(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let ws = t.workspace.clone();
+    let general = general(&t.ada, &ws).await;
+    let roadmap = page(&t, "Roadmap", "Goals").await;
+    let embed = format!("![[Roadmap]]{{page:{roadmap}}}");
+
+    // Over the API, a page made with markdown embeds the page its title names.
+    let host = page(&t, "Host", "![[Roadmap]]\n\n![[Nowhere]]").await;
+    let read = t.ada.get(&format!("/api/v1/pages/{host}/markdown")).await;
+    assert_eq!(
+        plain(read.body["markdown"].as_str().expect("markdown")).trim(),
+        format!("{embed}\n\n![[Nowhere]]")
+    );
+
+    let (token, _) = agent_of(&t.cy, &ws, "Scout").await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+    let made = client
+        .ok(
+            "create_page",
+            json!({
+                "teamspace_id": general,
+                "title": "Notes",
+                "markdown": "> [!TIP]+ Remember\n> ==this== and $\\{x\\}$\n\n![[roadmap|the plan]]",
+            }),
+        )
+        .await;
+    assert_eq!(
+        plain(made["markdown"].as_str().expect("markdown")).trim(),
+        format!("> [!tip]+ Remember\n> ==this== and $\\{{x\\}}$\n\n{embed}")
+    );
+    let notes = made["page"]["id"].as_str().expect("an id").to_owned();
+    client
+        .ok(
+            "edit_page",
+            json!({"page_id": notes, "operations": [
+                {"op": "append", "markdown": "![[Roadmap]]\n\n> [!faq]- Why\n> Because"},
+            ]}),
+        )
+        .await;
+    let read = client.ok("read_page", json!({"page_id": notes})).await;
+    assert_eq!(
+        plain(read["markdown"].as_str().expect("markdown")).trim(),
+        format!(
+            "> [!tip]+ Remember\n> ==this== and $\\{{x\\}}$\n\n{embed}\n\n{embed}\n\n\
+             > [!question]- Why\n> Because"
+        )
+    );
+    client.close().await;
+    finish(&state, server).await;
+}
+
 /// Sends `body` to `/mcp` as it is, with `headers` alone.
 async fn exact(
     app: &Router,
@@ -2734,6 +2795,70 @@ async fn a_page_s_versions_are_listed_and_read(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn list_pages_lists_what_the_connection_sees_and_from_a_cursor_what_changed(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let plan = page(&t, "Plan", "# Goals").await;
+    let notes = page(&t, "Notes", "").await;
+    let mine = t
+        .ada
+        .post(
+            &format!("/api/v1/workspaces/{}/pages", t.workspace),
+            json!({"private": true, "title": "Ada's own"}),
+        )
+        .await;
+    assert_eq!(mine.status, StatusCode::CREATED, "{}", mine.body);
+    let (token, _) = agent_of(&t.cy, &t.workspace, "Scout").await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+
+    let listed = client.ok("list_pages", json!({"limit": 1})).await;
+    assert_eq!(listed["complete"], true);
+    assert_eq!(listed["pages"][0]["id"], plan.as_str());
+    assert!(listed["pages"][0]["content_seq"].is_i64());
+    assert!(listed["pages"][0]["updated_at"].is_string());
+    let rest = client
+        .ok("list_pages", json!({"after": listed["next"], "limit": 1}))
+        .await;
+    assert_eq!(rest["pages"][0]["id"], notes.as_str());
+    assert_eq!(rest["cursor"], listed["cursor"]);
+    // Ada's private page is not the agent's to see.
+    let last = client
+        .ok("list_pages", json!({"after": rest["next"], "limit": 1}))
+        .await;
+    assert_eq!(last["pages"], json!([]));
+    assert_eq!(last["next"], Value::Null);
+
+    let renamed = t
+        .ada
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/pages/{notes}"),
+            Some(json!({"title": "Notes, renamed"})),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    let changed = client
+        .ok("list_pages", json!({"changed_since": listed["cursor"]}))
+        .await;
+    assert_eq!(changed["complete"], false);
+    let titles: Vec<&str> = changed["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .map(|page| page["title"].as_str().expect("a title"))
+        .collect();
+    assert!(titles.contains(&"Notes, renamed"), "{titles:?}");
+    let (code, _) = client
+        .refused("list_pages", json!({"changed_since": "not a cursor"}))
+        .await;
+    assert_eq!(code, "invalid_input");
+    client.close().await;
+    finish(&state, server).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn search_finds_what_the_connection_sees_with_the_routes_filters(pool: PgPool) {
     let state = state(pool).await;
     let app = router(state.clone(), false);
@@ -2937,5 +3062,140 @@ async fn an_agent_comments_reads_its_inbox_and_hears_it_change(pool: PgPool) {
     let (code, _) = agent.refused("mark_read", json!({})).await;
     assert_eq!(code, "invalid_arguments");
     agent.close().await;
+    finish(&state, server).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_agent_changes_a_row_only_where_it_is_as_it_read_it(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let server = Server::start(app.clone()).await;
+    let t = team(&state, &app).await;
+    let general = general(&t.ada, &t.workspace).await;
+    let (token, _) = agent_of(&t.ada, &t.workspace, "Scout").await;
+    let client = Client::connect(&server, &token).await.expect("connects");
+    let database = client
+        .ok(
+            "create_database",
+            json!({"teamspace_id": general, "title": "Tasks"}),
+        )
+        .await;
+    let db = database["page"]["id"].as_str().expect("an id").to_owned();
+    let added = t
+        .ada
+        .post(
+            &format!("/api/v1/databases/{db}/properties"),
+            json!({"name": "Points", "type": "number"}),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    let database = client.ok("get_database", json!({"database_id": db})).await;
+    let (points, status) = (property(&database, "Points"), property(&database, "Status"));
+    let row = client
+        .ok(
+            "create_row",
+            json!({"database_id": db, "values": {"Name": "Fix login", "Points": 3}}),
+        )
+        .await;
+    let row_id = row["id"].as_str().expect("an id").to_owned();
+    assert_eq!(row["etags"].as_object().map(|etags| etags.len()), Some(3));
+
+    // read_page gives each property's etag, as query_database does when asked.
+    let read = client.ok("read_page", json!({"page_id": row_id})).await;
+    let etag_of = |read: &Value, id: &str| {
+        read["properties"]
+            .as_array()
+            .expect("properties")
+            .iter()
+            .find(|property| property["id"] == id)
+            .map(|property| property["etag"].clone())
+            .unwrap_or_else(|| panic!("no {id}"))
+    };
+    let points_read = etag_of(&read, &points);
+    assert_eq!(points_read, row["etags"][&points]);
+    let queried = client
+        .ok("query_database", json!({"database_id": db, "etags": true}))
+        .await;
+    assert_eq!(queried["rows"][0]["etags"], row["etags"]);
+    let plain = client
+        .ok("query_database", json!({"database_id": db}))
+        .await;
+    assert_eq!(plain["rows"][0].get("etags"), None);
+
+    // Ada changes the points meanwhile.
+    let changed = t
+        .ada
+        .send(
+            Method::PATCH,
+            &format!("/api/v1/rows/{row_id}"),
+            Some(json!({"values": {"Points": 5}})),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+
+    // Expecting the points as read, the change is refused with what they are now.
+    let arguments = json!({
+        "row_id": row_id,
+        "values": {"Points": 8, "Status": "Done"},
+        "expect": {"Points": points_read, "Status": etag_of(&read, &status)},
+    });
+    let refused = client.call("update_row", arguments.clone()).await;
+    assert_eq!(refused.is_error, Some(true));
+    let error = refused.structured_content.expect("structured")["error"].clone();
+    assert_eq!(error["code"], "property_conflict");
+    assert_eq!(
+        error["conflicts"],
+        json!([{
+            "id": points,
+            "name": "Points",
+            "type": "number",
+            "value": 5.0,
+            "etag": changed.body["etags"][&points],
+        }])
+    );
+    let unchanged = client.ok("read_page", json!({"page_id": row_id})).await;
+    assert_eq!(etag_of(&unchanged, &status), etag_of(&read, &status));
+
+    // With partial, the status changes and the points stay Ada's.
+    let mut partial = arguments.clone();
+    partial["partial"] = json!(true);
+    let answered = client.ok("update_row", partial).await;
+    assert_eq!(answered["conflicts"], error["conflicts"]);
+    assert_eq!(answered["values"][&points], 5.0);
+    assert_eq!(
+        answered["values"][&status],
+        super::databases_tests::option(&database, "Status", "Done")
+    );
+
+    // From the etags now, by unique id, it goes through.
+    let through = client
+        .ok(
+            "update_row",
+            json!({
+                "database_id": db,
+                "unique_id": "1",
+                "values": {"Points": 8},
+                "expect": {"Points": answered["etags"][&points]},
+            }),
+        )
+        .await;
+    assert_eq!(through["conflicts"], json!([]));
+    assert_eq!(through["values"][&points], 8.0);
+    let (code, _) = client
+        .refused(
+            "update_row",
+            json!({"row_id": row_id, "values": {"Points": 1}, "expect": {"Nothing such": "x"}}),
+        )
+        .await;
+    assert_eq!(code, "invalid_input");
+    let (code, _) = client
+        .refused(
+            "update_row",
+            json!({"row_id": row_id, "values": {"Points": 1}, "expect": {"Points": 1}}),
+        )
+        .await;
+    assert_eq!(code, "invalid_arguments");
+
+    client.close().await;
     finish(&state, server).await;
 }

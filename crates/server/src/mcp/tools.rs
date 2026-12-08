@@ -17,15 +17,14 @@
 //! reads that cover workspaces cover every one it reaches. Every other connection works in its
 //! one workspace, exactly as before: see [`spans`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use neon_app::comments::{Placing, ThreadQuery};
-use neon_app::databases::{NewDatabase, NewRow, QueryInput};
+use neon_app::databases::{Expected, NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
-use neon_app::pages::NewPage;
+use neon_app::pages::{ListingQuery, NewPage};
 use neon_app::workspaces::NewWorkspace;
-use neon_blocks::edit::Edit;
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::PageStyle;
 use rmcp::handler::server::common::schema_for_input;
@@ -39,15 +38,15 @@ use uuid::Uuid;
 use super::Services;
 use crate::http::ApiError;
 use crate::http::comments::{CommentList, PostedComment, ThreadList};
-use crate::http::content::{EditOperation, EditedPage, page_markdown, read_markdown};
-use crate::http::database_rows::{QueryAnswer, Row};
+use crate::http::content::{EditOperation, edit_page, page_markdown, read_markdown};
+use crate::http::database_rows::{ChangedRow, QueryAnswer, Row};
 use crate::http::databases::{
     AddProperty, Database, Filter, NumberFormat, OptionChange, Property, PropertyKind, Sort,
     embed_in, embedding,
 };
 use crate::http::history::{PageVersion, VersionList};
 use crate::http::inbox::{Marked, NotificationList};
-use crate::http::pages::{Page, Placement, TreePage, location};
+use crate::http::pages::{Page, PageListing, Placement, TreePage, location};
 use crate::http::search::{SearchAcross, SearchResults};
 use crate::http::teamspaces::TeamspaceList;
 use crate::http::whoami::WhoAmI;
@@ -114,8 +113,8 @@ impl ToolError {
 impl From<ApiError> for ToolError {
     /// The API's answer as a tool's. A wait the API would send as `Retry-After` is the
     /// error's `retry_after`, in whole seconds rounded up, and its message says it too; the
-    /// holders of a row a claim was refused for are its `holders`, as the API's error has
-    /// them.
+    /// holders of a row a claim was refused for are its `holders`, and the properties a
+    /// change to a row found changed its `conflicts`, as the API's error has them.
     fn from(error: ApiError) -> Self {
         let wait = error
             .retry_after()
@@ -127,6 +126,7 @@ impl From<ApiError> for ToolError {
         let details = match wait {
             Some(seconds) => Some(("retry_after", json!(seconds))),
             None if !error.holders().is_empty() => Some(("holders", json!(error.holders()))),
+            None if !error.conflicts().is_empty() => Some(("conflicts", json!(error.conflicts()))),
             None => None,
         };
         Self {
@@ -211,14 +211,14 @@ fn schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
 
 /// Every tool, in the order tools/list gives them. A connection to one workspace is offered
 /// those of [`Offer::Every`], in this order, as it always was.
-pub(crate) const TOOLS: [Spec; 25] = [
+pub(crate) const TOOLS: [Spec; 26] = [
     Spec {
         name: "whoami",
         title: "Who am I",
         description: "Whom this connection acts as: the identity, a person or an agent with the \
                       person it acts for, its scopes, and the workspace it works in with its \
                       role there, or, on a connection to several, its access: list_workspaces \
-                      names them.",
+                      names them; and markdown_dialect, the version of the pages' markdown.",
         offered: Offer::Every,
         writes: false,
         destructive: false,
@@ -319,10 +319,15 @@ pub(crate) const TOOLS: [Spec; 25] = [
         description: "A page's blocks as markdown, each block's id on a line of its own before \
                       it, `<!-- block <id> -->`, which edit_page names; the revision they are \
                       at, which edit_page takes as base; and for a row of a database, its \
-                      properties with their values. Images are `![name](url)` and other files \
+                      properties with their values and etags, which update_row takes as \
+                      expect. Images are `![name](url)` and other files \
                       `:::file [name](url)`, `:::video` or `:::audio`; a url \
                       /api/v1/files/{id} is a file kept on this server, which GET with the same \
-                      token reads. Upload one with POST /api/v1/pages/{id}/files. A database \
+                      token reads. Upload one with POST /api/v1/pages/{id}/files. A callout is \
+                      a quote opening `> [!kind] Title`, a highlight `==text==`, and another \
+                      page shown in this one `![[Title]]{page:<id>}`; written `![[Title]]` \
+                      alone, unescaped, it shows the one page of that title you see, of the \
+                      first 100 titles a write names. A database \
                       itself has no body: use get_database and query_database. With \
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
@@ -373,13 +378,21 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       open sees it at once, and what they type meanwhile stays. Operations: \
                       append, insert_after a block, replace_range of sibling blocks (empty \
                       markdown removes them), find_replace of text within one line (once, unless \
-                      all), replace_body (blocks that stay the same are kept). Blocks are named \
+                      all), replace_body (blocks that stay the same are kept, but that a \
+                      `![[Title]]` alone may now embed the page of that title). Blocks are named \
                       by the ids read_page shows; markdown nests at most 32 levels deep. \
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \
                       with edit_conflict, rather than remove what others added; read it again \
-                      then. The answer's revision, when set, is the base of the next edit. A \
-                      request holds at most 2 MiB: send large content in several appends.",
+                      then. The answer holds the page's markdown with block ids once the edit \
+                      was made, and its markdown_revision, the base of the next edit. merge, \
+                      alone, merges a copy you edited: base is the markdown read_page gave, ids \
+                      and all, and markdown your copy now; what you changed applies wherever \
+                      others did not change the same block meanwhile, and never fails for their \
+                      edits. A block both changed keeps theirs with yours right after it, and a \
+                      comment thread flags it. The answer's markdown is then what your copy \
+                      holds, the base of your next merge. A request holds at most 2 MiB: send \
+                      large content in several appends.",
         offered: Offer::Every,
         writes: true,
         destructive: true,
@@ -440,7 +453,8 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       own, a part at a time: pass `next` back as `after` for the next part. \
                       Values come by property id; get_database names the properties. A filter \
                       is a condition {property, operator, value} or {\"and\": [...]} / \
-                      {\"or\": [...]}; `value` may be `me` for a person property.",
+                      {\"or\": [...]}; `value` may be `me` for a person property. etags: true \
+                      gives each row its properties' etags, which update_row takes as expect.",
         offered: Offer::Every,
         writes: false,
         destructive: false,
@@ -498,7 +512,11 @@ pub(crate) const TOOLS: [Spec; 25] = [
         title: "Update a row",
         description: "Sets the values named, by property id or name, of a row named by row_id, \
                       or by database_id and its unique id such as NW-42; null clears one, and \
-                      the others stay.",
+                      the others stay. expect names the etag each property should be at, as \
+                      read_page gave it: if someone changed one since, nothing changes and the \
+                      call is refused with property_conflict, listing each such property with \
+                      its value and etag now in conflicts; with partial: true, the other values \
+                      change and the answer lists those in conflicts.",
         offered: Offer::Every,
         writes: true,
         destructive: true,
@@ -581,6 +599,26 @@ pub(crate) const TOOLS: [Spec; 25] = [
         destructive: false,
         idempotent: true,
         schema: schema::<MarkReadArguments>,
+    },
+    Spec {
+        name: "list_pages",
+        title: "List a workspace's pages",
+        description: concat!(
+            "Every page and database of the workspace this connection sees, flat, those in the \
+             trash too (with trashed_at), a part at a time: pass `next` back as `after`. Each \
+             has its place, title, updated_at and content_seq, which grows whenever its \
+             content changes: compare each with what you hold, as updated_at does not move \
+             with a trash, a restore or a move of a page above. With \
+             changed_since, the `cursor` an earlier list_pages gave, only the pages changed \
+             since; when complete is true it lists every page instead, as after a change to \
+             what you may see. rows: true lists databases' rows too.",
+            workspace_id_sentence!()
+        ),
+        offered: Offer::Every,
+        writes: false,
+        destructive: false,
+        idempotent: true,
+        schema: schema::<ListPagesArguments>,
     },
 ];
 
@@ -778,6 +816,31 @@ pub(crate) async fn call(
             answer(TeamspaceList::from(list))
         }
         "get_page_tree" => tree(s, principal, arguments(given)?).await,
+        "list_pages" => {
+            let ListPagesArguments {
+                workspace_id,
+                changed_since,
+                after,
+                limit,
+                rows,
+            } = arguments(given)?;
+            let workspace_id = workspace_of(s, principal, workspace_id).await?;
+            let listing = s
+                .pages
+                .list_pages(
+                    principal,
+                    workspace_id,
+                    ListingQuery {
+                        changed_since: changed_since.as_deref(),
+                        after: after.as_deref(),
+                        limit: limit.map(i64::from),
+                        rows,
+                    },
+                )
+                .await
+                .map_err(refused)?;
+            answer(PageListing::from(listing))
+        }
         "search" => search(s, principal, arguments(given)?).await,
         "read_page" => {
             let ReadPageArguments {
@@ -816,16 +879,10 @@ pub(crate) async fn call(
                 operations,
                 base,
             } = arguments(given)?;
-            let edits = operations
-                .into_iter()
-                .map(Edit::try_from)
-                .collect::<Result<_, _>>()?;
-            let edited = s
-                .sync
-                .edit(principal, page_id, edits, base)
+            let edited = edit_page(&s.sync, &s.comments, principal, page_id, operations, base)
                 .await
                 .map_err(refused)?;
-            answer(EditedPage::from(edited))
+            answer(edited)
         }
         "move_page" => {
             let MoveArguments {
@@ -924,14 +981,20 @@ pub(crate) async fn call(
                 database_id,
                 unique_id,
                 values,
+                expect,
+                partial,
             } = arguments(given)?;
             let row_id = row_named(s, principal, row_id, database_id, unique_id).await?;
-            let row = s
+            let expected = Expected {
+                etags: expect.unwrap_or_default(),
+                partial,
+            };
+            let updated = s
                 .databases
-                .update_row(principal, row_id, values)
+                .update_row_expecting(principal, row_id, values, expected)
                 .await
                 .map_err(refused)?;
-            answer(Row::from(row))
+            answer(ChangedRow::from(updated))
         }
         "claim_task" => {
             let ClaimArguments {
@@ -1105,6 +1168,28 @@ struct TreeArguments {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ListPagesArguments {
+    /// The workspace whose pages to list.
+    #[serde(default)]
+    workspace_id: Option<Uuid>,
+    /// The `cursor` an earlier list_pages gave: only the pages changed since it began. It
+    /// counts for the same `rows` only: with the other, every page is listed.
+    #[serde(default)]
+    changed_since: Option<String>,
+    /// The `next` of the part before; the listing goes on as it began.
+    #[serde(default)]
+    after: Option<String>,
+    /// Pages in the part, 1 to 1000; 1000 when absent.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
+    limit: Option<u16>,
+    /// True to list databases' rows too.
+    #[serde(default)]
+    rows: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CreatePageArguments {
     /// The page to put it under. Name this, teamspace_id, or private: true.
     #[serde(default)]
@@ -1192,6 +1277,9 @@ struct QueryArguments {
     /// Your UTC offset in minutes, which `today` is told at; 0 when absent.
     #[serde(default)]
     utc_offset_minutes: Option<i16>,
+    /// True to have each row with its properties' etags, which update_row takes as expect.
+    #[serde(default)]
+    etags: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1311,6 +1399,15 @@ struct UpdateRowArguments {
     /// The values to set, by property id or name, as create_row takes them; null clears
     /// one.
     values: Map<String, Json>,
+    /// The etag each property should be at, by property id or name, as read_page or
+    /// query_database with etags gave it: a property at another etag changed since, and is
+    /// not changed.
+    #[serde(default)]
+    expect: Option<BTreeMap<String, String>>,
+    /// When a property is not at the etag expect names: true to change the others' values
+    /// and list it in the answer's conflicts; false or absent to change nothing.
+    #[serde(default)]
+    partial: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1582,10 +1679,19 @@ async fn create_page(
     given: CreatePageArguments,
 ) -> Result<Json, ToolError> {
     let at = location(given.parent_id, given.teamspace_id, given.private)?;
-    let content = match &given.markdown {
-        Some(markdown) => s
+    let markdown = given.markdown.as_deref().map(read_markdown).transpose()?;
+    let workspace_id = new_page_workspace(
+        s,
+        principal,
+        given.workspace_id,
+        given.parent_id,
+        given.teamspace_id,
+    )
+    .await?;
+    let content = match markdown {
+        Some((document, embeds)) => s
             .sync
-            .first_snapshot(&read_markdown(markdown)?)
+            .new_page_content(principal, workspace_id, at, document, &embeds)
             .await
             .map_err(refused)?,
         None => None,
@@ -1598,14 +1704,6 @@ async fn create_page(
         content,
     };
     let placement = given.placement.map(Into::into).unwrap_or_default();
-    let workspace_id = new_page_workspace(
-        s,
-        principal,
-        given.workspace_id,
-        given.parent_id,
-        given.teamspace_id,
-    )
-    .await?;
     let created = s
         .pages
         .create_page(principal, workspace_id, at, placement, new)
@@ -1665,6 +1763,7 @@ async fn query(
         limit: given.limit,
         after: given.after,
         utc_offset_minutes: given.utc_offset_minutes,
+        etags: given.etags,
     };
     let answered = s
         .databases

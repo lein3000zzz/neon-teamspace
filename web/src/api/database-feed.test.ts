@@ -1,8 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { DB, properties, row, sampleRows, tasksPage, views } from "@/test/databases";
 import { people } from "@/test/workspaces";
-import { afterFeedClose, applyFeedEvent, feedServer } from "./database-feed";
+import { afterFeedClose, applyFeedEvent, feedServer, type FeedEvent } from "./database-feed";
 import { REFRESH_MS, type Database, type Row, type ViewRows } from "./databases";
 import { keys } from "./keys";
 
@@ -117,6 +117,14 @@ describe("a database's live feed", () => {
     const done = board(client)?.rows.filter((entry) => entry.group === DB.finished);
     expect(done?.map((entry) => entry.title)).toEqual(["Ship it"]);
     expect(board(client)?.groups?.find((group) => group.key === DB.finished)?.count).toBe(1);
+  });
+
+  it("takes a new row as the server sends it, without what the caller may do, its group or its etags", () => {
+    type FedRow = Extract<FeedEvent, { row: unknown }>["row"];
+    expectTypeOf<FedRow>().toHaveProperty("values");
+    expectTypeOf<FedRow>().not.toHaveProperty("access");
+    expectTypeOf<FedRow>().not.toHaveProperty("group");
+    expectTypeOf<FedRow>().not.toHaveProperty("etags");
   });
 
   it("takes a trashed row out of every view, and its group's count with it", () => {

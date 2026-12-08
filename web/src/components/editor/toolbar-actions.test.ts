@@ -9,6 +9,7 @@ import {
   currentBlocks,
   duplicate,
   fileBlockOf,
+  highlighted,
   historyState,
   insertBlock,
   linkAddress,
@@ -20,6 +21,7 @@ import {
   selectsText,
   selectTapped,
   setCaption,
+  toggleHighlight,
   toggleMark,
   turnable,
   turnInto,
@@ -378,5 +380,27 @@ describe("the editing toolbar's actions", () => {
     // A scheme that runs script, or a domain that only starts like a scheme, is a host.
     expect(linkAddress("javascript:alert(1)")).toBe("https://javascript:alert(1)");
     expect(linkAddress("httpbin.org")).toBe("https://httpbin.org");
+  });
+});
+
+describe("highlighting", () => {
+  it("gives the selection the highlight's yellow background, and takes it off again", () => {
+    const editor = editorWith([{ id: "a", type: "paragraph", content: "Mark these words" }]);
+    selectIn(editor, "a", 5, 10);
+    expect(highlighted(editor)).toBe(false);
+
+    toggleHighlight(editor);
+    expect(highlighted(editor)).toBe(true);
+    expect(blockOf(editor, "a").content).toEqual([
+      { type: "text", text: "Mark ", styles: {} },
+      { type: "text", text: "these", styles: { backgroundColor: "yellow" } },
+      { type: "text", text: " words", styles: {} },
+    ]);
+
+    toggleHighlight(editor);
+    expect(highlighted(editor)).toBe(false);
+    expect(blockOf(editor, "a").content).toEqual([
+      { type: "text", text: "Mark these words", styles: {} },
+    ]);
   });
 });

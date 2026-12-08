@@ -132,13 +132,17 @@ impl From<neon_blocks::AppendRefused> for AppendError {
 }
 
 /// What a live document made of an edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Made {
     /// What each part did, in order.
     pub(crate) applied: Vec<Applied>,
     /// The document's revision once they were made, when they were made on the revision
-    /// the edit was based on: then it is that one and these parts alone.
+    /// the edit was based on, or merged a copy: then it is that one and these parts alone,
+    /// or what `document` shows.
     pub(crate) revision: Option<String>,
+    /// The document's blocks once they were made, before any other change: what reading
+    /// it then would have shown.
+    pub(crate) document: neon_blocks::Document,
 }
 
 /// Why a live document made none of an edit's parts.
@@ -611,7 +615,11 @@ impl Document {
     /// refused before they are made. With `base`,
     /// the revision the edit's author read, an edit that may remove blocks is refused once
     /// the document is at another revision, and one made on that revision tells the one it
-    /// leaves.
+    /// leaves. As an append is, the change is logged at once rather than after the usual
+    /// pause, so what the caller hears was made, or keeps as made with a `client_ref`,
+    /// outlives the server stopping; when the database fails then, it stays in memory and
+    /// is logged again later, as every edit is. Refused too when the page turns out to be
+    /// gone as it is logged.
     async fn edit(
         &mut self,
         author: Uuid,
@@ -662,6 +670,10 @@ impl Document {
                 .broadcast(Room::Page(self.page_id), message, None);
             self.writers.add(&before, &after, Some(author));
             self.queue(changed, author);
+            self.flush().await;
+            if self.gone {
+                return Err(Unedited::Gone);
+            }
         }
         if let Err(refused) = &made {
             error!(
@@ -674,9 +686,19 @@ impl Document {
             self.idle_since = Some(Instant::now());
         }
         let applied = made?;
+        let document = self
+            .inner
+            .write(|| {
+                let txn = self.awareness.doc().transact();
+                neon_blocks::read_lenient(&txn, &self.fragment).document
+            })
+            .await;
+        // A merge tells the revision it left, which its next merge is based on.
+        let merged = edits.iter().any(|edit| matches!(edit, Edit::Merge(_)));
         Ok(Made {
-            revision: on_base.then(|| self.revision()),
+            revision: (on_base || merged).then(|| super::revision(&document)),
             applied,
+            document,
         })
     }
 
@@ -723,8 +745,15 @@ impl Document {
 
     /// The document's revision now, as reading it gives it.
     fn revision(&self) -> String {
+        super::revision_of_markdown(&self.markdown())
+    }
+
+    /// The document's markdown with ids now, as reading it gives it.
+    fn markdown(&self) -> String {
         let txn = self.awareness.doc().transact();
-        super::revision(&neon_blocks::read_lenient(&txn, &self.fragment).document)
+        neon_blocks::markdown::to_markdown_with_ids(
+            &neon_blocks::read_lenient(&txn, &self.fragment).document,
+        )
     }
 
     /// How many bytes the document may grow by before it is larger than the server keeps.
@@ -1248,7 +1277,10 @@ impl Document {
         };
         let (state, state_vector, text, files, document, mentioned) = self.inner.write(read).await;
         let page_id = self.page_id;
-        let last_seq = self.storage.last_seq;
+        let logged_seq = self.storage.last_seq;
+        // Updates not logged yet go into the snapshot all the same, under a number of their
+        // own, so the page's content_seq still moves on.
+        let unlogged = !self.storage.pending.is_empty();
         let edited = self.storage.edited;
         let at = self.inner.clock.now();
         let authors: Vec<Uuid> = self.storage.authors.iter().copied().collect();
@@ -1258,6 +1290,11 @@ impl Document {
         let pages = &self.inner.pages;
         let saved = async {
             let mut tx = pool.begin().await?;
+            let last_seq = if unlogged {
+                documents::next_seq(&mut *tx).await?
+            } else {
+                logged_seq
+            };
             documents::save_snapshot(
                 &mut *tx,
                 page_id,
@@ -1311,13 +1348,14 @@ impl Document {
                 }
             }
             tx.commit().await?;
-            Ok::<_, sqlx::Error>((deleted, versioned, recorded))
+            Ok::<_, sqlx::Error>((deleted, versioned, recorded, last_seq))
         }
         .instrument(info_span!("sync compact", bytes = state.len()))
         .await;
         match saved {
-            Ok((deleted, versioned, recorded)) => {
+            Ok((deleted, versioned, recorded, last_seq)) => {
                 guard.ok();
+                self.storage.last_seq = last_seq;
                 info!(
                     bytes = state.len(),
                     updates = deleted,

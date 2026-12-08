@@ -1,6 +1,13 @@
 import { BlockNoteSchema } from "@blocknote/core";
-import { databaseBlockConfig, mentionInlineConfig } from "./custom-blocks";
+import { calloutBlock } from "./callout-block";
+import {
+  calloutBlockConfig,
+  databaseBlockConfig,
+  embedBlockConfig,
+  mentionInlineConfig,
+} from "./custom-blocks";
 import { databaseBlock } from "./database-block";
+import { embedBlock } from "./embed-block";
 import { mentionInline } from "./mention";
 
 /**
@@ -9,6 +16,10 @@ import { mentionInline } from "./mention";
  * the same schema from the configs in custom-blocks.ts.
  */
 export const schema = BlockNoteSchema.create().extend({
-  blockSpecs: { [databaseBlockConfig.type]: databaseBlock() },
+  blockSpecs: {
+    [databaseBlockConfig.type]: databaseBlock(),
+    [calloutBlockConfig.type]: calloutBlock(),
+    [embedBlockConfig.type]: embedBlock(),
+  },
   inlineContentSpecs: { [mentionInlineConfig.type]: mentionInline },
 });

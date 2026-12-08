@@ -1,0 +1,63 @@
+[
+  {
+    "id": "block-1",
+    "type": "embed",
+    "props": {
+      "pageId": "0193a5b2-0000-7000-8000-0000000000a1",
+      "title": "Roadmap"
+    },
+    "children": []
+  },
+  {
+    "id": "block-2",
+    "type": "embed",
+    "props": {
+      "pageId": "0193a5b2-0000-7000-8000-0000000000a2",
+      "title": "A [bracketed] title, a | pipe and a \\ backslash"
+    },
+    "children": []
+  },
+  {
+    "id": "block-3",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "![[Not resolved]] stays text, as does ![[Note|alias]] and ![[image.png]]",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-4",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "![[Not resolved]]",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-5",
+    "type": "embed",
+    "props": {
+      "pageId": "",
+      "title": ""
+    },
+    "children": []
+  }
+]

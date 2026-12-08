@@ -176,6 +176,24 @@ pub async fn get(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option
     .transpose()
 }
 
+/// A page as it is now, locked until the transaction ends: a change to it meanwhile waits,
+/// so what the transaction checks of the page holds when it writes. It does not hold back
+/// inserts that only refer to the page, such as a comment's or a sub-page's.
+pub async fn lock(executor: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Page>> {
+    sqlx::query_as!(
+        PageColumns,
+        "SELECT id, workspace_id, kind, teamspace_id, owner_id, parent_id, position, title, icon,
+                cover, cover_file_id, font, small_text, full_width, created_by, last_edited_by,
+                created_at, updated_at, content_updated_at, trashed_at, trashed_by, trashed_with
+         FROM pages WHERE id = $1 FOR NO KEY UPDATE",
+        id,
+    )
+    .fetch_optional(executor)
+    .await?
+    .map(Page::try_from)
+    .transpose()
+}
+
 /// A page and the pages above it, the page first and its top-level ancestor last, each
 /// with what it is shared with `user_id` for, if anything. Empty when there is no page.
 pub async fn chain(
@@ -661,6 +679,64 @@ pub async fn titled_for(
     .await
 }
 
+/// Of the same pages [`titled_for`] looks among, those whose titles are one of `titles`,
+/// their case aside, each with the one of `titles` it is: for each title the most recently
+/// changed first, at most `per_title` of them.
+pub async fn titled_any_of_for(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    guest: bool,
+    titles: &[String],
+    per_title: i64,
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    Ok(sqlx::query!(
+        r#"WITH RECURSIVE shared (id, depth) AS (
+               SELECT s.page_id, 0 FROM page_shares s
+               JOIN pages r ON r.id = s.page_id
+               WHERE s.user_id = $2 AND r.workspace_id = $1
+             UNION
+               SELECT c.id, d.depth + 1 FROM shared d
+               JOIN pages c ON c.parent_id = d.id
+               WHERE d.depth < $6
+           ),
+           visible AS MATERIALIZED (
+               SELECT p.id FROM pages p
+               LEFT JOIN teamspaces t ON t.id = p.teamspace_id
+               WHERE p.workspace_id = $1 AND p.trashed_at IS NULL
+                 AND ((NOT $3 AND p.teamspace_id IS NOT NULL
+                       AND (t.access <> 'private'
+                            OR EXISTS (SELECT 1 FROM teamspace_members m
+                                       WHERE m.teamspace_id = p.teamspace_id
+                                         AND m.user_id = $2)))
+                      OR (NOT $3 AND p.owner_id = $2)
+                      OR p.id IN (SELECT id FROM shared))
+           ),
+           matched AS (
+               SELECT p.id, w.title,
+                      row_number() OVER (
+                          PARTITION BY w.title
+                          ORDER BY GREATEST(p.updated_at, p.content_updated_at) DESC, p.id
+                      ) AS rank
+               FROM pages p
+               JOIN visible v ON v.id = p.id
+               JOIN unnest($4::text[]) AS w (title) ON lower(p.title) = lower(w.title)
+           )
+           SELECT id AS "id!", title AS "title!" FROM matched WHERE rank <= $5"#,
+        workspace_id,
+        user_id,
+        guest,
+        titles,
+        per_title,
+        WALK_LIMIT,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.title))
+    .collect())
+}
+
 /// Which of `ids` are `root` or under it, or no longer exist: the pages a change to
 /// `root` and the pages under it may concern, of those open.
 pub async fn within(
@@ -719,6 +795,90 @@ pub async fn trashed(
     .collect()
 }
 
+/// The oldest transaction still running, by its number: every change a statement after
+/// this cannot see yet is that transaction's or a later one's, whose changes record it as
+/// their `changed_xid` or `logged_xid`, at least.
+pub async fn oldest_running(executor: impl PgExecutor<'_>) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS "xmin!""#
+    )
+    .fetch_one(executor)
+    .await
+}
+
+/// Of a workspace's pages, in the trash or not, rows only when `rows`, those after `after`
+/// in the order of their ids, at most `limit`, each with the number of its document's
+/// latest change, as [`content_seq`](crate::documents::content_seq) gives it. With `since`,
+/// only those changed by the transaction it names or a later one, as
+/// [`oldest_running`] gave it: their row, a row's values, or their document.
+pub async fn listing(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    after: Option<Uuid>,
+    since: Option<i64>,
+    rows: bool,
+    limit: i64,
+) -> sqlx::Result<Vec<(Uuid, i64)>> {
+    Ok(sqlx::query!(
+        r#"SELECT p.id,
+                  GREATEST(
+                      COALESCE(s.last_seq, 0),
+                      COALESCE((SELECT max(u.seq) FROM page_updates u WHERE u.page_id = p.id), 0)
+                  ) AS "content_seq!"
+           FROM pages p
+           LEFT JOIN page_snapshots s ON s.page_id = p.id
+           LEFT JOIN database_rows r ON r.page_id = p.id
+           WHERE p.workspace_id = $1
+             AND ($2::uuid IS NULL OR p.id > $2)
+             AND ($4 OR p.kind <> 'row')
+             AND ($3::bigint IS NULL
+                  OR p.changed_xid >= $3
+                  OR r.changed_xid >= $3
+                  OR EXISTS (SELECT 1 FROM page_updates u
+                             WHERE u.page_id = p.id AND u.logged_xid >= $3))
+           ORDER BY p.id
+           LIMIT $5"#,
+        workspace_id,
+        after,
+        since,
+        rows,
+        limit,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.content_seq))
+    .collect())
+}
+
+/// What decides which of a workspace's pages `user_id` may see, beside the pages
+/// themselves, as one text that changes whenever any of it does: their role in the
+/// workspace, each teamspace's access with their role in it, and the pages shared with
+/// them.
+pub async fn access_marks(
+    executor: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<String> {
+    sqlx::query_scalar!(
+        r#"SELECT concat_ws(';',
+               (SELECT m.role FROM workspace_members m
+                WHERE m.workspace_id = $1 AND m.user_id = $2),
+               (SELECT string_agg(t.id::text || ':' || t.access || ':' || COALESCE(m.role, '-'),
+                                  ',' ORDER BY t.id)
+                FROM teamspaces t
+                LEFT JOIN teamspace_members m ON m.teamspace_id = t.id AND m.user_id = $2
+                WHERE t.workspace_id = $1),
+               (SELECT string_agg(s.page_id::text || ':' || s.access, ',' ORDER BY s.page_id)
+                FROM page_shares s WHERE s.workspace_id = $1 AND s.user_id = $2)
+           ) AS "marks!""#,
+        workspace_id,
+        user_id,
+    )
+    .fetch_one(executor)
+    .await
+}
+
 /// A page in a tree as listed: what a sidebar shows of it. Rows are left out of trees: their
 /// database stands for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,6 +891,13 @@ pub struct TreeNode {
     pub icon: Option<String>,
     /// How many of its subpages are out of the trash, rows left out.
     pub child_count: i64,
+    /// When its title, icon, cover or style last changed, or it moved, and for a row its
+    /// values, for a database its properties and views; not with a trash, a restore, a move
+    /// of a page above it, or fresh positions given to its siblings.
+    pub updated_at: OffsetDateTime,
+    /// The number of its document's latest change; see
+    /// [`content_seq`](crate::documents::content_seq).
+    pub content_seq: i64,
     /// The most that it, or a page above it in the tree listed, is shared with the person
     /// listing for.
     pub shared: Option<PageAccess>,
@@ -779,10 +946,14 @@ pub async fn space_tree(
                WHERE t.depth < $6
            )
            SELECT p.id, p.kind, p.parent_id, p.teamspace_id, p.owner_id, p.title, p.icon,
-                  t.path AS "path!", t.shared AS "shared!",
+                  p.updated_at, t.path AS "path!", t.shared AS "shared!",
                   (SELECT count(*) FROM pages k
                    WHERE k.parent_id = p.id AND k.trashed_at IS NULL AND k.kind <> 'row')
-                      AS "child_count!"
+                      AS "child_count!",
+                  GREATEST(
+                      COALESCE((SELECT s.last_seq FROM page_snapshots s WHERE s.page_id = p.id), 0),
+                      COALESCE((SELECT max(u.seq) FROM page_updates u WHERE u.page_id = p.id), 0)
+                  ) AS "content_seq!"
            FROM tree t JOIN pages p ON p.id = t.id
            WHERE $4::text IS NULL OR t.path > ($4::text COLLATE "C")
            ORDER BY t.path COLLATE "C"
@@ -806,6 +977,8 @@ pub async fn space_tree(
             title: row.title,
             icon: row.icon,
             child_count: row.child_count,
+            updated_at: row.updated_at,
+            content_seq: row.content_seq,
             shared: from_rank(Some(row.shared)),
             path: row.path,
         })
@@ -864,11 +1037,15 @@ pub async fn shared_tree(
                WHERE t.depth < $5
            )
            SELECT p.id, p.kind, CASE WHEN t.depth > 1 THEN p.parent_id END AS parent_id,
-                  p.teamspace_id, p.owner_id, p.title, p.icon,
+                  p.teamspace_id, p.owner_id, p.title, p.icon, p.updated_at,
                   t.path AS "path!", t.shared AS "shared!",
                   (SELECT count(*) FROM pages k
                    WHERE k.parent_id = p.id AND k.trashed_at IS NULL AND k.kind <> 'row')
-                      AS "child_count!"
+                      AS "child_count!",
+                  GREATEST(
+                      COALESCE((SELECT s.last_seq FROM page_snapshots s WHERE s.page_id = p.id), 0),
+                      COALESCE((SELECT max(u.seq) FROM page_updates u WHERE u.page_id = p.id), 0)
+                  ) AS "content_seq!"
            FROM tree t JOIN pages p ON p.id = t.id
            WHERE $3::text IS NULL OR t.path > ($3::text COLLATE "C")
            ORDER BY t.path COLLATE "C"
@@ -891,6 +1068,8 @@ pub async fn shared_tree(
             title: row.title,
             icon: row.icon,
             child_count: row.child_count,
+            updated_at: row.updated_at,
+            content_seq: row.content_seq,
             shared: from_rank(Some(row.shared)),
             path: row.path,
         })

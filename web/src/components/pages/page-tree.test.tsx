@@ -9,6 +9,9 @@ import { server } from "@/test/server";
 import { blockStorage } from "@/test/storage";
 import { fakeWorkspaces, TEAMSPACE_IDS } from "@/test/workspaces";
 
+/** When the pages listed here last changed. */
+const CHANGED = "2026-11-20T09:00:00Z";
+
 /** The sidebar's column, once the signed-in shell is up. */
 async function sidebar() {
   return within(await screen.findByRole("complementary"));
@@ -99,6 +102,8 @@ describe("the page trees in the sidebar", () => {
           teamspace_id: TEAMSPACE_IDS.private,
           child_count: 0,
           access: "view",
+          updated_at: CHANGED,
+          content_seq: 0,
         },
       ],
     });
@@ -113,7 +118,15 @@ describe("the page trees in the sidebar", () => {
     fakeWorkspaces({ role: "guest" });
     fakePages({
       shared: [
-        { id: PAGE_IDS.q1, kind: "page", title: "Q1", child_count: 1, access: "view" },
+        {
+          id: PAGE_IDS.q1,
+          kind: "page",
+          title: "Q1",
+          child_count: 1,
+          access: "view",
+          updated_at: CHANGED,
+          content_seq: 0,
+        },
         {
           id: PAGE_IDS.goals,
           kind: "page",
@@ -121,6 +134,8 @@ describe("the page trees in the sidebar", () => {
           parent_id: PAGE_IDS.q1,
           child_count: 0,
           access: "view",
+          updated_at: CHANGED,
+          content_seq: 0,
         },
       ],
     });

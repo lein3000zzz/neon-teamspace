@@ -625,3 +625,130 @@ async fn a_share_neither_moves_a_page_away_nor_tells_of_pages_above_it(pool: PgP
     let shares = listed.body["shares"].as_array().expect("a list");
     assert!(shares.iter().all(|share| share["page_id"].is_string()));
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_workspace_s_pages_list_flat_and_from_a_cursor_those_changed_since(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    user(&state, "gus@example.com").await;
+    let gus = guest(&app, &t.ada, ws, "gus@example.com").await;
+    let gus_id = gus.get("/api/v1/account/me").await.body["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    let a = create(&t.ada, ws, json!({"teamspace_id": general}), "A").await;
+    let b = create(&t.ada, ws, json!({"parent_id": a}), "B").await;
+    let mine = create(&t.cy, ws, json!({"private": true}), "Cy's own").await;
+    let shared = t
+        .ada
+        .post(
+            &format!("/api/v1/pages/{b}/shares"),
+            json!({"user_id": gus_id, "access": "can_view"}),
+        )
+        .await;
+    assert_eq!(shared.status, StatusCode::CREATED, "{}", shared.body);
+
+    let listed = t.ada.get(&format!("/api/v1/workspaces/{ws}/pages")).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(titles(&listed), ["A", "B"]);
+    assert_eq!(listed.body["complete"], true);
+    assert_eq!(listed.body["next"], Value::Null);
+    let first = &listed.body["pages"][0];
+    assert_eq!(first["id"], a.as_str());
+    assert_eq!(first["kind"], "page");
+    assert_eq!(first["teamspace_id"], general.as_str());
+    assert_eq!(first["parent_id"], Value::Null);
+    assert_eq!(first["position"], "a0");
+    assert_eq!(first["access"], "edit");
+    assert_eq!(first["content_seq"], 0);
+    assert_eq!(first["trashed_at"], Value::Null);
+    assert!(first["updated_at"].is_string());
+    assert_eq!(listed.body["pages"][1]["parent_id"], a.as_str());
+    let cursor = listed.body["cursor"].as_str().expect("a cursor").to_owned();
+
+    // In parts, every part with the same cursor.
+    let part = t
+        .ada
+        .get(&format!("/api/v1/workspaces/{ws}/pages?limit=1"))
+        .await;
+    assert_eq!(titles(&part), ["A"]);
+    let next = part.body["next"].as_str().expect("more").to_owned();
+    let rest = t
+        .ada
+        .get(&format!(
+            "/api/v1/workspaces/{ws}/pages?limit=1&after={next}"
+        ))
+        .await;
+    assert_eq!(titles(&rest), ["B"]);
+    assert_eq!(rest.body["cursor"], part.body["cursor"]);
+    // Cy's private page comes next, which is not Ada's to see: the last part is empty.
+    let next = rest.body["next"].as_str().expect("more to read").to_owned();
+    let last = t
+        .ada
+        .get(&format!(
+            "/api/v1/workspaces/{ws}/pages?limit=1&after={next}"
+        ))
+        .await;
+    assert_eq!(last.status, StatusCode::OK, "{}", last.body);
+    assert!(titles(&last).is_empty());
+    assert_eq!(last.body["next"], Value::Null);
+
+    // Cy sees her own; the guest only what is shared, the page above it unnamed.
+    let cy = t.cy.get(&format!("/api/v1/workspaces/{ws}/pages")).await;
+    assert_eq!(titles(&cy), ["A", "B", "Cy's own"]);
+    assert_eq!(cy.body["pages"][2]["id"], mine.as_str());
+    assert!(cy.body["pages"][2]["owner_id"].is_string());
+    let theirs = gus.get(&format!("/api/v1/workspaces/{ws}/pages")).await;
+    assert_eq!(theirs.status, StatusCode::OK, "{}", theirs.body);
+    assert_eq!(titles(&theirs), ["B"]);
+    assert_eq!(theirs.body["pages"][0]["parent_id"], Value::Null);
+
+    // Trashed, A and B come from the cursor in the trash.
+    let trashed = t
+        .ada
+        .post(&format!("/api/v1/pages/{a}/trash"), json!({}))
+        .await;
+    assert_eq!(trashed.status, StatusCode::OK, "{}", trashed.body);
+    let changed = t
+        .ada
+        .get(&format!(
+            "/api/v1/workspaces/{ws}/pages?changed_since={cursor}"
+        ))
+        .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    assert_eq!(changed.body["complete"], false);
+    let pages = changed.body["pages"].as_array().expect("pages");
+    for id in [&a, &b] {
+        let page = pages
+            .iter()
+            .find(|page| page["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("{id} changed: {}", changed.body));
+        assert!(page["trashed_at"].is_string());
+    }
+
+    // Trees give when each page changed and its content's number.
+    let c = create(&t.ada, ws, json!({"teamspace_id": general}), "C").await;
+    let tree = t
+        .ada
+        .get(&format!("/api/v1/teamspaces/{general}/pages"))
+        .await;
+    assert_eq!(tree.body["pages"][0]["id"], c.as_str());
+    assert_eq!(tree.body["pages"][0]["content_seq"], 0);
+    assert!(tree.body["pages"][0]["updated_at"].is_string());
+
+    for bad in ["limit=0", "limit=1001", "changed_since=nope", "after=nope"] {
+        let refused = t
+            .ada
+            .get(&format!("/api/v1/workspaces/{ws}/pages?{bad}"))
+            .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(refused.code(), "invalid_input");
+    }
+    user(&state, "eve@example.com").await;
+    let eve = Browser::sign_in(&app, "eve@example.com").await;
+    let outside = eve.get(&format!("/api/v1/workspaces/{ws}/pages")).await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+}

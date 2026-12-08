@@ -8,6 +8,7 @@ mod admin_workspaces;
 mod agents;
 pub(crate) mod answers;
 mod auth;
+mod client_refs;
 pub(crate) mod comments;
 pub(crate) mod content;
 mod database_live;
@@ -261,7 +262,7 @@ fn api() -> OpenApiRouter<AppState> {
             teamspaces::change_teamspace_role,
             teamspaces::remove_teamspace_member
         ))
-        .routes(routes!(pages::create_page))
+        .routes(routes!(pages::create_page, pages::list_workspace_pages))
         .routes(routes!(
             pages::get_page,
             pages::update_page,
@@ -514,6 +515,8 @@ mod agents_tests;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
+mod client_refs_tests;
+#[cfg(test)]
 mod comments_tests;
 #[cfg(test)]
 mod content_tests;
@@ -537,6 +540,8 @@ mod oauth_tests;
 mod pages_tests;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod sync_contract_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

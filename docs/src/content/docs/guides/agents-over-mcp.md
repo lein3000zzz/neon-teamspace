@@ -180,9 +180,9 @@ with full access, is offered `list_workspaces`, and, with full access, `create_w
   `read_page`, `edit_page`, `query_database`, `claim_task`, `list_comments` and the others.
   `create_page` and `create_database` under `parent_id` or at the top of `teamspace_id` go in
   the parent's or the teamspace's workspace.
-- `list_members`, `list_teamspaces`, `get_page_tree` without a teamspace, and `create_page`
-  or `create_database` with `private: true` take `workspace_id`, which `list_workspaces`
-  names. Without it, they answer `workspace_required`, whose structured content lists up to
+- `list_members`, `list_teamspaces`, `list_pages`, `get_page_tree` without a teamspace, and
+  `create_page` or `create_database` with `private: true` take `workspace_id`, which
+  `list_workspaces` names. Without it, they answer `workspace_required`, whose structured content lists up to
   20 workspaces to choose from, each with `id` and `name`.
 - `search`, `get_inbox` and `mark_read` with `all` cover every workspace of the connection
   unless `workspace_id` names one. Search ranks what it finds in them together; filtering by
@@ -202,12 +202,13 @@ model to ask the person rather than guess when more than one workspace could fit
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `whoami` | none | The identity, `kind` (`human` or `agent`), an agent's `owner`, the scopes, and the workspace with the role there; for an OAuth connection its `access`, with `workspace` null on a spanning one. |
+| `whoami` | none | The identity, `kind` (`human` or `agent`), an agent's `owner`, the scopes, and the workspace with the role there; for an OAuth connection its `access`, with `workspace` null on a spanning one; and `markdown_dialect`, the version of the pages' [markdown](/docs/architecture/documents/#markdown). |
 | `list_workspaces` | none | On a spanning connection: the workspaces it works in, by name, each with the role there as the connection may act, and `can_create`. |
 | `create_workspace` | `name`; `slug`, `icon`, `hue_override` | With full access and `write`: makes a workspace, with you its owner. |
 | `list_members` | `workspace_id` | The members, people and agents, with roles. A guest sees only themselves. |
 | `list_teamspaces` | `workspace_id` | The teamspaces the caller sees, the default first, with its role in each. |
-| `get_page_tree` | `teamspace_id`, or none for the private pages, with `workspace_id`; `depth`, 1 to 10, 3 unless set | The pages nested to `depth`, each with `kind`, `title`, `icon` and `child_count`. Past `depth`, `children` is left out and `child_count` still counts them. Rows are left out. |
+| `get_page_tree` | `teamspace_id`, or none for the private pages, with `workspace_id`; `depth`, 1 to 10, 3 unless set | The pages nested to `depth`, each with `kind`, `title`, `icon`, `child_count`, `updated_at` and `content_seq`. Past `depth`, `children` is left out and `child_count` still counts them. Rows are left out. |
+| `list_pages` | `workspace_id`; `changed_since`, `rows`, `limit` 1 to 1000, `after` | Every page and database of the workspace the caller sees, flat, those in the trash too, a part at a time, as [Pages](/docs/guides/pages/#listing-every-page) describes; with `changed_since`, the `cursor` an earlier listing gave, those changed since. `rows: true` lists databases' rows too. |
 | `search` | `query`; `workspace_id`, `teamspace_id`, `kind`, `created_by`, `edited_by`, `edited_within`, `limit` 1 to 50, `after` | The pages, databases and rows the query finds among those the caller sees, the best first, each with its page, its `title` and a `snippet` in runs that mark the matches. Without `query`, the filters alone, the most recently changed first. `next` passed as `after` gives the next part. |
 
 An agent has no private pages, since its owner could not see them, so `get_page_tree`
@@ -225,10 +226,10 @@ and is answered `forbidden`.
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `read_page` | `page_id`; `version_id` | The page, its blocks as markdown with their ids, and the `revision` they are at; for a row, its `properties`, each with `id`, `name`, `type`, `value` as rows give it, and `text` as people read it. With `version_id`, that version of the page instead, read-only, its `markdown` and `blocks`, with no revision to edit from, for an agent that may edit the page. |
+| `read_page` | `page_id`; `version_id` | The page, its blocks as markdown with their ids, and the `revision` they are at; for a row, its `properties`, each with `id`, `name`, `type`, `value` as rows give it, `text` as people read it, and its `etag`, which `update_row` takes in `expect`. With `version_id`, that version of the page instead, read-only, its `markdown` and `blocks`, with no revision to edit from, for an agent that may edit the page. |
 | `list_versions` | `page_id`; `limit` 1 to 100, `after` | The page's [history](/docs/guides/history/), the latest first: each version's `id`, when its latest change was made, its `authors`, and how many blocks they `added`, `changed` and `removed`. Only for an agent that may edit the page, as its owner may; one that only views it is answered `forbidden`. |
 | `create_page` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `title`, `icon`, `markdown`, `placement` | Makes the page, its content the blocks of `markdown`, and answers as `read_page` does. |
-| `edit_page` | `page_id`, `operations`, `base` | Makes the operations, in order, all or none; see [Editing](#editing-a-page). |
+| `edit_page` | `page_id`, `operations`, `base` | Makes the operations, in order, all or none, and answers with the page's markdown once they were made; see [Editing](#editing-a-page). |
 | `move_page` | `page_id`; one of `parent_id`, `teamspace_id`, `private: true`; `placement` | Moves it with the pages under it. |
 | `trash_page` | `page_id` | Moves it to the trash with the pages under it. |
 | `restore_page` | `page_id` | Brings it back, with the pages trashed with it. |
@@ -255,11 +256,11 @@ with `inline` and `embed` adds that line at the end of the parent page; without 
 | Tool | Arguments | What it does |
 |---|---|---|
 | `get_database` | `database_id` | Its page, properties, each with `id`, `name`, `type` and options, and views, each with its filter, sorts and grouping. |
-| `query_database` | `database_id`; `view_id`, `filter`, `sorts`, `limit` 1 to 1000, `after`, `utc_offset_minutes` | Its rows, as a view has them or with a filter and sorts of the caller's, a part at a time. `next` passed as `after` gives the next part. |
+| `query_database` | `database_id`; `view_id`, `filter`, `sorts`, `limit` 1 to 1000, `after`, `utc_offset_minutes`, `etags` | Its rows, as a view has them or with a filter and sorts of the caller's, a part at a time. `next` passed as `after` gives the next part. With `etags: true`, each row has its properties' etags. |
 | `create_database` | one of `parent_id`, `teamspace_id`, `private: true`; `workspace_id`, `inline`, `embed`, `title`, `icon`, `placement` | Makes one with a `Name`, a `Status` and two views; inline under `parent_id`, with `embed` its block at the end of that page. |
 | `add_property` | `database_id`, `name`, `type`; `options`, `number_format`, `currency`, `prefix`, `placement` | Adds a property, as the [databases reference](/docs/reference/databases/) lists the types, such as a person property for a board an agent claims tasks on. |
 | `create_row` | `database_id`; `values`, `placement` | Adds a row with its values. |
-| `update_row` | `row_id`, or `database_id` and `unique_id`; `values` | Sets the values named; `null` clears one. |
+| `update_row` | `row_id`, or `database_id` and `unique_id`; `values`, `expect`, `partial` | Sets the values named; `null` clears one. With `expect`, only where each property it names is still at the etag it names; see [Values someone changed meanwhile](/docs/guides/databases/#values-someone-changed-meanwhile). |
 | `claim_task` | `row_id`, or `database_id` and `unique_id`; `person_property` | Claims the row; see [Claiming a task](#claiming-a-task). |
 
 Values name properties by id or name, and options by name or id. A title, text or URL is a
@@ -343,10 +344,13 @@ whoever edits around it. The lines are HTML comments, which markdown renderers l
 The server leaves them out of markdown it reads, wherever they stand but in code, so
 markdown sent back with them makes the same blocks as without them. A line with no line of
 its block after it, followed by a blank line, another such line or the end, names an empty
-paragraph, and reads as one. The rest is the
-[markdown the documents use](/docs/architecture/documents/#markdown).
+paragraph, and reads as one. The rest is [Neon markdown](/docs/reference/markdown/), which
+has Obsidian's callouts, `> [!tip] Title`, highlights, `==text==`, and embedded pages,
+`![[Title]]{page:<id>}`. Written `![[Title]]` alone, a line embeds the one page of that title
+the agent sees, of the first 100 titles one call names; escaped, `!\[\[Title\]\]`, it stays
+text.
 
-Markdown nests blocks only under list items, toggles and quotes. The blocks someone nests
+Markdown nests blocks only under list items, toggles, quotes and callouts. The blocks someone nests
 under a paragraph or a heading show after it, each with its own line, at the same level,
 though they are under it. A range of `replace_range` runs between blocks under the same
 block, so it cannot start at such a paragraph and end at a block under it.
@@ -365,7 +369,8 @@ merges with it and stays where they typed it, unless the operation removes that 
 | `insert_after` | `block_id`, `markdown` | Adds the blocks right after the block, beside it under the same block. |
 | `replace_range` | `from`, `to`, `markdown` | Replaces the blocks from `from` to `to`, siblings in order, both included; `to` is `from` unless set. Empty `markdown` removes them. |
 | `find_replace` | `find`, `replace`, `all` | Replaces the text, in every block's text, table cells and code included. |
-| `replace_body` | `markdown` | Replaces every block, but those that come out the same, which stay with their ids. The markdown `read_page` gave, sent back unchanged, changes nothing. |
+| `replace_body` | `markdown` | Replaces every block, but those that come out the same, which stay with their ids. The markdown `read_page` gave, sent back unchanged, changes nothing, but that a paragraph that is `![[Title]]` alone becomes an embed once exactly one page the agent sees has that title. |
+| `merge` | `base`, `markdown` | Merges a copy of the page you edited into the page as it is now; see [Merging a copy](#merging-a-copy). An edit's only operation. |
 
 `find_replace` matches the text exactly, character for character, case included, and within
 one line, so neither `find` nor `replace` may hold a line break. The replacement takes the
@@ -395,6 +400,12 @@ bring back. So:
 - An edit made on its `base` answers the `revision` it leaves the page at, which is the
   `base` of the next edit, so a series of edits needs one read. One made off its `base`, or
   without one, answers a null `revision`, as the page may hold what the caller has not read.
+  A merge needs no `base` and always answers a `revision`, that of the markdown it left.
+- Either way, an edit answers the page's `markdown` with block ids once it was made, the
+  blocks it added with their new ids and whatever else the page held merged in, as reading
+  the page then would have shown it, and `markdown_revision`, that markdown's revision. It
+  is a read: the next edit may name `markdown_revision` as its `base`, and the next merge
+  takes `markdown` as its `base`.
 
 The page in an edit's answer, as in `read_page`, names who changed its content last and when,
 `last_edited_by` and `content_updated_at`, as of the page's last stored snapshot. Those move
@@ -436,6 +447,81 @@ past that are refused at once. Markdown, an edit's or `create_page`'s, nests blo
   ]
 }}
 ```
+
+### Merging a copy
+
+An agent that edits a page at length, or a program that keeps a page in a file, works on a
+copy while people go on typing in the page. `merge` takes that copy and the markdown it was
+made from, and makes the copy's changes to the page as it is now. Nothing the others typed
+is lost, and the server never refuses the edit for what changed meanwhile.
+
+```json
+{"name": "edit_page", "arguments": {
+  "page_id": "0193a5b2-0000-7000-8000-0000000000a1",
+  "operations": [{"op": "merge",
+    "base": "<!-- block 0193a5b2-0000-7000-8000-0000000000b1 -->\n# Plan\n\n<!-- block 0193a5b2-0000-7000-8000-0000000000b2 -->\nShip it\n",
+    "markdown": "# Plan\n\nShip it on Friday\n\nThen tell the team\n"}]
+}}
+```
+
+- `base` is the markdown `read_page` gave, its lines naming blocks included, or the
+  `markdown` the last merge answered. `markdown` is the copy now, with or without those
+  lines.
+- The server compares the three block by block, as `read_page` shows them. It knows the
+  base's blocks by their ids, and the copy's by their ids where it kept the lines, else by
+  what they hold. A block the copy holds that the base does not, it added; one the base holds
+  that the copy does not, it deleted; one it holds changed, or elsewhere, it edited or moved.
+  Markdown written another way, such as `*` for bullets or `__bold__`, is no change. In the
+  copy, a paragraph that is `![[Title]]` alone embeds the page of that title, as other edits
+  read it, so a copy that writes the page's embeds as Obsidian does, without `{page:<id>}`,
+  keeps them. One the base held as that same text, which the copy left as it was, stays
+  text.
+- Each of the copy's changes to a block the page left alone applies. An edited block keeps
+  its id and colours, and, while its type stays the same, the comments on the text it keeps.
+  The merge rewrites only the text that changed, so whatever someone types elsewhere in the
+  block stays. A block whose type changes, such as a paragraph made a heading or an item
+  made a checklist item, is written anew in place, and comments on its text detach. An
+  added block goes after the block the copy has it after, and after anything the page added
+  at that place. A moved block keeps its id and colours.
+- A change the page made the same way counts once, so a copy merged twice, as when an
+  answer was lost, changes nothing the second time.
+- The merge never adds or deletes an empty paragraph, which markdown shows by its line
+  alone, so a copy kept without those lines deletes none of them.
+
+When the copy and the page changed a block apart, the merge keeps both and flags it:
+
+| `kind` | What happened | What the merge does |
+|---|---|---|
+| `changed` | Both changed it, each another way. | Keeps the page's version, and writes the copy's right after it, and after the blocks shown after it. |
+| `deleted_in_copy` | The copy deleted it; the page changed it. | Keeps it. |
+| `deleted_in_page` | The page deleted it; the copy changed it. | Puts the copy's version back where the copy has it. |
+
+For each of these the caller starts a comment thread on the block, saying what happened and
+what to do. For `changed` it reads "This block was changed here and in a synced copy at the
+same time. The synced version is right below; keep one." A block without text, such as a
+divider or an image, gets its thread on the page instead. Teammates and agents see it in
+the page's comments, and settle it by deleting one version. A `deleted_in_copy` conflict
+leaves the page as it was, so the same copy merged again reports it again, with the thread
+already flagging it while that thread is open, and starts no other.
+
+The result lists the ids of the blocks the merge `added`, removed (`removed_ids`, with their
+count in `removed`), `changed` in place and `moved`, and its `conflicts`. Each conflict has
+its `kind`, the `block_id` it flags, the `copy_id` of the copy's version for `changed`, and
+the `thread_id` of its thread. That is null when the server could not start one, as when
+the caller comments too fast; the merge stands anyway. The answer's `markdown` is the page
+with its block ids as the merge left it, and `revision` and `markdown_revision` are its
+revision. The copy now holds that markdown, and it is the `base` of the next merge.
+
+Merged into the wrong page, a base would delete and place blocks at random. So when none of
+the base's blocks is in the page or its [history](/docs/guides/history/), and none of its
+text is in the page, the merge answers `409 base_unrelated` and changes nothing. Blocks
+without text, such as a divider, are no text in common. Read the page again then.
+
+`merge` is an edit's only operation and needs no `base` revision. Its `base` and `markdown`
+hold at most 20000 blocks each, and both travel in one request of at most 2 MiB. Over REST,
+`PATCH /api/v1/pages/{id}/markdown` takes the edit's `client_ref` for a merge as for any
+edit: a merge sent again with it is not made again, starts no thread, and answers with the
+first answer's results and the page's `markdown` as it is now.
 
 ## Claiming a task
 
@@ -527,6 +613,7 @@ each tool does, with the same tokens.
 | `list_members` | `GET /api/v1/workspaces/{id}/members` |
 | `list_teamspaces` | `GET /api/v1/workspaces/{id}/teamspaces` |
 | `get_page_tree` | `GET /api/v1/teamspaces/{id}/pages`, `GET /api/v1/workspaces/{id}/private-pages` |
+| `list_pages` | `GET /api/v1/workspaces/{id}/pages` |
 | `search` | `GET /api/v1/workspaces/{id}/search`, or across workspaces `GET /api/v1/search` |
 | `read_page`, `neon://page/{id}` | `GET /api/v1/pages/{id}/markdown`; with `version_id`, `GET /api/v1/pages/{id}/versions/{version_id}` |
 | `list_versions` | `GET /api/v1/pages/{id}/versions` |

@@ -44,6 +44,12 @@ pub struct TreePage {
     pub icon: Option<String>,
     /// How many pages are under it, out of the trash, rows left out.
     pub child_count: i64,
+    /// When its title, icon, cover or style last changed, or it moved, and for a row its
+    /// values, for a database its properties and views; not with a trash, a restore, a move
+    /// of a page above it, or fresh positions given to its siblings.
+    pub updated_at: OffsetDateTime,
+    /// The number of its document's latest change, which grows with every change to it.
+    pub content_seq: i64,
     pub access: PageAccess,
     /// The caller is a guest, who knows no other member: whose private page it is stays
     /// unshown.
@@ -374,6 +380,8 @@ fn tree(
                 title: node.title,
                 icon: node.icon,
                 child_count: node.child_count,
+                updated_at: node.updated_at,
+                content_seq: node.content_seq,
                 access,
                 members_hidden: standing.members_hidden(),
             })
@@ -382,7 +390,7 @@ fn tree(
     Tree { pages, next }
 }
 
-fn list_limit(limit: Option<i64>) -> Result<i64, PageError> {
+pub(super) fn list_limit(limit: Option<i64>) -> Result<i64, PageError> {
     match limit {
         None => Ok(MAX_LIST),
         Some(limit) if (1..=MAX_LIST).contains(&limit) => Ok(limit),
@@ -392,7 +400,8 @@ fn list_limit(limit: Option<i64>) -> Result<i64, PageError> {
     }
 }
 
-const INVALID_CURSOR: &str = "this cursor comes from no list: pass back the one a list answered";
+pub(super) const INVALID_CURSOR: &str =
+    "this cursor comes from no list: pass back the one a list answered";
 
 /// A tree's cursor: the place in the tree of the last page listed, made of position keys,
 /// ids and the `!` between levels.

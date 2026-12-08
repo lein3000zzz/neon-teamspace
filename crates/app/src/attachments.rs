@@ -275,6 +275,30 @@ impl UploadTicket {
     }
 }
 
+/// An upload sent again with a `client_ref` that holds the first one's answer, let in: its
+/// file is read only to be compared with the one the first kept. It says the most bytes the
+/// file may have, and holds its place among the uploads running until it is dropped, as an
+/// upload does.
+pub struct RepeatTicket {
+    max: u64,
+    _slot: UploadSlot,
+}
+
+impl std::fmt::Debug for RepeatTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepeatTicket")
+            .field("max", &self.max)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepeatTicket {
+    /// The most bytes the file may have.
+    pub fn max(&self) -> u64 {
+        self.max
+    }
+}
+
 /// A file the caller may read, as the rules said a moment ago.
 #[derive(Debug, Clone)]
 pub struct Readable {
@@ -467,6 +491,52 @@ impl AttachmentService {
                 kind,
                 max,
             })
+        })
+        .await
+    }
+
+    /// Lets in an upload sent again with a `client_ref` that holds the first one's answer,
+    /// before its body is read, as an upload is let in: the caller has uploads left,
+    /// declares no more than the largest file, and fewer uploads run than may, theirs and
+    /// all. The workspace's storage is not asked, as nothing of it is kept; whether the
+    /// caller still edits the page is the key's claim to check.
+    pub async fn admit_repeat(
+        &self,
+        principal: &Principal,
+        declared: Option<u64>,
+        overhead: u64,
+    ) -> Result<RepeatTicket, AttachmentError> {
+        self.observe("admit_repeat", async {
+            self.limit(principal).await?;
+            let max = self.max_file_bytes();
+            if declared.is_some_and(|declared| declared > max.saturating_add(overhead)) {
+                return Err(AttachmentError::TooLarge { max });
+            }
+            Ok(RepeatTicket {
+                _slot: self.upload_slot(principal.user.person_id())?,
+                max,
+            })
+        })
+        .await
+    }
+
+    /// Reads the file of an upload sent again, let in as `ticket`, to its end, as an upload
+    /// reads its own, and keeps nothing of it: given up on once it sends nothing for
+    /// [`UPLOAD_IDLE`]. Answers its SHA-256, or `None` for one past the largest file, which
+    /// no upload kept.
+    pub async fn digest_repeat<S, E>(
+        &self,
+        ticket: RepeatTicket,
+        body: S,
+    ) -> Result<Option<[u8; 32]>, AttachmentError>
+    where
+        S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin + Send,
+        E: std::fmt::Display,
+    {
+        self.observe("digest_repeat", async {
+            let digest = upload::digest(body, ticket.max, self.upload_idle()).await;
+            drop(ticket);
+            digest
         })
         .await
     }

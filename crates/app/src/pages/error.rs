@@ -29,6 +29,15 @@ pub enum PageError {
     TooManyRows,
     #[error("this workspace has reached its storage limit of {limit} bytes")]
     StorageLimit { limit: u64 },
+    /// A client_ref sent again with another request than the one it was first sent with.
+    #[error(
+        "this client_ref was sent with another request: a key names one request, so send \
+         each new one with a key of its own"
+    )]
+    ClientRefReused,
+    /// A client_ref sent again while its first request still runs.
+    #[error("the request first sent with this client_ref still runs: send it again shortly")]
+    ClientRefInProgress,
     #[error("database: {0}")]
     Database(sqlx::Error),
     #[error("{0}")]
@@ -50,6 +59,8 @@ impl PageError {
             Self::AlreadyFavorite => "already_favorite",
             Self::TooManyRows => "too_many_rows",
             Self::StorageLimit { .. } => "storage_limit",
+            Self::ClientRefReused => "client_ref_reused",
+            Self::ClientRefInProgress => "client_ref_in_progress",
             Self::Database(_) | Self::Internal(_) => "internal",
         }
     }

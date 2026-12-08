@@ -3,6 +3,7 @@
 //! token, with how far it reaches.
 
 use axum::extract::State;
+use neon_blocks::markdown::MARKDOWN_DIALECT;
 use neon_domain::auth::Credential;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -30,6 +31,11 @@ pub struct WhoAmI {
     /// How far an OAuth token reaches; absent for every other credential.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<TokenAccess>,
+    /// The version of the markdown pages are read and written in, which grows by one
+    /// whenever the same markdown comes to mean something else: a client that keeps pages
+    /// as markdown and knows an older one should read them again, or stop writing.
+    #[schema(example = 2)]
+    pub markdown_dialect: u32,
 }
 
 /// The one workspace a token works in.
@@ -64,6 +70,7 @@ impl WhoAmI {
                 role: role.into(),
             }),
             access: TokenAccess::of(principal),
+            markdown_dialect: MARKDOWN_DIALECT,
         }
     }
 }
@@ -74,9 +81,9 @@ impl WhoAmI {
     tag = "account",
     summary = "Whom the request acts as",
     description = "Its identity, a person or an agent or integration with its owner, its scopes, \
-                   the workspace its token works in when it works in one, and how far an OAuth \
-                   token reaches. Unlike `/account`, it answers every credential, an agent's \
-                   token too.",
+                   the workspace its token works in when it works in one, how far an OAuth token \
+                   reaches, and the version of the markdown pages are read and written in. \
+                   Unlike `/account`, it answers every credential, an agent's token too.",
     responses(
         (status = OK, description = "Whom the request acts as.", body = WhoAmI),
         (status = UNAUTHORIZED, description = "unauthenticated.", body = ErrorBody),

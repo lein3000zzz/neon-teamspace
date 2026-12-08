@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Parser, Tag};
 
-use super::parse::options;
-use crate::inline::{Marks, Piece, to_pieces};
+use super::parse::{options, read_line};
+use crate::inline::{Marks, Piece, to_inline, to_pieces};
 use crate::model::{
-    Block, BlockKind, DEFAULT_LANGUAGE, DatabaseProps, Document, Inline, Mention, TableContent,
-    TextAlignment,
+    Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, DEFAULT_LANGUAGE, DatabaseProps,
+    Document, EmbedProps, HIGHLIGHT_COLOR, Inline, Mention, TableContent, TextAlignment,
 };
 
 /// The document as markdown, ending with a line break unless it is empty.
@@ -132,6 +132,8 @@ pub(crate) fn holds_children(block: &Block) -> bool {
         | BlockKind::CheckListItem { .. }
         | BlockKind::ToggleListItem { .. } => true,
         BlockKind::Heading { props, .. } => props.is_toggleable,
+        // A callout's children follow its text inside it, after a line of `>` alone.
+        BlockKind::Callout { .. } => true,
         // A quote holds its children, as a quote of `> - a` reads, unless they start with a
         // paragraph, which would read as more of the quote's own text.
         BlockKind::Quote { .. } => block
@@ -204,13 +206,6 @@ fn block_lines(block: &Block, ids: bool) -> Vec<String> {
             toggle(&title, &block.children, ids)
         }
         BlockKind::Quote { content, .. } => {
-            let quoted = |line: &String| {
-                if line.is_empty() {
-                    ">".to_owned()
-                } else {
-                    format!("> {line}")
-                }
-            };
             let mut lines: Vec<String> = inline(content, Context::lines())
                 .iter()
                 .map(quoted)
@@ -238,10 +233,79 @@ fn block_lines(block: &Block, ids: bool) -> Vec<String> {
         BlockKind::Audio { props } => vec![media("audio", &props.name, &props.url, &props.caption)],
         BlockKind::File { props } => vec![media("file", &props.name, &props.url, &props.caption)],
         BlockKind::Database { props } => vec![database(props)],
+        BlockKind::Callout { props, content } => callout(props, content, &block.children, ids),
+        BlockKind::Embed { props } => vec![embed(props)],
         BlockKind::BulletListItem { .. }
         | BlockKind::NumberedListItem { .. }
         | BlockKind::CheckListItem { .. } => Vec::new(),
     }
+}
+
+/// A line of a quote or a callout: `> ` before it, or `>` alone for an empty one.
+fn quoted(line: &String) -> String {
+    if line.is_empty() {
+        ">".to_owned()
+    } else {
+        format!("> {line}")
+    }
+}
+
+/// A callout as Obsidian writes one: `> [!kind]`, `+` or `-` when it folds open or closed,
+/// and its title; then its text, and after a line of `>` alone its children, each line
+/// quoted.
+fn callout(props: &CalloutProps, content: &[Inline], children: &[Block], ids: bool) -> Vec<String> {
+    let fold = match props.fold {
+        CalloutFold::None => "",
+        CalloutFold::Open => "+",
+        CalloutFold::Closed => "-",
+    };
+    let mut header = format!("[!{}]{fold}", props.kind.as_str());
+    let title: String = props
+        .title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if !title.is_empty() {
+        header.push(' ');
+        header.push_str(&callout_title(&title));
+    }
+    let mut lines = vec![header];
+    lines.extend(inline(content, Context::lines()));
+    let nested = blocks(children, ids);
+    if !nested.is_empty() {
+        lines.push(String::new());
+        lines.extend(nested);
+    }
+    lines.iter().map(quoted).collect()
+}
+
+/// A callout's title, plain text, as other text on one line is written, so that Obsidian's
+/// wikilinks and math in it stay as they are; where that would not read back as the title,
+/// with every character markdown would read as syntax escaped.
+fn callout_title(title: &str) -> String {
+    let written = single_line(&Inline::plain(title), Context::inline());
+    if super::parse::callout_title(&written) == title {
+        return written;
+    }
+    let edges = Edges {
+        first: true,
+        last: true,
+        ..Edges::default()
+    };
+    escape_text(title, edges, Context::inline())
+}
+
+/// An embed: `![[Title]]{page:<id>}`, the title with `\`, `[`, `]` and `|` escaped by a
+/// backslash and the id encoded as a database's is.
+fn embed(props: &EmbedProps) -> String {
+    let mut title = String::with_capacity(props.title.len());
+    for c in props.title.chars() {
+        if matches!(c, '\\' | '[' | ']' | '|') {
+            title.push('\\');
+        }
+        title.push(if c.is_control() { ' ' } else { c });
+    }
+    format!("![[{title}]]{{page:{}}}", encode_id(&props.page_id))
 }
 
 fn heading_line(hashes: &str, content: &[Inline]) -> String {
@@ -436,6 +500,8 @@ struct Context {
     heading: bool,
     /// In a table cell, where `|` ends the cell.
     cell: bool,
+    /// Whether a `$` could delimit math.
+    dollars: Dollars,
 }
 
 impl Context {
@@ -445,6 +511,7 @@ impl Context {
             starts_lines: true,
             heading: false,
             cell: false,
+            dollars: Dollars::Guard,
         }
     }
 
@@ -460,7 +527,7 @@ impl Context {
             one_line: true,
             starts_lines: false,
             heading: true,
-            cell: false,
+            ..Self::lines()
         }
     }
 
@@ -468,8 +535,8 @@ impl Context {
         Self {
             one_line: true,
             starts_lines: false,
-            heading: false,
             cell: true,
+            ..Self::lines()
         }
     }
 
@@ -477,10 +544,20 @@ impl Context {
         Self {
             one_line: true,
             starts_lines: false,
-            heading: false,
-            cell: false,
+            ..Self::lines()
         }
     }
+}
+
+/// Whether the `$` of a block's text could delimit math, which markdown keeps as it is
+/// written: `$…$` and `$$…$$`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dollars {
+    /// None could: each is written as it is.
+    Inert,
+    /// Some could: each is escaped, but for those of the math the text holds, which is
+    /// written as it is.
+    Guard,
 }
 
 fn single_line(content: &[Inline], context: Context) -> String {
@@ -511,7 +588,8 @@ fn mention_markdown(mention: &Mention) -> String {
 
 /// The lines of a block's inline content. A line break becomes `\` at the end of the line,
 /// or `<br>` where a backslash would not make one: at the start or end of the content, and
-/// where the context is one line.
+/// where the context is one line. A break inside math, as Obsidian writes display math on
+/// lines of its own, is the end of the line alone, where the math reads back so.
 fn inline(content: &[Inline], context: Context) -> Vec<String> {
     let mut lines: Vec<Vec<Segment>> = vec![Vec::new()];
     for piece in to_pieces(content) {
@@ -532,16 +610,44 @@ fn inline(content: &[Inline], context: Context) -> Vec<String> {
     if lines.len() == 1 && lines[0].is_empty() {
         return Vec::new();
     }
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| render_line(line, context))
-        .collect();
+    let lines: Vec<Vec<Segment>> = lines.iter().map(|line| expel_whitespace(line)).collect();
+    let context = Context {
+        dollars: dollars(&lines),
+        ..context
+    };
+    // Whether the break after each line is inside math, and written as a line ending alone.
+    let mut in_math = vec![false; lines.len()];
+    let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
+    let mut groups = math_groups(&lines, context).into_iter().peekable();
+    let mut index = 0;
+    while index < lines.len() {
+        let Some(group) = groups.next_if(|group| group.start == index) else {
+            rendered.push(render_line(&lines[index], context));
+            index += 1;
+            continue;
+        };
+        match render_math_lines(&lines[group.clone()], context) {
+            Some(written) => {
+                in_math[group.start..group.end - 1].fill(true);
+                rendered.extend(written);
+            }
+            None => rendered.extend(
+                lines[group.clone()]
+                    .iter()
+                    .map(|line| render_line(line, context)),
+            ),
+        }
+        index = group.end;
+    }
     let last = rendered.len() - 1;
     let mut out: Vec<String> = Vec::new();
     let mut current = rendered[0].clone();
     for (index, line) in rendered.iter().enumerate().skip(1) {
         let edge = (index == last && line.is_empty()) || (index == 1 && rendered[0].is_empty());
-        if context.one_line || edge {
+        if in_math[index - 1] {
+            out.push(std::mem::take(&mut current));
+            current.clone_from(line);
+        } else if context.one_line || edge {
             current.push_str("<br>");
             current.push_str(line);
         } else {
@@ -554,6 +660,118 @@ fn inline(content: &[Inline], context: Context) -> Vec<String> {
     out
 }
 
+/// The lines math joins, where a block's text holds math across its line breaks: each group
+/// from the line a span of math starts in to the line it ends in, spans that share a line in
+/// one group. Each is a guess, which [`render_math_lines`] confirms.
+fn math_groups(lines: &[Vec<Segment>], context: Context) -> Vec<Range<usize>> {
+    if context.one_line || context.dollars != Dollars::Guard || lines.len() < 2 {
+        return Vec::new();
+    }
+    // The lines' text, a break between each two, and the line each character is on.
+    let mut chars: Vec<char> = Vec::new();
+    let mut line_of: Vec<usize> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            chars.push('\n');
+            line_of.push(index - 1);
+        }
+        for segment in line {
+            match segment {
+                Segment::Text(text, _) => chars.extend(text.chars()),
+                Segment::Mention(_) => chars.push('@'),
+            }
+        }
+        line_of.resize(chars.len(), index);
+    }
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let span = match chars[at] {
+            '$' => math(&chars[at..], context),
+            _ => None,
+        };
+        let Some(len) = span else {
+            at += 1;
+            continue;
+        };
+        let (first, last) = (line_of[at], line_of[at + len - 1]);
+        if first < last {
+            match groups.last_mut() {
+                Some(group) if group.end > first => group.end = last + 1,
+                _ => groups.push(first..last + 1),
+            }
+        }
+        at += len;
+    }
+    groups
+}
+
+/// The lines math joins written as one line with that math as it is, the breaks in it line
+/// endings alone, then cut at them; `None` where that does not read back as the same lines.
+fn render_math_lines(lines: &[Vec<Segment>], context: Context) -> Option<Vec<String>> {
+    let mut joined: Vec<Segment> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            joined.push(Segment::Text("\n".to_owned(), Marks::default()));
+        }
+        joined.extend(line.iter().cloned());
+    }
+    let written = render_line(&joined, context);
+    if !reads_back(&written, &joined, context.starts_lines) {
+        return None;
+    }
+    let cut: Vec<String> = written.split('\n').map(str::to_owned).collect();
+    (cut.len() == lines.len()).then_some(cut)
+}
+
+/// Whether markdown could read math in a block's lines if their `$` were written as they are:
+/// whether one that could open math comes before one that could close it. A `$` opens math
+/// before anything but whitespace, and closes it after anything but whitespace, as
+/// pulldown-cmark's math extension has it. What the text is written with around its runs,
+/// between its lines and at their edges, delimiters, breaks and character references, is
+/// taken for something other than whitespace.
+fn dollars(lines: &[Vec<Segment>]) -> Dollars {
+    let mut chars: Vec<char> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            chars.push('x');
+        }
+        let start = chars.len();
+        for (at, segment) in line.iter().enumerate() {
+            if at > 0 {
+                chars.push('x');
+            }
+            match segment {
+                Segment::Text(text, _) => {
+                    chars.extend(text.chars().map(|c| if c == '\r' { 'x' } else { c }));
+                }
+                Segment::Mention(_) => chars.push('x'),
+            }
+        }
+        if chars.len() > start {
+            let end = chars.len() - 1;
+            for edge in [start, end] {
+                if matches!(chars[edge], ' ' | '\t') {
+                    chars[edge] = 'x';
+                }
+            }
+        }
+    }
+    let mut opened = false;
+    for (at, &c) in chars.iter().enumerate() {
+        if c != '$' {
+            continue;
+        }
+        let before = at.checked_sub(1).map(|i| chars[i]);
+        let after = chars.get(at + 1);
+        if opened && before.is_some_and(|b| !b.is_ascii_whitespace()) {
+            return Dollars::Guard;
+        }
+        opened |= after.is_some_and(|a| !a.is_ascii_whitespace());
+    }
+    Dollars::Inert
+}
+
 /// A style written with delimiters or tags around its text.
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -562,6 +780,7 @@ enum Kind {
     Bold,
     Italic,
     Strike,
+    Highlight,
 }
 
 impl Kind {
@@ -583,6 +802,9 @@ impl Kind {
         if marks.styles.strike {
             kinds.push(Kind::Strike);
         }
+        if highlighted(marks) {
+            kinds.push(Kind::Highlight);
+        }
         kinds
     }
 
@@ -591,6 +813,7 @@ impl Kind {
             Kind::Bold => Some("**"),
             Kind::Italic => Some("*"),
             Kind::Strike => Some("~~"),
+            Kind::Highlight => Some("=="),
             Kind::Link(_) | Kind::Underline => None,
         }
     }
@@ -602,6 +825,7 @@ impl Kind {
             (Kind::Bold, true) => "<strong>".to_owned(),
             (Kind::Italic, true) => "<em>".to_owned(),
             (Kind::Strike, true) => "<del>".to_owned(),
+            (Kind::Highlight, true) => "<mark>".to_owned(),
             (kind, false) => kind.delimiter().unwrap_or_default().to_owned(),
         }
     }
@@ -613,9 +837,15 @@ impl Kind {
             (Kind::Bold, true) => "</strong>".to_owned(),
             (Kind::Italic, true) => "</em>".to_owned(),
             (Kind::Strike, true) => "</del>".to_owned(),
+            (Kind::Highlight, true) => "</mark>".to_owned(),
             (kind, false) => kind.delimiter().unwrap_or_default().to_owned(),
         }
     }
+}
+
+/// Whether text with these marks is highlighted: its background is the highlight's colour.
+fn highlighted(marks: &Marks) -> bool {
+    marks.styles.background_color.as_deref() == Some(HIGHLIGHT_COLOR)
 }
 
 #[derive(Debug, Clone)]
@@ -629,17 +859,41 @@ enum Token {
     Close(Kind),
 }
 
-fn render_line(segments: &[Segment], context: Context) -> String {
-    let runs = expel_whitespace(segments);
-    let tokens = tokenize(&runs);
+/// One line of inline content, its runs' whitespace moved out of their styles already. It
+/// is written first with the math, wikilinks and pairs of brackets its text holds as they
+/// are, so that markdown written in Obsidian comes back as it was. Where that would not read
+/// back as the same content, the line is written with all of them escaped, and where its
+/// highlights' `==` would not either, with `<mark>` tags for them.
+fn render_line(runs: &[Segment], context: Context) -> String {
+    let tokens = tokenize(runs);
+    let first = render(&tokens, context, true, false);
+    let confirmed = |line: &str| reads_back(line, runs, context.starts_lines);
+    if !(first.relaxed || first.delimits_highlights) || confirmed(&first.line) {
+        return first.line;
+    }
+    if first.relaxed {
+        let strict = render(&tokens, context, false, false);
+        if !strict.delimits_highlights || confirmed(&strict.line) {
+            return strict.line;
+        }
+    }
+    render(&tokens, context, false, true).line
+}
+
+/// A line as [`assemble`] writes it, once every style whose delimiters would not parse is
+/// written as tags.
+fn render(tokens: &[Token], context: Context, relax: bool, mark_tags: bool) -> Assembled {
     // Styles start as delimiters. Where CommonMark would read a style's delimiters otherwise,
     // as the characters around them can make it, that style is written as HTML tags.
-    let mut html = vec![false; tokens.len()];
+    let mut html: Vec<bool> = tokens
+        .iter()
+        .map(|token| mark_tags && matches!(token, Token::Open(Kind::Highlight, _)))
+        .collect();
     loop {
-        let (line, delimiters) = assemble(&tokens, &html, context);
-        let misread = misread(&line, &tokens, &delimiters);
+        let assembled = assemble(tokens, &html, context, relax);
+        let misread = misread(&assembled.line, tokens, &assembled.delimiters);
         if misread.is_empty() {
-            return line;
+            return assembled;
         }
         for token in misread {
             html[token] = true;
@@ -647,8 +901,31 @@ fn render_line(segments: &[Segment], context: Context) -> String {
     }
 }
 
-/// Moves whitespace at the edges of bold, italic and strikethrough text outside the style,
-/// as delimiters next to whitespace do not parse, in each stretch of text between mentions.
+/// Whether a line reads back as the runs it was written from, as far as markdown keeps
+/// them: their text, styles but colours, links and mentions, and their highlights.
+/// Unless `starts_block`, the line is read as it is where nothing it starts with starts a
+/// block, as in a heading or a table cell.
+fn reads_back(line: &str, runs: &[Segment], starts_block: bool) -> bool {
+    let pieces = runs.iter().map(|segment| match segment {
+        Segment::Text(text, marks) => {
+            let mut marks = marks.clone();
+            marks.styles.text_color = None;
+            if !highlighted(&marks) {
+                marks.styles.background_color = None;
+            }
+            Piece::Text {
+                text: text.clone(),
+                marks,
+            }
+        }
+        Segment::Mention(mention) => Piece::Mention(mention.clone()),
+    });
+    read_line(line, starts_block).is_some_and(|content| content == to_inline(pieces))
+}
+
+/// Moves whitespace at the edges of bold, italic, strikethrough and highlighted text outside
+/// the style, as delimiters next to whitespace do not parse, in each stretch of text between
+/// mentions.
 fn expel_whitespace(segments: &[Segment]) -> Vec<Segment> {
     let mut out = Vec::with_capacity(segments.len());
     let mut texts: Vec<(String, Marks)> = Vec::new();
@@ -677,32 +954,34 @@ fn expel(runs: &[(String, Marks)]) -> Vec<(String, Marks)> {
         .iter()
         .flat_map(|(text, marks)| text.chars().map(move |c| (c, marks.clone())))
         .collect();
-    type Flag = fn(&mut Marks) -> &mut bool;
-    let flags: [Flag; 3] = [
-        |m| &mut m.styles.bold,
-        |m| &mut m.styles.italic,
-        |m| &mut m.styles.strike,
+    type Has = fn(&Marks) -> bool;
+    type Clear = fn(&mut Marks);
+    let styles: [(Has, Clear); 4] = [
+        (|m| m.styles.bold, |m| m.styles.bold = false),
+        (|m| m.styles.italic, |m| m.styles.italic = false),
+        (|m| m.styles.strike, |m| m.styles.strike = false),
+        (highlighted, |m| m.styles.background_color = None),
     ];
-    for flag in flags {
+    for (has, clear) in styles {
         let mut index = 0;
         while index < chars.len() {
-            if !*flag(&mut chars[index].1) {
+            if !has(&chars[index].1) {
                 index += 1;
                 continue;
             }
             let start = index;
-            while index < chars.len() && *flag(&mut chars[index].1) {
+            while index < chars.len() && has(&chars[index].1) {
                 index += 1;
             }
             let end = index;
             let mut from = start;
             while from < end && chars[from].0.is_whitespace() {
-                *flag(&mut chars[from].1) = false;
+                clear(&mut chars[from].1);
                 from += 1;
             }
             let mut to = end;
             while to > from && chars[to - 1].0.is_whitespace() {
-                *flag(&mut chars[to - 1].1) = false;
+                clear(&mut chars[to - 1].1);
                 to -= 1;
             }
         }
@@ -719,7 +998,8 @@ fn expel(runs: &[(String, Marks)]) -> Vec<(String, Marks)> {
 
 /// The runs as tokens, styles opening and closing as a stack: a style that ends while one
 /// opened after it goes on closes that one too, which then opens again. A mention closes
-/// every style, which opens again after it.
+/// every style, which opens again after it. Runs that differ only in what markdown does not
+/// write, such as their colours, are one text.
 fn tokenize(runs: &[Segment]) -> Vec<Token> {
     let kinds: Vec<Vec<Kind>> = runs
         .iter()
@@ -759,7 +1039,10 @@ fn tokenize(runs: &[Segment]) -> Vec<Token> {
             Segment::Text(text, marks) if marks.styles.code => {
                 tokens.push(Token::Code(text.clone()));
             }
-            Segment::Text(text, _) => tokens.push(Token::Text(text.clone())),
+            Segment::Text(text, _) => match tokens.last_mut() {
+                Some(Token::Text(last)) => last.push_str(text),
+                _ => tokens.push(Token::Text(text.clone())),
+            },
             Segment::Mention(mention) => tokens.push(Token::Mention(mention_markdown(mention))),
         }
     }
@@ -794,6 +1077,8 @@ struct Delimiter {
 /// compared with the ones written. CommonMark takes delimiters from the inner end of a run
 /// of them, so a style's extent is taken to the edges of the delimiter runs it starts and
 /// ends in: `***x***` is bold and italic over `x` whichever of the two it reads as outer.
+/// Highlights are not among them: their delimiters, which CommonMark does not know, are
+/// checked as the whole line is.
 fn misread(line: &str, tokens: &[Token], delimiters: &[Delimiter]) -> Vec<usize> {
     if delimiters.is_empty() {
         return Vec::new();
@@ -855,10 +1140,22 @@ fn misread(line: &str, tokens: &[Token], delimiters: &[Delimiter]) -> Vec<usize>
     misread
 }
 
-/// The line's markdown, and where each style's delimiters are in it.
-fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<Delimiter>) {
+/// A line as markdown, with where each style's delimiters are in it, whether any of its text
+/// was written as it is where it is otherwise escaped, and whether any highlight was written
+/// with `==`.
+struct Assembled {
+    line: String,
+    delimiters: Vec<Delimiter>,
+    relaxed: bool,
+    delimits_highlights: bool,
+}
+
+/// The line's markdown, its text written as it is where `relax` lets [`escape`] do so.
+fn assemble(tokens: &[Token], html: &[bool], context: Context, relax: bool) -> Assembled {
     let mut out = String::new();
     let mut delimiters = Vec::new();
+    let mut relaxed = false;
+    let mut delimits_highlights = false;
     let mut open_of: Vec<usize> = vec![0; tokens.len()];
     for (index, token) in tokens.iter().enumerate() {
         if let Token::Open(_, closing) = token
@@ -867,6 +1164,12 @@ fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<D
             *slot = index;
         }
     }
+    // Whether the token at an index is a highlight's `==`.
+    let highlight_delimiter = |index: usize| match tokens.get(index) {
+        Some(Token::Open(Kind::Highlight, _)) => !html[index],
+        Some(Token::Close(Kind::Highlight)) => !html[open_of[index]],
+        _ => false,
+    };
     for (index, token) in tokens.iter().enumerate() {
         match token {
             Token::Text(text) => {
@@ -875,8 +1178,12 @@ fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<D
                     line_start: context.starts_lines && at_start,
                     first: at_start,
                     last: index + 1 == tokens.len(),
+                    eq_before: index > 0 && highlight_delimiter(index - 1),
+                    eq_after: highlight_delimiter(index + 1),
                 };
-                out.push_str(&escape_text(text, edges, context));
+                let (escaped, kept) = escape(text, edges, context, relax);
+                relaxed |= kept;
+                out.push_str(&escaped);
             }
             Token::Code(code) => out.push_str(&code_span(code, context.cell)),
             Token::Mention(markdown) => out.push_str(markdown),
@@ -897,13 +1204,15 @@ fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<D
                 }
                 let start = out.len();
                 out.push_str(&kind.open(as_html));
-                if let (Some(symbol), false) = (kind.delimiter(), as_html) {
-                    delimiters.push(Delimiter {
+                match (kind, kind.delimiter(), as_html) {
+                    (Kind::Highlight, _, false) => delimits_highlights = true,
+                    (_, Some(symbol), false) => delimiters.push(Delimiter {
                         open_token: index,
                         opens: true,
                         range: start..out.len(),
                         symbol: symbol.chars().next().unwrap_or('*'),
-                    });
+                    }),
+                    _ => {}
                 }
             }
             Token::Close(kind) => {
@@ -911,7 +1220,9 @@ fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<D
                 let as_html = html[open];
                 let start = out.len();
                 out.push_str(&kind.close(as_html));
-                if let (Some(symbol), false) = (kind.delimiter(), as_html) {
+                if let (false, Some(symbol), false) =
+                    (*kind == Kind::Highlight, kind.delimiter(), as_html)
+                {
                     delimiters.push(Delimiter {
                         open_token: open,
                         opens: false,
@@ -922,7 +1233,12 @@ fn assemble(tokens: &[Token], html: &[bool], context: Context) -> (String, Vec<D
             }
         }
     }
-    (out, delimiters)
+    Assembled {
+        line: out,
+        delimiters,
+        relaxed,
+        delimits_highlights,
+    }
 }
 
 fn code_span(code: &str, cell: bool) -> String {
@@ -961,14 +1277,34 @@ struct Edges {
     first: bool,
     /// It ends the line.
     last: bool,
+    /// A highlight's `==` comes right before it.
+    eq_before: bool,
+    /// A highlight's `==` comes right after it.
+    eq_after: bool,
 }
 
 /// Text with every character that markdown would read as syntax escaped. Whitespace that
 /// starts or ends the line, which markdown would strip, becomes a character reference.
 fn escape_text(text: &str, edges: Edges, context: Context) -> String {
+    escape(text, edges, context, false).0
+}
+
+/// [`escape_text`], but for the characters [`verbatim`] finds when `relax`, which are written
+/// as they are; and whether there were any.
+fn escape(text: &str, edges: Edges, context: Context, relax: bool) -> (String, bool) {
     let chars: Vec<char> = text.chars().collect();
+    let kept = if relax {
+        verbatim(&chars, edges, context)
+    } else {
+        Vec::new()
+    };
+    let equals = EqualsRuns::of(&chars);
     let mut out = String::with_capacity(text.len());
     for (index, &c) in chars.iter().enumerate() {
+        if kept.get(index).copied().unwrap_or(false) {
+            out.push(c);
+            continue;
+        }
         let before = index.checked_sub(1).map(|i| chars[i]);
         let after = chars.get(index + 1).copied();
         let at_edge = (edges.first && index == 0) || (edges.last && index + 1 == chars.len());
@@ -985,7 +1321,13 @@ fn escape_text(text: &str, edges: Edges, context: Context) -> String {
             }
             '&' => after.is_some_and(|a| a.is_alphanumeric() || a == '#'),
             '|' => context.cell,
-            '#' => context.heading && before.is_none_or(char::is_whitespace),
+            '#' => {
+                context.heading
+                    && before.is_none_or(char::is_whitespace)
+                    && closes_heading(&chars[index..], edges.last)
+            }
+            '$' => context.dollars == Dollars::Guard,
+            '=' => delimits_highlight(&chars, equals.run(index), index, edges),
             _ => false,
         };
         if escape {
@@ -993,19 +1335,207 @@ fn escape_text(text: &str, edges: Edges, context: Context) -> String {
         }
         out.push(c);
     }
+    let relaxed = kept.contains(&true);
     if edges.line_start {
-        escape_line_start(&out)
+        (escape_line_start(&out, edges), relaxed)
     } else {
-        out
+        (out, relaxed)
     }
+}
+
+/// Whether a `#` that starts `rest`, after whitespace in a heading, could close it: it and
+/// the `#` after it are followed by nothing but whitespace to the end of the line.
+fn closes_heading(rest: &[char], last: bool) -> bool {
+    last && rest
+        .iter()
+        .skip_while(|c| **c == '#')
+        .all(|c| c.is_whitespace())
+}
+
+/// The runs of `=` in a text: for each index of one, where its run starts and ends, found in
+/// one pass over the text, so that telling them costs no more than the text's length.
+struct EqualsRuns(Vec<Range<usize>>);
+
+impl EqualsRuns {
+    fn of(chars: &[char]) -> Self {
+        let mut runs = Vec::new();
+        if chars.contains(&'=') {
+            runs.resize(chars.len(), 0..0);
+            let mut start = 0;
+            while start < chars.len() {
+                if chars[start] != '=' {
+                    start += 1;
+                    continue;
+                }
+                let end = start + chars[start..].iter().take_while(|c| **c == '=').count();
+                runs[start..end].fill(start..end);
+                start = end;
+            }
+        }
+        Self(runs)
+    }
+
+    /// The run of `=` the one at `index` is in.
+    fn run(&self, index: usize) -> Range<usize> {
+        self.0.get(index).cloned().unwrap_or(index..index + 1)
+    }
+}
+
+/// Whether the `=` at `index`, in the run of them `run`, must be escaped, so that the only
+/// `==` markdown reads as a highlight's delimiter are those written for one. Only a run of
+/// exactly two `=` can be one, and not between whitespace: the first of such a run is
+/// escaped. A run next to a highlight's delimiter would make a longer run of it, and is
+/// escaped whole.
+fn delimits_highlight(chars: &[char], run: Range<usize>, index: usize, edges: Edges) -> bool {
+    let Range { start, end } = run;
+    if (start == 0 && edges.eq_before) || (end == chars.len() && edges.eq_after) {
+        return true;
+    }
+    let between_whitespace = start
+        .checked_sub(1)
+        .is_some_and(|before| chars[before].is_whitespace())
+        && chars.get(end).is_some_and(|c| c.is_whitespace());
+    end - start == 2 && index == start && !between_whitespace
+}
+
+/// Which characters of a text markdown would read as they are without the escapes
+/// [`escape_text`] gives them: math, `$…$` and `$$…$$` where a `$` could delimit math;
+/// wikilinks, `[[…]]`; and the brackets of a pair, `[…]`, that neither a link's target nor
+/// another pair follows. Each is a guess, which the line it is written in is read back to
+/// confirm.
+fn verbatim(chars: &[char], edges: Edges, context: Context) -> Vec<bool> {
+    let mut kept = vec![false; chars.len()];
+    let mut at = 0;
+    while at < chars.len() {
+        let span = match chars[at] {
+            '$' if context.dollars == Dollars::Guard => math(&chars[at..], context),
+            '[' if chars.get(at + 1) == Some(&'[') => wikilink(&chars[at..], context),
+            '[' => {
+                if let Some(close) = bracket_pair(chars, at, edges) {
+                    kept[at] = true;
+                    kept[close] = true;
+                }
+                None
+            }
+            _ => None,
+        };
+        match span {
+            Some(len) => {
+                kept[at..at + len].fill(true);
+                at += len;
+            }
+            None => at += 1,
+        }
+    }
+    kept
+}
+
+/// The length of the math that starts `rest`, `$…$` or `$$…$$`, as pulldown-cmark's math
+/// extension reads it: no other `$` between its delimiters, and the braces between them
+/// balanced; for inline math, `$…$`, an opening `$` before something other than whitespace
+/// and a closing one after something other than whitespace. Display math, `$$…$$`, may hold
+/// whitespace at its edges, line breaks included. Not in a table cell where it holds a `|`.
+fn math(rest: &[char], context: Context) -> Option<usize> {
+    let display = rest.get(1) == Some(&'$');
+    let open = if display { 2 } else { 1 };
+    if rest
+        .get(open)
+        .is_none_or(|c| !display && c.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let close = (open..rest.len()).find(|&i| rest[i] == '$')?;
+    if display && rest.get(close + 1) != Some(&'$') {
+        return None;
+    }
+    if !display && rest[close - 1].is_ascii_whitespace() {
+        return None;
+    }
+    let content = &rest[open..close];
+    let mut depth: i32 = 0;
+    let mut escaped = false;
+    for &c in content {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            '|' if context.cell => return None,
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(close + open)
+}
+
+/// The length of the wikilink that starts `rest`, `[[…]]`: what is between its brackets, on
+/// one line, with no other `[` before them; a `]` alone may be among it. Not where it holds a
+/// `|` in a table cell, nor a `$` where one could delimit math. The text is read up to the
+/// first `[` or line break at most, so finding the wikilinks of a text reads each of its
+/// characters a bounded number of times.
+fn wikilink(rest: &[char], context: Context) -> Option<usize> {
+    let mut end = 2;
+    loop {
+        match rest.get(end)? {
+            '[' | '\n' => return None,
+            ']' if rest.get(end + 1) == Some(&']') => break,
+            _ => end += 1,
+        }
+    }
+    let content = &rest[2..end];
+    let fits = !content.is_empty()
+        && !content.iter().any(|&c| {
+            (context.cell && c == '|') || (context.dollars == Dollars::Guard && c == '$')
+        });
+    fits.then_some(end + 2)
+}
+
+/// The index of the `]` that closes the `[` at `at`, when the two are a pair markdown reads
+/// as text: no bracket between them, and neither `(` nor `[` after, nor the end of the text
+/// unless the line ends there. At the start of a line, not a task list item's `[ ]` or `[x]`
+/// before whitespace, nor a callout's `[!type]`.
+fn bracket_pair(chars: &[char], at: usize, edges: Edges) -> Option<usize> {
+    let close = (at + 1..chars.len()).find(|&i| matches!(chars[i], '[' | ']'))?;
+    if chars[close] != ']' {
+        return None;
+    }
+    match chars.get(close + 1) {
+        Some('(' | '[') => return None,
+        None if !edges.last => return None,
+        _ => {}
+    }
+    if edges.line_start && at == 0 {
+        let inside = &chars[1..close];
+        let task = matches!(inside, [' ' | 'x' | 'X'])
+            && chars.get(close + 1).is_none_or(|c| c.is_whitespace());
+        let callout = inside.first() == Some(&'!')
+            && CalloutKind::from_type(&inside[1..].iter().collect::<String>()).is_some();
+        if task || callout {
+            return None;
+        }
+    }
+    Some(close)
 }
 
 /// Escapes what would start a block at the start of a line: a heading, a quote, a list item,
 /// a thematic break, a setext underline or a directive.
-fn escape_line_start(text: &str) -> String {
+fn escape_line_start(text: &str, edges: Edges) -> String {
     let first = text.chars().next();
     match first {
-        Some('#' | '>' | '-' | '+' | '=') => return format!("\\{text}"),
+        Some('>' | '-' | '+') => return format!("\\{text}"),
+        Some('#') => {
+            // `#` to `######` before whitespace or the end of the line, not before a word.
+            let rest = text.trim_start_matches('#');
+            if (rest.is_empty() && edges.last) || rest.starts_with([' ', '\t']) {
+                return format!("\\{text}");
+            }
+        }
+        // A line of `=` alone would underline a heading.
+        Some('=') if edges.last && text.chars().all(|c| c == '=') => return format!("\\{text}"),
         Some(':') if text.starts_with(":::") => return format!("\\{text}"),
         _ => {}
     }
