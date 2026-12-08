@@ -177,6 +177,7 @@ mod write;
 pub use parse::{
     MAX_DEPTH, TooDeep, from_markdown, from_markdown_with_embeds, inline_from_markdown,
     try_from_markdown, try_from_markdown_with_embeds, try_from_markdown_with_ids,
+    try_from_markdown_with_ids_and_embeds,
 };
 
 /// The version of the markdown this module reads and writes, which the API tells clients

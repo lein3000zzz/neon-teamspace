@@ -180,17 +180,25 @@ fn paragraph_line(line: String) -> String {
 /// out or moved, or the markdown is written another way. An id named twice names the first of
 /// its blocks.
 pub fn try_from_markdown_with_ids(markdown: &str) -> Result<Document, TooDeep> {
+    try_from_markdown_with_ids_and_embeds(markdown).map(|(document, _)| document)
+}
+
+/// As [`try_from_markdown_with_ids`], with the paragraphs among the blocks that embed a page
+/// by title alone, as [`TitleEmbeds`] says.
+pub fn try_from_markdown_with_ids_and_embeds(
+    markdown: &str,
+) -> Result<(Document, TitleEmbeds), TooDeep> {
     let Read {
         mut document,
         nesting,
+        embeds,
         lines,
-        ..
     } = read(markdown);
     if nesting.lifted {
         return Err(TooDeep);
     }
     name_blocks(&mut document, &lines);
-    Ok(document)
+    Ok((document, embeds))
 }
 
 /// Gives the blocks the ids of the lines naming them, when each line pairs with a block in

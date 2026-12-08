@@ -122,6 +122,8 @@ text. The server never tells of a page its writer may not see.
   sends it again and means it as text escapes it again. A page's markdown sent back unchanged
   with `replace_body` changes nothing but that: a paragraph that is `![[Title]]` alone becomes
   an embed once exactly one page the writer sees has that title.
+- A merge reads its copy so, and its base as it is: a copy that writes the page's embeds as
+  Obsidian does, without `{page:<id>}`, keeps them.
 
 ## Kept as written
 

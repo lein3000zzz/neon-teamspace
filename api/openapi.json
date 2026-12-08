@@ -20509,7 +20509,7 @@
           },
           {
             "type": "object",
-            "description": "Merges a copy of the page into it as it is now: `base` is the markdown with block\nids the copy was made from, as reading gave it, and `markdown` the copy now, with or\nwithout those lines. What the copy changed since `base` applies where the page did\nnot change it meanwhile; a block both changed apart keeps the page's version with the\ncopy's right after it, flagged with a thread of comments. An edit's only operation;\nit needs no `base` revision. Each of `base` and `markdown` holds at most 20000 blocks.",
+            "description": "Merges a copy of the page into it as it is now: `base` is the markdown with block\nids the copy was made from, as reading gave it, and `markdown` the copy now, with or\nwithout those lines. What the copy changed since `base` applies where the page did\nnot change it meanwhile; a block both changed apart keeps the page's version with the\ncopy's right after it, flagged with a thread of comments. A paragraph of `markdown`\nthat is `![[Title]]` alone embeds the page of that title, as the other operations\nread it, so a copy that writes the page's embeds as Obsidian does keeps them. An\nedit's only operation; it needs no `base` revision. Each of `base` and `markdown`\nholds at most 20000 blocks.",
             "required": [
               "base",
               "markdown",

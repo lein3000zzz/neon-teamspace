@@ -29,7 +29,7 @@ use neon_blocks::edit::{Applied, Conflict, Edit, MAX_MERGE_BLOCKS, Merge};
 use neon_blocks::embeds::TitleEmbeds;
 use neon_blocks::markdown::{
     MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown_with_embeds,
-    try_from_markdown_with_ids,
+    try_from_markdown_with_ids_and_embeds,
 };
 use neon_domain::pages::PageKind as DomainPageKind;
 use schemars::JsonSchema;
@@ -150,8 +150,11 @@ pub enum EditOperation {
     /// ids the copy was made from, as reading gave it, and `markdown` the copy now, with or
     /// without those lines. What the copy changed since `base` applies where the page did
     /// not change it meanwhile; a block both changed apart keeps the page's version with the
-    /// copy's right after it, flagged with a thread of comments. An edit's only operation;
-    /// it needs no `base` revision. Each of `base` and `markdown` holds at most 20000 blocks.
+    /// copy's right after it, flagged with a thread of comments. A paragraph of `markdown`
+    /// that is `![[Title]]` alone embeds the page of that title, as the other operations
+    /// read it, so a copy that writes the page's embeds as Obsidian does keeps them. An
+    /// edit's only operation; it needs no `base` revision. Each of `base` and `markdown`
+    /// holds at most 20000 blocks.
     Merge { base: String, markdown: String },
 }
 
@@ -169,10 +172,14 @@ fn too_deep(_: TooDeep) -> ApiError {
     )
 }
 
-/// The blocks of a merge's markdown, with the ids its lines name, refused with
-/// `invalid_input` when they nest too deep or are more than [`MAX_MERGE_BLOCKS`].
-fn read_merged(markdown: &str, what: &str) -> Result<Vec<neon_blocks::Block>, ApiError> {
-    let document = try_from_markdown_with_ids(markdown).map_err(too_deep)?;
+/// The blocks of a merge's markdown, with the ids its lines name and the paragraphs among
+/// them that embed a page by title alone, refused with `invalid_input` when they nest too
+/// deep or are more than [`MAX_MERGE_BLOCKS`].
+fn read_merged(
+    markdown: &str,
+    what: &str,
+) -> Result<(Vec<neon_blocks::Block>, TitleEmbeds), ApiError> {
+    let (document, embeds) = try_from_markdown_with_ids_and_embeds(markdown).map_err(too_deep)?;
     if document.walk().count() > MAX_MERGE_BLOCKS {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -180,7 +187,7 @@ fn read_merged(markdown: &str, what: &str) -> Result<Vec<neon_blocks::Block>, Ap
             format!("a merge's {what} holds at most {MAX_MERGE_BLOCKS} blocks"),
         ));
     }
-    Ok(document.blocks)
+    Ok((document.blocks, embeds))
 }
 
 impl EditOperation {
@@ -212,14 +219,18 @@ impl EditOperation {
                 let (blocks, embeds) = read(&markdown)?;
                 (Edit::ReplaceBody { blocks }, embeds)
             }
-            Self::Merge { base, markdown } => (
-                Edit::Merge(Merge {
-                    base: read_merged(&base, "base")?,
-                    blocks: read_merged(&markdown, "markdown")?,
+            Self::Merge { base, markdown } => {
+                // The copy's embeds by title alone are the pages they name, as other edits
+                // read them; the base is the page as it was read, and stays as it was.
+                let (base, _) = read_merged(&base, "base")?;
+                let (blocks, embeds) = read_merged(&markdown, "markdown")?;
+                let merge = Merge {
+                    base,
+                    blocks,
                     related: false,
-                }),
-                TitleEmbeds::default(),
-            ),
+                };
+                (Edit::Merge(merge), embeds)
+            }
         })
     }
 }

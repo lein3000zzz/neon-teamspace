@@ -471,7 +471,10 @@ is lost, and the server never refuses the edit for what changed meanwhile.
   base's blocks by their ids, and the copy's by their ids where it kept the lines, else by
   what they hold. A block the copy holds that the base does not, it added; one the base holds
   that the copy does not, it deleted; one it holds changed, or elsewhere, it edited or moved.
-  Markdown written another way, such as `*` for bullets or `__bold__`, is no change.
+  Markdown written another way, such as `*` for bullets or `__bold__`, is no change. In the
+  copy, a paragraph that is `![[Title]]` alone embeds the page of that title, as other edits
+  read it, so a copy that writes the page's embeds as Obsidian does, without `{page:<id>}`,
+  keeps them.
 - Each of the copy's changes to a block the page left alone applies. An edited block keeps
   its id and colours, and, while its type stays the same, the comments on the text it keeps.
   The merge rewrites only the text that changed, so whatever someone types elsewhere in the

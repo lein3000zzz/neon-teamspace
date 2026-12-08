@@ -1059,3 +1059,53 @@ async fn a_body_sent_back_unchanged_embeds_a_page_its_title_has_come_to_name(poo
         format!("Intro\n\n{embed}\n\n![[Roadmap]]\n\n{embed}")
     );
 }
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_merged_copy_writing_embeds_by_title_keeps_the_page_s_and_adds_its_own(pool: PgPool) {
+    let state = state(pool).await;
+    let app = router(state.clone(), false);
+    let t = team(&state, &app).await;
+    let ws = &t.workspace;
+    let general = general(&t.ada, ws).await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let create = |title: &str, markdown: &str| json!({"teamspace_id": general, "title": title, "markdown": markdown});
+    let roadmap = id(&t.ada.post(&pages, create("Roadmap", "")).await);
+    let notes = id(&t.ada.post(&pages, create("Notes", "")).await);
+    let created = t
+        .ada
+        .post(&pages, create("Plan", "Intro\n\n![[Roadmap]]"))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let markdown = format!("/api/v1/pages/{}/markdown", id(&created));
+    let read = t.ada.get(&markdown).await;
+    let base = markdown_of(&read).to_owned();
+    assert_eq!(
+        text(&base),
+        format!("Intro\n\n![[Roadmap]]{{page:{roadmap}}}")
+    );
+
+    // The copy writes the page's embed as Obsidian does, and adds one so: the page keeps its
+    // embed, and the new one embeds the page its title names.
+    let merged = t
+        .ada
+        .send(
+            Method::PATCH,
+            &markdown,
+            Some(json!({"operations": [{"op": "merge", "base": base,
+                "markdown": "Intro\n\n![[Roadmap]]\n\n![[notes]]"}]})),
+        )
+        .await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    let result = &merged.body["results"][0];
+    assert_eq!(result["changed"], json!([]), "{result}");
+    assert_eq!(result["removed_ids"], json!([]), "{result}");
+    assert_eq!(
+        result["added"].as_array().map(Vec::len),
+        Some(1),
+        "{result}"
+    );
+    assert_eq!(
+        text(markdown_of(&t.ada.get(&markdown).await)),
+        format!("Intro\n\n![[Roadmap]]{{page:{roadmap}}}\n\n![[Notes]]{{page:{notes}}}")
+    );
+}
