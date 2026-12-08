@@ -58,7 +58,7 @@ use uuid::Uuid;
 
 use crate::attachments::{AttachmentError, AttachmentService, Prepared, shown_files};
 use crate::databases::{DatabaseService, ExportRow};
-use crate::pages::{Location, OutlinePage, PageService, PageView};
+use crate::pages::{Location, MAX_EMBED_TITLES, OutlinePage, PageService, PageView};
 use crate::ratelimit::{Bucket, MemoryLimiter, RateLimiter};
 use crate::sync::SyncService;
 use write::ZipExport;
@@ -379,7 +379,7 @@ impl TransferService {
             let work = async {
                 let bytes = upload.bytes.clone();
                 let read_limits = limits.clone();
-                let (mut contents, parsed) = blocking(&hold, move || {
+                let (mut contents, parsed, titles) = blocking(&hold, move || {
                     let mut contents = archive::read(&upload, &read_limits, deadline)?;
                     let parsed = convert::parse(std::mem::take(&mut contents.entries), deadline)?;
                     if convert::nodes(&parsed) > read_limits.max_nodes {
@@ -390,19 +390,19 @@ impl TransferService {
                             read_limits.max_nodes
                         )));
                     }
-                    Ok((contents, parsed))
+                    let titles = convert::embed_titles(&parsed, MAX_EMBED_TITLES);
+                    Ok((contents, parsed, titles))
                 })
                 .await?;
-                let mut parsed = parsed;
-                let titles = convert::embed_titles(&parsed);
-                if !titles.is_empty() {
-                    let found = self
-                        .inner
-                        .pages
-                        .embedded_pages(&ticket.principal, ticket.workspace_id, &titles)
-                        .await?;
-                    convert::resolve_embeds(&mut parsed, &found);
-                }
+                let found = match titles.is_empty() {
+                    true => HashMap::new(),
+                    false => {
+                        self.inner
+                            .pages
+                            .embedded_pages(&ticket.principal, ticket.workspace_id, &titles)
+                            .await?
+                    }
+                };
                 let links = convert::links(&parsed, &contents.files);
                 let prepared = self
                     .import_files(&ticket, &bytes, &mut contents, links, deadline, &hold)
@@ -413,6 +413,8 @@ impl TransferService {
                     .collect();
                 let imported = async {
                     let pages = blocking(&hold, move || {
+                        let mut parsed = parsed;
+                        convert::resolve_embeds(&mut parsed, &found);
                         convert::finish(parsed, &made, sizes, deadline)
                     })
                     .await?;

@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use neon_app::pages::{Location, NewPage, PageError};
+use neon_app::pages::{Location, MAX_EMBED_TITLES, NewPage, PageError};
 use neon_app::ratelimit::{Bucket, Limited, MemoryLimiter, RateLimiter};
 use neon_app::sync::{
     CloseReason, Connection, ContentError, Ending, Limits, Next, SyncService, access_feed,
@@ -1637,45 +1637,71 @@ async fn an_append_to_a_page_deleted_as_it_is_logged_is_not_found(pool: PgPool) 
     sync.shutdown().await;
 }
 
+/// The workspace of the team's page.
+async fn workspace_of(t: &Team) -> Uuid {
+    t.h.pages
+        .page(&t.ada, t.page)
+        .await
+        .expect("read")
+        .page
+        .workspace_id
+}
+
+/// Ada's page of `title` at `location`.
+async fn titled(t: &Team, location: Location, title: &str) -> Uuid {
+    t.h.pages
+        .create_page(
+            &t.ada,
+            workspace_of(t).await,
+            location,
+            Placement::Last,
+            NewPage {
+                title: title.to_owned(),
+                ..NewPage::default()
+            },
+        )
+        .await
+        .expect("created")
+        .page
+        .id
+}
+
+fn embed_of(page: Uuid, title: &str) -> neon_blocks::BlockKind {
+    neon_blocks::BlockKind::Embed {
+        props: neon_blocks::EmbedProps {
+            page_id: page.to_string(),
+            title: title.to_owned(),
+        },
+    }
+}
+
+fn kinds(document: &neon_blocks::Document) -> Vec<neon_blocks::BlockKind> {
+    document
+        .blocks
+        .iter()
+        .map(|block| block.kind.clone())
+        .collect()
+}
+
+/// How many times pages were looked up by the titles embeds name.
+fn title_lookups(metrics: &mut Metrics) -> u64 {
+    metrics.counted(
+        "neon_pages_operations_total",
+        &[("operation", "embedded_pages")],
+    )
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer_sees(
     pool: PgPool,
 ) {
     let t = team(pool).await;
     let sync = t.sync(quick());
-    let workspace =
-        t.h.pages
-            .page(&t.ada, t.page)
-            .await
-            .expect("read")
-            .page
-            .workspace_id;
-    let page = |location: Location, title: &str| {
-        let h = &t.h;
-        let ada = &t.ada;
-        let title = title.to_owned();
-        async move {
-            h.pages
-                .create_page(
-                    ada,
-                    workspace,
-                    location,
-                    Placement::Last,
-                    NewPage {
-                        title,
-                        ..NewPage::default()
-                    },
-                )
-                .await
-                .expect("created")
-                .page
-        }
-    };
-    let roadmap = page(Location::Under(t.page), "Roadmap").await;
-    page(Location::Under(t.page), "Twice").await;
-    page(Location::Under(t.page), "twice").await;
+    let roadmap = titled(&t, Location::Under(t.page), "Roadmap").await;
+    titled(&t, Location::Under(t.page), "Twice").await;
+    titled(&t, Location::Under(t.page), "twice").await;
     // Ada's own private page, which Dee may not see.
-    page(Location::Private, "Secret").await;
+    titled(&t, Location::Private, "Secret").await;
 
     sync.edit(
         &t.dee,
@@ -1689,20 +1715,10 @@ async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer
     .await
     .expect("edited");
     let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
-    let embed = neon_blocks::BlockKind::Embed {
-        props: neon_blocks::EmbedProps {
-            page_id: roadmap.id.to_string(),
-            title: "Roadmap".to_owned(),
-        },
-    };
-    let kinds: Vec<_> = document
-        .blocks
-        .iter()
-        .map(|block| block.kind.clone())
-        .collect();
+    let embed = embed_of(roadmap, "Roadmap");
     let text = |text: &str| Block::paragraph(text).kind;
     assert_eq!(
-        kinds,
+        kinds(&document),
         [
             embed.clone(),
             embed,
@@ -1712,5 +1728,103 @@ async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer
             text("Text ![[Roadmap]]"),
         ]
     );
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_titles_of_all_an_edits_parts_are_looked_up_together_up_to_the_most(pool: PgPool) {
+    let recorder = DebuggingRecorder::new();
+    let mut metrics = Metrics::new(recorder.snapshotter());
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let mut pages = Vec::new();
+    for n in 0..=MAX_EMBED_TITLES {
+        pages.push(titled(&t, Location::Under(t.page), &format!("Page {n}")).await);
+    }
+    let first: Vec<String> = (0..MAX_EMBED_TITLES)
+        .map(|n| format!("![[Page {n}]]"))
+        .collect();
+    let mut edits = append(&first.join("\n\n"));
+    // The title past the most stays text; one looked up already, in another case, does not.
+    edits.extend(append(&format!(
+        "![[Page {MAX_EMBED_TITLES}]]\n\n![[PAGE 0]]"
+    )));
+    let before = title_lookups(&mut metrics);
+    sync.edit(&t.dee, t.page, edits, None)
+        .await
+        .expect("edited");
+    assert_eq!(title_lookups(&mut metrics) - before, 1);
+
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    let mut expected: Vec<_> = (0..MAX_EMBED_TITLES)
+        .map(|n| embed_of(pages[n], &format!("Page {n}")))
+        .collect();
+    expected.push(Block::paragraph(format!("![[Page {MAX_EMBED_TITLES}]]")).kind);
+    expected.push(embed_of(pages[0], "Page 0"));
+    assert_eq!(kinds(&document), expected);
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_new_page_looks_titles_up_only_for_one_who_may_make_it(pool: PgPool) {
+    let recorder = DebuggingRecorder::new();
+    let mut metrics = Metrics::new(recorder.snapshotter());
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let workspace = workspace_of(&t).await;
+    let roadmap = titled(&t, Location::Under(t.page), "Roadmap").await;
+    let outsider = t.h.person("out@example.com").await;
+    let document = from_markdown("![[Roadmap]]\n");
+    let make = |who: &Principal, content| {
+        let pages = &t.h.pages;
+        let who = who.clone();
+        async move {
+            pages
+                .create_page(
+                    &who,
+                    workspace,
+                    Location::Under(t.page),
+                    Placement::Last,
+                    NewPage {
+                        title: "New".to_owned(),
+                        content,
+                        ..NewPage::default()
+                    },
+                )
+                .await
+        }
+    };
+
+    // Someone outside the workspace: nothing is looked up, and making the page is refused
+    // as it is without the embed.
+    let before = title_lookups(&mut metrics);
+    let content = sync
+        .new_page_content(
+            &outsider,
+            workspace,
+            Location::Under(t.page),
+            document.clone(),
+        )
+        .await
+        .expect("content");
+    assert_eq!(title_lookups(&mut metrics), before);
+    let kept = content.as_ref().map(|content| kinds(&content.document));
+    assert_eq!(kept, Some(vec![Block::paragraph("![[Roadmap]]").kind]));
+    let refused = make(&outsider, content).await.expect_err("refused");
+    let plain = make(&outsider, None).await.expect_err("refused");
+    assert_eq!(refused.to_string(), plain.to_string());
+    assert!(matches!(refused, PageError::NotFound(_)), "{refused:?}");
+
+    // A member who may make it there: the embed names the page.
+    let content = sync
+        .new_page_content(&t.dee, workspace, Location::Under(t.page), document)
+        .await
+        .expect("content");
+    assert_eq!(title_lookups(&mut metrics), before + 1);
+    let made = content.as_ref().map(|content| kinds(&content.document));
+    assert_eq!(made, Some(vec![embed_of(roadmap, "Roadmap")]));
+    make(&t.dee, content).await.expect("made");
     sync.shutdown().await;
 }

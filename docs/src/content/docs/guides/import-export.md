@@ -17,9 +17,9 @@ The markdown is [Neon markdown](/docs/reference/markdown/): GitHub's, with a sma
 for toggles, media blocks and databases, and Obsidian's callouts, highlights and embedded
 pages. An embedded page is `![[Title]]{page:<id>}`, which imports back as the same embed. A
 note's `![[Title]]` alone imports as an embed of the one page of that title you see in the
-workspace before the import, and as text otherwise. Some things a page holds have no markdown,
-such as colours, and an export leaves them out; [Page
-documents](/docs/architecture/documents/#what-markdown-loses) lists them.
+workspace before the import, of the first 100 titles the import names, and as text otherwise.
+Some things a page holds have no markdown, such as colours, and an export leaves them out;
+[Page documents](/docs/architecture/documents/#what-markdown-loses) lists them.
 
 ## In the web app
 

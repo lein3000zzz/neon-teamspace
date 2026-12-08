@@ -112,6 +112,9 @@ the one page out of the trash with that title, its case aside, that the writer m
 workspace. With none, or several, it stays the text it is, and so does `![[Title]]` among other
 text. The server never tells of a page its writer may not see.
 
+One write looks up at most 100 titles, those it names first: all the operations of an edit
+together, a new page, or all the files of an import. Past them, `![[Title]]` stays text.
+
 ## Kept as written
 
 These are text in Neon, kept exactly as they were written, backslashes included, and written

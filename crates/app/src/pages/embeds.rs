@@ -1,12 +1,14 @@
 //! Pages embedded by title alone, `![[Title]]` as Obsidian writes it: markdown sent to the API
-//! or over MCP, or imported, reads such a line as a paragraph of its text, and the page of that
-//! title becomes what it embeds, when exactly one page out of the trash the caller may see in
-//! the workspace has it, its case aside. Any other stays the text it is, so a title that names
-//! no page, or several, or only pages the caller may not see, tells nothing of them.
+//! or over MCP, or imported, reads such a paragraph as its text, and the page of that title
+//! becomes what it embeds, when exactly one page out of the trash the caller may see in the
+//! workspace has it, its case aside. Any other stays the text it is, so a title that names no
+//! page, or several, or only pages the caller may not see, tells nothing of them. One write,
+//! an edit of however many parts, a new page or an import, looks up at most
+//! [`MAX_EMBED_TITLES`] titles, in one query, and only for a member of the workspace.
 
 use std::collections::HashMap;
 
-use neon_blocks::embeds::{embed_titles, resolve_embeds};
+use neon_blocks::embeds::{Titles, embed_titles, key, resolve_embeds};
 use neon_blocks::{Block, EmbedProps};
 use neon_domain::auth::Principal;
 use neon_domain::workspaces::WorkspaceRole;
@@ -19,33 +21,43 @@ use crate::standing::Standing;
 /// The most titles one write or import resolves; past them, a title stays text.
 pub const MAX_EMBED_TITLES: usize = 100;
 
-/// How many pages of a title are looked at: two tell that it is not one alone.
+/// How many pages of a title are looked at. A title with this many the caller may see,
+/// or more, names no page alone: as the rules may hide some of them, it stays text.
 const CANDIDATES: i64 = 8;
 
 impl PageService {
-    /// Turns each paragraph of `blocks` that embeds a page by title alone into an embed of
-    /// the page of that title in the workspace, as the module docs say, and tells how many it
-    /// turned. Nothing is read when no block embeds a page so.
+    /// Turns each paragraph of `writes`, the blocks one write holds, that embeds a page by
+    /// title alone into an embed of the page of that title in the workspace, as the module
+    /// docs say, and tells how many it turned. The titles of all of them are looked up
+    /// together, the first [`MAX_EMBED_TITLES`] of them; nothing is read when there are none.
     pub async fn resolve_embeds(
         &self,
         principal: &Principal,
         workspace_id: Uuid,
-        blocks: &mut [Block],
+        writes: &mut [&mut [Block]],
     ) -> Result<usize, PageError> {
-        let titles = embed_titles(blocks);
+        let mut titles = Titles::new(MAX_EMBED_TITLES);
+        for blocks in writes.iter() {
+            embed_titles(blocks, &mut titles);
+        }
         if titles.is_empty() {
             return Ok(0);
         }
         let pages = self
-            .embedded_pages(principal, workspace_id, &titles)
+            .embedded_pages(principal, workspace_id, titles.as_slice())
             .await?;
-        Ok(resolve_embeds(blocks, &mut |title| {
-            pages.get(&title.to_lowercase()).cloned()
-        }))
+        if pages.is_empty() {
+            return Ok(0);
+        }
+        Ok(writes
+            .iter_mut()
+            .map(|blocks| resolve_embeds(blocks, &mut |title| pages.get(&key(title)).cloned()))
+            .sum())
     }
 
     /// The page each of `titles`, the first [`MAX_EMBED_TITLES`] of them, names alone in the
-    /// workspace, as the module docs say, by the title in lower case.
+    /// workspace, as the module docs say, by the title's [`key`]. Nothing for a principal who
+    /// is not in the workspace, whose title is not even looked up.
     pub async fn embedded_pages(
         &self,
         principal: &Principal,
@@ -54,41 +66,51 @@ impl PageService {
     ) -> Result<HashMap<String, EmbedProps>, PageError> {
         self.observe("embedded_pages", async {
             let mut found = HashMap::new();
-            if !principal.reaches(workspace_id) {
+            let mut keys = Titles::new(MAX_EMBED_TITLES);
+            for title in titles {
+                if keys.is_full() {
+                    break;
+                }
+                keys.add(title);
+            }
+            if keys.is_empty() || !principal.reaches(workspace_id) {
                 return Ok(found);
             }
             let mut conn = self.pool().acquire().await?;
             let standing = Standing::read(&mut conn, principal, workspace_id).await?;
-            let guest = standing.role() == Some(WorkspaceRole::Guest);
-            for title in titles.iter().take(MAX_EMBED_TITLES) {
-                let key = title.to_lowercase();
-                if found.contains_key(&key) {
-                    continue;
+            let Some(role) = standing.role() else {
+                return Ok(found);
+            };
+            let rows = repo::titled_any_of_for(
+                &mut *conn,
+                workspace_id,
+                principal.user.id,
+                role == WorkspaceRole::Guest,
+                keys.as_slice(),
+                CANDIDATES,
+            )
+            .await?;
+            let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+            let seen = Facts::read(&mut conn, principal, &ids)
+                .await?
+                .seen(principal)?;
+            // For each title, how many pages have it, and those the principal sees.
+            let mut by_title: HashMap<&str, (i64, Vec<EmbedProps>)> = HashMap::new();
+            for (id, title) in &rows {
+                let (count, pages) = by_title.entry(title.as_str()).or_default();
+                *count += 1;
+                if let Some(Some(view)) = seen.get(id)
+                    && !view.page.is_trashed()
+                {
+                    pages.push(EmbedProps {
+                        page_id: view.page.id.to_string(),
+                        title: view.page.title.clone(),
+                    });
                 }
-                let ids = repo::titled_exactly_for(
-                    &mut *conn,
-                    workspace_id,
-                    principal.user.id,
-                    guest,
-                    title,
-                    CANDIDATES,
-                )
-                .await?;
-                let seen = Facts::read(&mut conn, principal, &ids)
-                    .await?
-                    .seen(principal)?;
-                let mut pages = ids
-                    .iter()
-                    .filter_map(|id| seen.get(id).cloned().flatten())
-                    .filter(|view| !view.page.is_trashed());
-                if let (Some(view), None) = (pages.next(), pages.next()) {
-                    found.insert(
-                        key,
-                        EmbedProps {
-                            page_id: view.page.id.to_string(),
-                            title: view.page.title,
-                        },
-                    );
+            }
+            for (title, (count, mut pages)) in by_title {
+                if count < CANDIDATES && pages.len() == 1 {
+                    found.insert(title.to_owned(), pages.remove(0));
                 }
             }
             Ok(found)

@@ -281,8 +281,9 @@ pub(super) async fn get_markdown(
                    are refused, as they would remove what was added or changed since. Editing \
                    needs edit access to the page, out of the trash. A paragraph that is \
                    `![[Title]]` alone embeds the one page of that title out of the trash the \
-                   caller sees in the workspace, its case aside, and stays text otherwise. A \
-                   page holds at most 16 MiB. Each user has 100 edits at once, through this \
+                   caller sees in the workspace, its case aside, of the first 100 titles the \
+                   operations name together, and stays text otherwise. A page holds at most \
+                   16 MiB. Each user has 100 edits at once, through this \
                    route and MCP together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,

@@ -325,7 +325,8 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       token reads. Upload one with POST /api/v1/pages/{id}/files. A callout is \
                       a quote opening `> [!kind] Title`, a highlight `==text==`, and another \
                       page shown in this one `![[Title]]{page:<id>}`; written `![[Title]]` \
-                      alone, it shows the one page of that title you see. A database \
+                      alone, it shows the one page of that title you see, of the first 100 \
+                      titles a write names. A database \
                       itself has no body: use get_database and query_database. With \
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
@@ -1585,6 +1586,7 @@ async fn create_page(
     given: CreatePageArguments,
 ) -> Result<Json, ToolError> {
     let at = location(given.parent_id, given.teamspace_id, given.private)?;
+    let markdown = given.markdown.as_deref().map(read_markdown).transpose()?;
     let workspace_id = new_page_workspace(
         s,
         principal,
@@ -1593,15 +1595,12 @@ async fn create_page(
         given.teamspace_id,
     )
     .await?;
-    let content = match &given.markdown {
-        Some(markdown) => {
-            let mut document = read_markdown(markdown)?;
-            s.pages
-                .resolve_embeds(principal, workspace_id, &mut document.blocks)
-                .await
-                .map_err(refused)?;
-            s.sync.first_snapshot(&document).await.map_err(refused)?
-        }
+    let content = match markdown {
+        Some(document) => s
+            .sync
+            .new_page_content(principal, workspace_id, at, document)
+            .await
+            .map_err(refused)?,
         None => None,
     };
     let new = NewPage {

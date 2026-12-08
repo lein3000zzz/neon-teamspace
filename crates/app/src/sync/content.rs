@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit, EditError};
+use neon_blocks::embeds::{Titles, embed_titles};
 use neon_blocks::markdown::to_markdown_with_ids;
+use neon_blocks::{Block, Document};
 use neon_domain::auth::Principal;
 use neon_domain::pages::{PageAccess, PageKind};
 use neon_observability::errors::{mark_expected, record_unexpected};
@@ -34,7 +35,7 @@ use yrs::sync::{Message, SyncMessage};
 
 use super::document::{Command, Made, Unedited};
 use super::{CloseReason, JOIN_ATTEMPTS, LoadError, SyncService, protocol};
-use crate::pages::{ImportedContent, PageError, PageView};
+use crate::pages::{ImportedContent, Location, PageError, PageView};
 use crate::ratelimit::Bucket;
 
 /// The most parts one edit has.
@@ -178,7 +179,9 @@ impl SyncService {
     /// one is given; edits that may remove blocks need it. They count as the principal's
     /// change of the page, and against their rate of edits. A paragraph of theirs that
     /// embeds a page by title alone, `![[Title]]`, embeds the page of that title the
-    /// principal sees: see [`PageService::resolve_embeds`](crate::pages::PageService::resolve_embeds).
+    /// principal sees, the titles of all the edits looked up together, at most
+    /// [`MAX_EMBED_TITLES`](crate::pages::MAX_EMBED_TITLES) of them: see
+    /// [`PageService::resolve_embeds`](crate::pages::PageService::resolve_embeds).
     pub async fn edit(
         &self,
         principal: &Principal,
@@ -200,12 +203,16 @@ impl SyncService {
                 .within_nodes(nodes)
                 .map_err(ContentError::TooManyNodes)?;
             let view = self.editable(principal, page_id).await?;
-            for blocks in edits.iter_mut().filter_map(Edit::blocks_mut) {
-                self.inner
-                    .pages
-                    .resolve_embeds(principal, view.page.workspace_id, blocks)
-                    .await?;
-            }
+            let mut writes: Vec<&mut [Block]> = edits
+                .iter_mut()
+                .filter_map(Edit::blocks_mut)
+                .map(Vec::as_mut_slice)
+                .collect();
+            self.inner
+                .pages
+                .resolve_embeds(principal, view.page.workspace_id, &mut writes)
+                .await?;
+            drop(writes);
             let parts: Vec<&'static str> = edits.iter().map(Edit::name).collect();
             let made = self
                 .apply(
@@ -355,6 +362,43 @@ impl SyncService {
             });
         }
         Err(ContentError::Unavailable(CloseReason::ServerError))
+    }
+
+    /// The first snapshot of a page the principal makes at `location` in the workspace,
+    /// holding `document`, as [`first_snapshot`](Self::first_snapshot) makes it: each
+    /// paragraph of it that embeds a page by title alone embeds the page of its title the
+    /// principal sees, as an edit's does. That is looked up only once the blocks are within the most
+    /// written at once, and only when the principal may make a page there: otherwise making
+    /// it is refused anyway, as it would be without them.
+    pub async fn new_page_content(
+        &self,
+        principal: &Principal,
+        workspace_id: Uuid,
+        location: Location,
+        mut document: Document,
+    ) -> Result<Option<ImportedContent>, ContentError> {
+        self.inner
+            .within_nodes(document.nodes())
+            .map_err(ContentError::TooManyNodes)?;
+        let mut titles = Titles::new(1);
+        embed_titles(&document.blocks, &mut titles);
+        if !titles.is_empty()
+            && self
+                .inner
+                .pages
+                .may_create(principal, workspace_id, location)
+                .await?
+        {
+            self.inner
+                .pages
+                .resolve_embeds(
+                    principal,
+                    workspace_id,
+                    &mut [document.blocks.as_mut_slice()],
+                )
+                .await?;
+        }
+        self.first_snapshot(&document).await
     }
 
     /// The first snapshot of a new page's document, holding `document`: `None` for no

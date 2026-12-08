@@ -7,6 +7,7 @@
 //! matter at the very top of a file, as static site generators and note apps write, is
 //! left out.
 
+use neon_blocks::embeds::{Titles, key};
 use neon_blocks::markdown::{from_markdown, to_markdown};
 use neon_blocks::{
     Block, BlockKind, Document, EmbedProps, HeadingProps, Inline, TableCell, TableContent,
@@ -66,29 +67,27 @@ fn parse_entry(entry: Entry, deadline: Deadline) -> Result<Parsed, TransferError
     })
 }
 
-/// The titles the pages' blocks embed pages by alone, `![[Title]]`, each once, in the order
-/// they first come.
-pub(super) fn embed_titles(pages: &[Parsed]) -> Vec<String> {
-    let mut titles: Vec<String> = Vec::new();
+/// The titles the pages' blocks embed pages by alone, `![[Title]]`, each once, its case
+/// aside, in the order they first come: at most `max`.
+pub(super) fn embed_titles(pages: &[Parsed], max: usize) -> Vec<String> {
+    let mut titles = Titles::new(max);
     preorder(pages, &mut |page| {
-        if let Some(document) = &page.document {
-            for title in neon_blocks::embeds::embed_titles(&document.blocks) {
-                if !titles.contains(&title) {
-                    titles.push(title);
-                }
-            }
+        if let Some(document) = &page.document
+            && !titles.is_full()
+        {
+            neon_blocks::embeds::embed_titles(&document.blocks, &mut titles);
         }
     });
-    titles
+    titles.as_slice().to_vec()
 }
 
 /// Turns each paragraph of the pages that embeds a page by title alone into an embed of the
-/// page `found` has for the title in lower case, when it has one.
+/// page `found` has for the title's [`key`], when it has one.
 pub(super) fn resolve_embeds(pages: &mut [Parsed], found: &HashMap<String, EmbedProps>) {
     for page in pages {
         if let Some(document) = &mut page.document {
             neon_blocks::embeds::resolve_embeds(&mut document.blocks, &mut |title| {
-                found.get(&title.to_lowercase()).cloned()
+                found.get(&key(title)).cloned()
             });
         }
         resolve_embeds(&mut page.children, found);
@@ -523,6 +522,39 @@ mod tests {
         }
         clear(&mut document.blocks);
         document
+    }
+
+    #[test]
+    fn an_import_names_each_title_its_embeds_have_once_up_to_the_most() {
+        let many: String = (0..2_000)
+            .map(|n| format!("![[Title {}]]\n\n", n % 300))
+            .collect();
+        let parsed = parse(
+            vec![
+                entry(
+                    "First",
+                    Some("![[Roadmap]]\n\n![[Plan|the plan]]\n"),
+                    Vec::new(),
+                ),
+                entry(
+                    "Folder",
+                    None,
+                    vec![entry(
+                        "Second",
+                        Some("- ![[ROADMAP]]\n\n![[Notes]]\n"),
+                        Vec::new(),
+                    )],
+                ),
+                entry("Many", Some(&many), Vec::new()),
+            ],
+            Deadline::after(Duration::from_secs(60)),
+        )
+        .expect("parsed");
+        assert_eq!(embed_titles(&parsed, 3), ["roadmap", "plan", "notes"]);
+        let titles = embed_titles(&parsed, 100);
+        assert_eq!(titles.len(), 100);
+        assert_eq!(titles[3..5], ["title 0", "title 1"]);
+        assert_eq!(titles[99], "title 96");
     }
 
     #[test]
