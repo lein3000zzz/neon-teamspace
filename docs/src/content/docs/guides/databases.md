@@ -153,8 +153,10 @@ did, and `last_edited_at` the later of the two. `content_seq` is the number of i
 latest change, as [the listing of every page](/docs/guides/pages/#listing-every-page) and the
 page trees give it: it grows whenever the body changes, and only then, so a client that kept
 it knows whether to read the body again. A change to the database's properties that
-rewrites values, as a new type, deleted options, a deleted property or a new unique id prefix
-do, moves neither, so a client that keeps rows reads them again when the properties change.
+rewrites values, as a new type, deleted options or a deleted property do, moves the
+`updated_at` of the rows it rewrote. A new unique id prefix changes every row's unique id and
+moves none, so a client that keeps rows reads them again when the database's `updated_at`
+moves, as it does with every change to its properties and views.
 A row read or changed on its own also has its [etags](#values-someone-changed-meanwhile),
 which tell which values changed. `GET /api/v1/rows/{id}` reads one.
 

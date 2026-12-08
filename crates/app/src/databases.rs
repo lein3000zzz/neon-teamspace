@@ -117,15 +117,16 @@ pub struct RowView {
     pub created_by: Option<Uuid>,
     /// When its title, values, icon, place, cover, font, width or body last changed: the
     /// later of `updated_at` and `content_updated_at`. Like `updated_at`, it does not move
-    /// when a change to the database's properties rewrites values.
+    /// with a new unique id prefix.
     pub last_edited_at: OffsetDateTime,
     pub last_edited_by: Option<Uuid>,
     /// When the row last changed through itself or its page: its title, values, icon,
-    /// place, cover, font or width. A change to the database's properties that rewrites
-    /// values, as a new type, deleted options, a deleted property or a new unique id prefix
-    /// do, does not move it: read the rows again when the properties change, and compare
-    /// `etags` to find which values did. A body edit moves `content_updated_at` instead, and
-    /// with it a last edited time property's value.
+    /// place, cover, font or width, and its values rewritten by a change to the database's
+    /// properties, as a new type, deleted options or a deleted property rewrite them. A new
+    /// unique id prefix, which changes every row's unique id, does not move it: read the
+    /// rows again when the database's `updated_at` moves, and compare `etags` to find which
+    /// values changed. A body edit moves `content_updated_at` instead, and with it a last
+    /// edited time property's value.
     pub updated_at: OffsetDateTime,
     /// When its body last changed.
     pub content_updated_at: OffsetDateTime,

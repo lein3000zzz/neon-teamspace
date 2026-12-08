@@ -23854,7 +23854,7 @@
           "last_edited_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When its title, values, icon, place, cover, font, width or body last changed: the\nlater of `updated_at` and `content_updated_at`. Like `updated_at`, it does not move\nwhen a change to the database's properties rewrites values."
+            "description": "When its title, values, icon, place, cover, font, width or body last changed: the\nlater of `updated_at` and `content_updated_at`. Like `updated_at`, it does not move\nwith a new unique id prefix."
           },
           "last_edited_by": {
             "type": [
@@ -23891,7 +23891,7 @@
           "updated_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the row last changed through itself or its page: its title, values, icon,\nplace, cover, font or width. A change to the database's properties that rewrites\nvalues, as a new type, deleted options, a deleted property or a new unique id prefix\ndo, does not move it: read the rows again when the properties change, and compare\n`etags` to find which values did. A body edit moves `content_updated_at` instead, and\nwith it a last edited time property's value."
+            "description": "When the row last changed through itself or its page: its title, values, icon,\nplace, cover, font or width, and its values rewritten by a change to the database's\nproperties, as a new type, deleted options or a deleted property rewrite them. A new\nunique id prefix, which changes every row's unique id, does not move it: read the\nrows again when the database's `updated_at` moves, and compare `etags` to find which\nvalues changed. A body edit moves `content_updated_at` instead, and with it a last\nedited time property's value."
           },
           "values": {
             "type": "object",
