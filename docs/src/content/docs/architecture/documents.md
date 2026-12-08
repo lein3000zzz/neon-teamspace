@@ -393,7 +393,8 @@ The crate also edits a page's Yjs document in place, for the server's tools. Its
   order, stays, with its id, colours and whatever is typed in it. Blocks compare as markdown
   shows them: the children of a paragraph and the other blocks markdown cannot nest under
   compare one by one after it, and stay while it does. So the body read with its ids and
-  sent back unchanged changes nothing;
+  sent back unchanged changes nothing. The server reads `![[Title]]` alone before the crate
+  edits, so through it such a paragraph may become an embed once its title names a page;
 - restoring a version of the page, which makes the page hold exactly the version's blocks,
   ids, props and nesting included. Each level is matched with the version's by the blocks'
   ids, a longest common sequence of them, and blocks without ids by what they hold. A block

@@ -376,7 +376,8 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       open sees it at once, and what they type meanwhile stays. Operations: \
                       append, insert_after a block, replace_range of sibling blocks (empty \
                       markdown removes them), find_replace of text within one line (once, unless \
-                      all), replace_body (blocks that stay the same are kept). Blocks are named \
+                      all), replace_body (blocks that stay the same are kept, but that a \
+                      `![[Title]]` alone may now embed the page of that title). Blocks are named \
                       by the ids read_page shows; markdown nests at most 32 levels deep. \
                       replace_range and replace_body need base, the revision read_page gave: \
                       people may edit the page meanwhile, and once it changed they are refused \

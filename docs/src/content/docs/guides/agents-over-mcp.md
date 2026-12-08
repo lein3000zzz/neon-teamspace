@@ -368,7 +368,7 @@ merges with it and stays where they typed it, unless the operation removes that 
 | `insert_after` | `block_id`, `markdown` | Adds the blocks right after the block, beside it under the same block. |
 | `replace_range` | `from`, `to`, `markdown` | Replaces the blocks from `from` to `to`, siblings in order, both included; `to` is `from` unless set. Empty `markdown` removes them. |
 | `find_replace` | `find`, `replace`, `all` | Replaces the text, in every block's text, table cells and code included. |
-| `replace_body` | `markdown` | Replaces every block, but those that come out the same, which stay with their ids. The markdown `read_page` gave, sent back unchanged, changes nothing. |
+| `replace_body` | `markdown` | Replaces every block, but those that come out the same, which stay with their ids. The markdown `read_page` gave, sent back unchanged, changes nothing, but that a paragraph that is `![[Title]]` alone becomes an embed once exactly one page the agent sees has that title. |
 
 `find_replace` matches the text exactly, character for character, case included, and within
 one line, so neither `find` nor `replace` may hold a line break. The replacement takes the
