@@ -19,10 +19,11 @@ API, MCP, imports and exports speak. Beside them comes what a program needs to k
 of a workspace in step, such as an Obsidian plugin that mirrors workspaces into a vault: a
 listing of the pages changed since it last looked, requests it can send again safely, a
 merge of a page's edited copy, and row values changed only while they are as it read them.
-The release also moves serde_json past three advisories, one of which let anyone signed in
-make the server abort, so upgrade soon. It adds three migrations, so going back to 0.2.2
-takes the backup taken before. For most instances on 0.2.2, the upgrade is one click, after
-which everyone with a page open reloads it.
+The release also moves serde_json past three advisories, one of which let anyone signed in,
+any API or OAuth token and anyone holding an incoming webhook's address make the server
+abort, so upgrade soon. It adds three migrations, so going back to 0.2.2 takes the backup
+taken before. For most instances on 0.2.2, the upgrade is one click, after which everyone
+with a page open reloads it.
 
 ### Breaking changes
 
@@ -40,9 +41,10 @@ markdown:
   ends the same way, until the tab is reloaded. What someone typed in such a page while the
   server restarted, which 0.2.2 keeps and sends once the server is back, is never saved, and
   the reload drops it. So ask people to stop typing before the update and to reload after
-  it. From 0.2.3 on, the web app loads the page again by itself when this happens. A program
-  that opens a page's live document with an API or OAuth token is not turned away: if its
-  editor lacks the `callout` and `embed` blocks, which
+  it. In the desktop apps, **View > Reload** does it; on a phone or tablet, closing the app
+  and opening it again does. From 0.2.3 on, the web app loads the page again by itself when
+  this happens. A program that opens a page's live document with an API or OAuth token is
+  not turned away: if its editor lacks the `callout` and `embed` blocks, which
   [Page documents](https://neon.lein3000.dev/docs/architecture/documents/#block-types) lists,
   it deletes them too, as y-prosemirror deletes what its schema lacks. (#93)
 - The markdown the API, MCP and imports read is now
@@ -68,9 +70,9 @@ markdown:
   which is 2. (#93)
 - An edit of a page's markdown, `PATCH /api/v1/pages/{id}/markdown` and MCP's `edit_page`,
   now also answers with the whole page's markdown, so its answer is as large as a read of
-  the page, and an agent takes the page into its context with each edit. A caller with 8
-  answers of 256 KiB or more on their way unread gets `503 busy` with `Retry-After` for an
-  edit, before it is made. (#93)
+  the page, and an agent takes the page into its context with each edit. Over REST, a
+  caller with 8 answers of 256 KiB or more on their way unread gets `503 busy` with
+  `Retry-After` for an edit, before it is made. (#93)
 - A spent OAuth refresh token sent again no longer always ends its grant. Within 30 seconds
   of its exchange, the same client sending it again, while neither token that exchange gave
   was used, gets those two tokens again, for a client whose answer was lost on the way. That
@@ -212,31 +214,30 @@ variables and the mail greeting.
 
 ### Fixed
 
-- Obsidian's syntax in a page came back from exports, the API and MCP with backslashes that
-  kept Obsidian from reading it: before each `[` and `]`, so wikilinks, footnotes and task
-  states such as `- [/]` read as text, and before a `#` or `=` that starts a line, so a tag
-  there did too. Math lost the backslash escapes in it as it came in, read `*` and `_` in it
-  as styles, and went out with each backslash doubled. Each now comes back as it was
-  written. (#93)
-- An edit made through the API or MCP answered before it was saved, as it waited up to a
-  quarter of a second to be logged with others' typing, so a server that crashed or was
-  killed in that time lost an edit its caller had been told was made. An edit is now logged
-  before it answers, as appended blocks already were. (#93)
-
-### Security
-
-- serde_json moves from 1.0.154 to 1.0.157, in the server and the apps, for
+- A security fix. serde_json moves from 1.0.154 to 1.0.157, in the server and the apps, for
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Under RUSTSEC-2026-0650, JSON
   built around serde_json's private raw-value key got past its nesting limit of 128 and
   overflowed the stack of the thread that read it into a JSON value. The server's build has
   the `raw_value` feature this needs, and the server reads parts of request bodies that way,
   such as a row's values and a database query's filter, before it checks what the caller
   may do. So in 0.2.2, anyone signed in could make the server abort with one request well
-  within the size limit, and Docker started it again until the next such request. By
-  default that is every account, and with open registration anyone who signs up.
-  RUSTSEC-2026-0649, a raw value read from a map holding more than one JSON value, and
-  RUSTSEC-2026-0659, an error message that is not UTF-8 from a map with `bool` keys, concern
-  uses the server's own code does not make. (#94)
+  within the size limit, and Docker started it again until the next such request. That is
+  every account, and with open registration anyone who signs up. Any API or OAuth token, an
+  agent's included, could do it too with the read scope alone, and so could anyone holding an
+  incoming webhook's address, with its signing secret when it has one. RUSTSEC-2026-0649, a
+  raw value read from a map holding more than one JSON value, and RUSTSEC-2026-0659, an
+  error message that is not UTF-8 from a map with `bool` keys, concern uses the server's own
+  code does not make. (#94)
+- Obsidian's syntax in a page came back from exports, the API and MCP with backslashes that
+  kept Obsidian from reading it: before each `[` and `]`, so wikilinks, footnotes and task
+  states such as `- [/]` read as text, and before a `#` or `=` that starts a line, so a tag
+  there did too. Math lost the backslash escapes in it as it came in, read `*` and `_` in it
+  as styles, and went out with each backslash doubled. Each now comes back as it was
+  written, but math that came in under 0.2.2 stays as 0.2.2 kept it. (#93)
+- An edit made through the API or MCP answered before it was saved, as it waited up to a
+  quarter of a second to be logged with others' typing, so a server that crashed or was
+  killed in that time lost an edit its caller had been told was made. An edit is now logged
+  before it answers, as appended blocks already were. (#93)
 
 ## 0.2.2 - 2026-11-29
 

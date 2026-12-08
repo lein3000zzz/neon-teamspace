@@ -147,8 +147,9 @@ running 0.2.2's web app then can no longer open or save a page: the page says th
 connection ended with an error, and **Reconnect** ends the same way, until the tab is
 reloaded. What someone typed in such a page while the server restarted is never saved, and
 the reload drops it. So ask people to stop typing before the update, and to reload Neon once
-it is done. From 0.2.3 on, the web app loads the page again by itself when this happens, as
-[Real-time sync](/docs/architecture/realtime/#connecting) describes.
+it is done. In the desktop apps, **View > Reload** does it; on a phone or tablet, closing the
+app and opening it again does. From 0.2.3 on, the web app loads the page again by itself
+when this happens, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
 
 The second is for programs that read and write pages as markdown, through the API, MCP,
 imports or exports. The markdown is now [Neon markdown](/docs/reference/markdown/) version 2,
@@ -176,9 +177,11 @@ used, gets those tokens again instead of ending its grant, as
 same tokens, and the grant is not ended then, where 0.2.2 ended it at once. No setting turns
 it off.
 
-0.2.3 also moves serde_json past an advisory that let anyone signed in make a 0.2.2 server
-abort with one request, so upgrade soon. An instance on 0.2.1 or 0.2.0 is offered 0.2.3
-directly, and its updater installs it as it installs 0.2.2, whose migration then runs too.
+0.2.3 also moves serde_json past an advisory that let anyone signed in, any API or OAuth
+token with the read scope alone, and anyone holding an incoming webhook's address make a
+0.2.2 server abort with one request, so upgrade soon. An instance on 0.2.1 or 0.2.0 is
+offered 0.2.3 directly, and its updater installs it as it installs 0.2.2, whose migration
+then runs too.
 [From 0.2.1 to 0.2.2](#from-021-to-022) then applies as well, and from 0.2.0
 [From 0.2.0 to 0.2.1](#from-020-to-021). Keep `NEON_VERSION` set afterwards there too, as
 the older Compose file runs its own release's images while it is blank.
