@@ -944,6 +944,35 @@ async fn a_block_kept_against_a_copy_deleting_it_is_flagged_once_while_its_threa
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_merge_s_conflicts_past_the_comment_rate_are_tried_no_further(pool: PgPool) {
+    let t = team(pool).await;
+    t.h.limiter.refuse(Bucket::Comment);
+    let conflicts: Vec<Conflict> = (0..5)
+        .map(|n| Conflict {
+            kind: ConflictKind::DeletedInPage,
+            block_id: format!("image-{n}"),
+            copy_id: None,
+            text: false,
+        })
+        .collect();
+    let threads = t.comments.flag_conflicts(&t.bea, t.page, &conflicts).await;
+    assert_eq!(threads, [None; 5]);
+    let counted =
+        t.h.limiter
+            .seen()
+            .into_iter()
+            .filter(|(bucket, _)| *bucket == Bucket::Comment)
+            .count();
+    assert_eq!(counted, 1, "the first refusal ends the flagging");
+    let listed = t
+        .comments
+        .threads(&t.ada, t.page, ThreadQuery::default())
+        .await
+        .expect("listed");
+    assert_eq!(listed.open, 0);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn mentions_find_members_and_pages_with_who_may_see_the_page(pool: PgPool) {
     let t = team(pool).await;
     let private =

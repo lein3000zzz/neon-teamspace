@@ -442,7 +442,8 @@ impl CommentService {
     /// both apart, as the principal who merged: on the block, with [`conflict_note`]'s text,
     /// or on the page for a block without text, or whose text is gone meanwhile. Says each
     /// thread's id, in order, or `None` for one not started, as when the principal comments
-    /// too fast or the page holds as many threads as it may: the merge stands all the same.
+    /// too fast or the page holds as many threads as it may: the merge stands all the same,
+    /// and once one is refused so, no more are tried.
     ///
     /// A [`ConflictKind::DeletedInCopy`] leaves the page as it was, so the same copy merged
     /// again finds it again. While an open thread the principal started flags it already, on
@@ -457,10 +458,17 @@ impl CommentService {
     ) -> Vec<Option<Uuid>> {
         let mut flagged = self.flagged(principal, page_id, conflicts).await;
         let mut threads = Vec::with_capacity(conflicts.len());
+        let mut stopped: Option<&'static str> = None;
+        let mut unflagged = 0_usize;
         for conflict in conflicts {
             let on_block = conflict.text;
             if let Some(thread) = flagged.take(conflict, on_block) {
                 threads.push(Some(thread));
+                continue;
+            }
+            if stopped.is_some() {
+                unflagged += 1;
+                threads.push(None);
                 continue;
             }
             let placing = if on_block {
@@ -493,7 +501,7 @@ impl CommentService {
             }
             threads.push(match started {
                 Ok(thread) => Some(thread),
-                Err(error) => {
+                Err(error @ CommentError::InvalidInput(_)) => {
                     info!(
                         page_id = %page_id,
                         block_id = %conflict.block_id,
@@ -502,7 +510,20 @@ impl CommentService {
                     );
                     None
                 }
+                Err(error) => {
+                    stopped = Some(error.code());
+                    unflagged += 1;
+                    None
+                }
             });
+        }
+        if let Some(code) = stopped {
+            info!(
+                page_id = %page_id,
+                code,
+                unflagged,
+                "a merge's conflicts were not flagged with threads"
+            );
         }
         threads
     }
