@@ -541,6 +541,8 @@ mod pages_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
+mod sync_contract_tests;
+#[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod tests;
