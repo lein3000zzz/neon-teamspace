@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use neon_blocks::embeds::{Titles, embed_titles, key, resolve_embeds};
+use neon_blocks::embeds::{TitleEmbeds, Titles, key};
 use neon_blocks::{Block, EmbedProps};
 use neon_domain::auth::Principal;
 use neon_domain::workspaces::WorkspaceRole;
@@ -25,20 +25,23 @@ pub const MAX_EMBED_TITLES: usize = 100;
 /// or more, names no page alone: as the rules may hide some of them, it stays text.
 const CANDIDATES: i64 = 8;
 
+/// Blocks one write holds, with the paragraphs among them that embed a page by title alone.
+pub type Embedding<'a> = (&'a mut [Block], &'a TitleEmbeds);
+
 impl PageService {
-    /// Turns each paragraph of `writes`, the blocks one write holds, that embeds a page by
-    /// title alone into an embed of the page of that title in the workspace, as the module
-    /// docs say, and tells how many it turned. The titles of all of them are looked up
-    /// together, the first [`MAX_EMBED_TITLES`] of them; nothing is read when there are none.
+    /// Turns each paragraph `writes` name that embeds a page by title alone into an embed of
+    /// the page of that title in the workspace, as the module docs say, and tells how many it
+    /// turned. The titles of all of them are looked up together, the first
+    /// [`MAX_EMBED_TITLES`] of them; nothing is read when there are none.
     pub async fn resolve_embeds(
         &self,
         principal: &Principal,
         workspace_id: Uuid,
-        writes: &mut [&mut [Block]],
+        writes: &mut [Embedding<'_>],
     ) -> Result<usize, PageError> {
         let mut titles = Titles::new(MAX_EMBED_TITLES);
-        for blocks in writes.iter() {
-            embed_titles(blocks, &mut titles);
+        for (blocks, embeds) in writes.iter() {
+            embeds.add_titles(blocks, &mut titles);
         }
         if titles.is_empty() {
             return Ok(0);
@@ -51,7 +54,9 @@ impl PageService {
         }
         Ok(writes
             .iter_mut()
-            .map(|blocks| resolve_embeds(blocks, &mut |title| pages.get(&key(title)).cloned()))
+            .map(|(blocks, embeds)| {
+                embeds.resolve(blocks, &mut |title| pages.get(&key(title)).cloned())
+            })
             .sum())
     }
 

@@ -88,7 +88,10 @@
 //! An embed shows another page in this one. It is written `![[Title]]{page:<id>}` on a line
 //! of its own: the page's title when it was embedded, a backslash escaping `\`, `[`, `]` and
 //! `|` in it, and the page's id, encoded as a database's. Without `{page:…}`, `![[Title]]` is
-//! text, like any wikilink, which the server may resolve to a page by its title.
+//! text, like any wikilink. Alone in its paragraph, as written, the server may make it an
+//! embed of the page its title names: [`from_markdown_with_embeds`] tells where those
+//! paragraphs are, and [`crate::embeds`] how. Escaped, `!\[\[Title\]\]` reads as the same
+//! text, but is never made an embed.
 //!
 //! `==text==` is highlighted: its background is [`HIGHLIGHT_COLOR`](crate::HIGHLIGHT_COLOR).
 //! `==` opens a highlight before anything but whitespace and closes one after anything but
@@ -170,7 +173,10 @@
 mod parse;
 mod write;
 
-pub use parse::{MAX_DEPTH, TooDeep, from_markdown, inline_from_markdown, try_from_markdown};
+pub use parse::{
+    MAX_DEPTH, TooDeep, from_markdown, from_markdown_with_embeds, inline_from_markdown,
+    try_from_markdown, try_from_markdown_with_embeds,
+};
 
 /// The version of the markdown dialect [`to_markdown`] writes and [`from_markdown`] reads.
 /// It changes whenever markdown that reads one way comes to read another, so that a client

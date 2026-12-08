@@ -346,7 +346,8 @@ its block after it, followed by a blank line, another such line or the end, name
 paragraph, and reads as one. The rest is [Neon markdown](/docs/reference/markdown/), which
 has Obsidian's callouts, `> [!tip] Title`, highlights, `==text==`, and embedded pages,
 `![[Title]]{page:<id>}`. Written `![[Title]]` alone, a line embeds the one page of that title
-the agent sees, of the first 100 titles one call names.
+the agent sees, of the first 100 titles one call names; escaped, `!\[\[Title\]\]`, it stays
+text.
 
 Markdown nests blocks only under list items, toggles, quotes and callouts. The blocks someone nests
 under a paragraph or a heading show after it, each with its own line, at the same level,

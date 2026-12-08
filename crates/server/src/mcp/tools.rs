@@ -25,7 +25,6 @@ use neon_app::databases::{NewDatabase, NewRow, QueryInput};
 use neon_app::notifications::InboxQuery;
 use neon_app::pages::NewPage;
 use neon_app::workspaces::NewWorkspace;
-use neon_blocks::edit::Edit;
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::PageStyle;
 use rmcp::handler::server::common::schema_for_input;
@@ -325,8 +324,8 @@ pub(crate) const TOOLS: [Spec; 25] = [
                       token reads. Upload one with POST /api/v1/pages/{id}/files. A callout is \
                       a quote opening `> [!kind] Title`, a highlight `==text==`, and another \
                       page shown in this one `![[Title]]{page:<id>}`; written `![[Title]]` \
-                      alone, it shows the one page of that title you see, of the first 100 \
-                      titles a write names. A database \
+                      alone, unescaped, it shows the one page of that title you see, of the \
+                      first 100 titles a write names. A database \
                       itself has no body: use get_database and query_database. With \
                       version_id, a version of the page from list_versions instead, read-only: \
                       its markdown, with no revision to edit from, for a connection that may \
@@ -822,11 +821,11 @@ pub(crate) async fn call(
             } = arguments(given)?;
             let edits = operations
                 .into_iter()
-                .map(Edit::try_from)
+                .map(EditOperation::read)
                 .collect::<Result<_, _>>()?;
             let edited = s
                 .sync
-                .edit(principal, page_id, edits, base)
+                .edit_with_embeds(principal, page_id, edits, base)
                 .await
                 .map_err(refused)?;
             answer(EditedPage::from(edited))
@@ -1596,9 +1595,9 @@ async fn create_page(
     )
     .await?;
     let content = match markdown {
-        Some(document) => s
+        Some((document, embeds)) => s
             .sync
-            .new_page_content(principal, workspace_id, at, document)
+            .new_page_content(principal, workspace_id, at, document, &embeds)
             .await
             .map_err(refused)?,
         None => None,

@@ -7,8 +7,8 @@
 //! matter at the very top of a file, as static site generators and note apps write, is
 //! left out.
 
-use neon_blocks::embeds::{Titles, key};
-use neon_blocks::markdown::{from_markdown, to_markdown};
+use neon_blocks::embeds::{TitleEmbeds, Titles, key};
+use neon_blocks::markdown::{from_markdown_with_embeds, to_markdown};
 use neon_blocks::{
     Block, BlockKind, Document, EmbedProps, HeadingProps, Inline, TableCell, TableContent,
     TableProps, TableRow, TextProps,
@@ -32,6 +32,8 @@ pub(super) struct Parsed {
     /// The folders its markdown file is in, which its links start from.
     folder: Vec<String>,
     document: Option<Document>,
+    /// The paragraphs of its document that embed a page by title alone.
+    embeds: TitleEmbeds,
     children: Vec<Parsed>,
 }
 
@@ -46,17 +48,24 @@ pub(super) fn parse(entries: Vec<Entry>, deadline: Deadline) -> Result<Vec<Parse
 
 fn parse_entry(entry: Entry, deadline: Deadline) -> Result<Parsed, TransferError> {
     deadline.check()?;
-    let (title, document) = match &entry.markdown {
+    let (title, document, embeds) = match &entry.markdown {
         Some(markdown) => {
-            let mut document = from_markdown(body(markdown));
-            let title = take_title(&mut document).unwrap_or_else(|| clean_title(&entry.name));
-            (title, Some(document))
+            let (mut document, mut embeds) = from_markdown_with_embeds(body(markdown));
+            let title = match take_title(&mut document) {
+                Some(title) => {
+                    embeds.remove_top(0);
+                    title
+                }
+                None => clean_title(&entry.name),
+            };
+            (title, Some(document), embeds)
         }
-        None => (clean_title(&entry.name), None),
+        None => (clean_title(&entry.name), None, TitleEmbeds::default()),
     };
     Ok(Parsed {
         title,
         document,
+        embeds,
         children: entry
             .children
             .into_iter()
@@ -75,7 +84,7 @@ pub(super) fn embed_titles(pages: &[Parsed], max: usize) -> Vec<String> {
         if let Some(document) = &page.document
             && !titles.is_full()
         {
-            neon_blocks::embeds::embed_titles(&document.blocks, &mut titles);
+            page.embeds.add_titles(&document.blocks, &mut titles);
         }
     });
     titles.as_slice().to_vec()
@@ -86,7 +95,7 @@ pub(super) fn embed_titles(pages: &[Parsed], max: usize) -> Vec<String> {
 pub(super) fn resolve_embeds(pages: &mut [Parsed], found: &HashMap<String, EmbedProps>) {
     for page in pages {
         if let Some(document) = &mut page.document {
-            neon_blocks::embeds::resolve_embeds(&mut document.blocks, &mut |title| {
+            page.embeds.resolve(&mut document.blocks, &mut |title| {
                 found.get(&key(title)).cloned()
             });
         }
@@ -467,6 +476,7 @@ mod tests {
     use std::time::Duration;
 
     use neon_blocks::HeadingProps;
+    use neon_blocks::markdown::from_markdown;
     use uuid::Uuid;
     use yrs::updates::decoder::Decode as _;
     use yrs::updates::encoder::Encode as _;
@@ -533,7 +543,7 @@ mod tests {
             vec![
                 entry(
                     "First",
-                    Some("![[Roadmap]]\n\n![[Plan|the plan]]\n"),
+                    Some("# Title\n\n![[Roadmap]]\n\n!\\[\\[Escaped\\]\\]\n\n![[Plan|the plan]]\n"),
                     Vec::new(),
                 ),
                 entry(

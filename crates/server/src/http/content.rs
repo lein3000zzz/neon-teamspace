@@ -16,7 +16,10 @@ use neon_app::databases::{DatabaseService, RowDetails};
 use neon_app::sync::{Edited, SyncService, revision_of_markdown};
 use neon_blocks::Document;
 use neon_blocks::edit::{Applied, Edit};
-use neon_blocks::markdown::{MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown};
+use neon_blocks::embeds::TitleEmbeds;
+use neon_blocks::markdown::{
+    MAX_DEPTH, TooDeep, to_markdown_with_ids, try_from_markdown_with_embeds,
+};
 use neon_domain::pages::PageKind as DomainPageKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -122,10 +125,10 @@ pub enum EditOperation {
     ReplaceBody { markdown: String },
 }
 
-/// The blocks of markdown a caller sends, refused with `invalid_input` when they nest deeper
-/// than [`MAX_DEPTH`] levels.
-pub(crate) fn read_markdown(markdown: &str) -> Result<Document, ApiError> {
-    try_from_markdown(markdown).map_err(|TooDeep| {
+/// The blocks of markdown a caller sends, with the paragraphs among them that embed a page by
+/// title alone, refused with `invalid_input` when they nest deeper than [`MAX_DEPTH`] levels.
+pub(crate) fn read_markdown(markdown: &str) -> Result<(Document, TitleEmbeds), ApiError> {
+    try_from_markdown_with_embeds(markdown).map_err(|TooDeep| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_input",
@@ -134,30 +137,35 @@ pub(crate) fn read_markdown(markdown: &str) -> Result<Document, ApiError> {
     })
 }
 
-impl TryFrom<EditOperation> for Edit {
-    type Error = ApiError;
-
-    fn try_from(operation: EditOperation) -> Result<Self, ApiError> {
-        let blocks = |markdown: &str| read_markdown(markdown).map(|document| document.blocks);
-        Ok(match operation {
-            EditOperation::Append { markdown } => Self::Append {
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::InsertAfter { block_id, markdown } => Self::InsertAfter {
-                block_id,
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::ReplaceRange { from, to, markdown } => Self::ReplaceRange {
-                to: to.unwrap_or_else(|| from.clone()),
-                from,
-                blocks: blocks(&markdown)?,
-            },
-            EditOperation::FindReplace { find, replace, all } => {
-                Self::FindReplace { find, replace, all }
+impl EditOperation {
+    /// The edit the operation makes, with the paragraphs of the blocks it writes that embed a
+    /// page by title alone.
+    pub(crate) fn read(self) -> Result<(Edit, TitleEmbeds), ApiError> {
+        let read = |markdown: &str| {
+            read_markdown(markdown).map(|(document, embeds)| (document.blocks, embeds))
+        };
+        Ok(match self {
+            Self::Append { markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::Append { blocks }, embeds)
             }
-            EditOperation::ReplaceBody { markdown } => Self::ReplaceBody {
-                blocks: blocks(&markdown)?,
-            },
+            Self::InsertAfter { block_id, markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::InsertAfter { block_id, blocks }, embeds)
+            }
+            Self::ReplaceRange { from, to, markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                let to = to.unwrap_or_else(|| from.clone());
+                (Edit::ReplaceRange { from, to, blocks }, embeds)
+            }
+            Self::FindReplace { find, replace, all } => (
+                Edit::FindReplace { find, replace, all },
+                TitleEmbeds::default(),
+            ),
+            Self::ReplaceBody { markdown } => {
+                let (blocks, embeds) = read(&markdown)?;
+                (Edit::ReplaceBody { blocks }, embeds)
+            }
         })
     }
 }
@@ -282,9 +290,9 @@ pub(super) async fn get_markdown(
                    needs edit access to the page, out of the trash. A paragraph that is \
                    `![[Title]]` alone embeds the one page of that title out of the trash the \
                    caller sees in the workspace, its case aside, of the first 100 titles the \
-                   operations name together, and stays text otherwise. A page holds at most \
-                   16 MiB. Each user has 100 edits at once, through this \
-                   route and MCP together, then two a second.",
+                   operations name together, and stays text otherwise, as it does escaped, \
+                   `!\\[\\[Title\\]\\]`. A page holds at most 16 MiB. Each user has 100 \
+                   edits at once, through this route and MCP together, then two a second.",
     params(("id" = Uuid, Path, description = "The page's id.")),
     request_body = EditPage,
     responses(
@@ -310,8 +318,11 @@ pub(super) async fn edit_markdown(
     let edits = body
         .operations
         .into_iter()
-        .map(Edit::try_from)
+        .map(EditOperation::read)
         .collect::<Result<_, _>>()?;
-    let edited = state.sync.edit(&principal, id, edits, body.base).await?;
+    let edited = state
+        .sync
+        .edit_with_embeds(&principal, id, edits, body.base)
+        .await?;
     Ok(Body(edited.into()))
 }

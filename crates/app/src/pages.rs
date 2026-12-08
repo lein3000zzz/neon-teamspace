@@ -56,7 +56,7 @@ use crate::standing::{Standing, owner_of};
 use crate::sync::{Broadcaster, LocalBroadcaster};
 
 pub use access::{AccessChange, AccessChanges, Fanout, NoListener};
-pub use embeds::MAX_EMBED_TITLES;
+pub use embeds::{Embedding, MAX_EMBED_TITLES};
 pub use error::PageError;
 pub use imports::{Imported, ImportedContent, ImportedPage};
 pub use operations::{Location, NewPage, PageUpdate};

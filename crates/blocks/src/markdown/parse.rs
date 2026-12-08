@@ -11,6 +11,7 @@ use pulldown_cmark::{
 };
 
 use super::write::{ID_CLOSE, ID_OPEN};
+use crate::embeds::TitleEmbeds;
 use crate::inline::{Marks, Piece, plain_text, to_inline, to_pieces};
 use crate::model::{
     AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
@@ -37,14 +38,31 @@ pub struct TooDeep;
 /// reads as [`to_markdown`](super::to_markdown)'s does, but for a line naming a block that
 /// has no lines of its own: an empty paragraph, which it stays.
 pub fn from_markdown(markdown: &str) -> Document {
-    read(markdown).0
+    read(markdown).document
 }
 
 /// As [`from_markdown`], refusing markdown whose blocks nest deeper than [`MAX_DEPTH`]
 /// levels rather than reading them at the last.
 pub fn try_from_markdown(markdown: &str) -> Result<Document, TooDeep> {
+    try_from_markdown_with_embeds(markdown).map(|(document, _)| document)
+}
+
+/// As [`from_markdown`], with the paragraphs among the blocks that embed a page by title
+/// alone, as [`TitleEmbeds`] says, for a reader that knows the pages to find.
+pub fn from_markdown_with_embeds(markdown: &str) -> (Document, TitleEmbeds) {
+    let read = read(markdown);
+    (read.document, read.embeds)
+}
+
+/// As [`try_from_markdown`], with the paragraphs among the blocks that embed a page by title
+/// alone, as [`TitleEmbeds`] says.
+pub fn try_from_markdown_with_embeds(markdown: &str) -> Result<(Document, TitleEmbeds), TooDeep> {
     match read(markdown) {
-        (document, Nesting { lifted: false }) => Ok(document),
+        Read {
+            document,
+            nesting: Nesting { lifted: false },
+            embeds,
+        } => Ok((document, embeds)),
         _ => Err(TooDeep),
     }
 }
@@ -63,7 +81,7 @@ pub fn inline_from_markdown(markdown: &str) -> Vec<Inline> {
         if line.is_empty() {
             continue;
         }
-        let (document, _) = read(&inline_line(line));
+        let document = read(&inline_line(line)).document;
         for (at, content) in document
             .walk()
             .filter_map(|block| block.kind.inline_content())
@@ -103,7 +121,7 @@ pub(super) fn read_line(line: &str, starts_block: bool) -> Option<Vec<Inline>> {
     } else {
         paragraph_line(line.to_owned())
     };
-    let (document, _) = read(&line);
+    let document = read(&line).document;
     match document.blocks.as_slice() {
         [] => Some(Vec::new()),
         [
@@ -149,13 +167,45 @@ fn paragraph_line(line: String) -> String {
     line
 }
 
-fn read(markdown: &str) -> (Document, Nesting) {
+/// What markdown reads as: its blocks, whether any were lifted out of a parent nested too
+/// deep, and the paragraphs among them that embed a page by title alone.
+struct Read {
+    document: Document,
+    nesting: Nesting,
+    embeds: TitleEmbeds,
+}
+
+fn read(markdown: &str) -> Read {
     let (markdown, escaped) = bound_markers(markdown);
     let markdown = without_ids(&markdown);
     let mut nesting = Nesting { lifted: escaped };
     let blocks = parse(&markdown, &mut nesting);
-    let document = Document::new(convert(blocks, 1, &mut nesting));
-    (document, nesting)
+    let mut blocks = convert(blocks, 1, &mut nesting);
+    let mut paths = Vec::new();
+    take_embed_marks(&mut blocks, &mut Vec::new(), &mut paths);
+    Read {
+        document: Document::new(blocks),
+        nesting,
+        embeds: TitleEmbeds::new(paths),
+    }
+}
+
+/// What a paragraph that embeds a page by title alone is marked with while the blocks are
+/// read: an id no block read from markdown otherwise has, as none has an id.
+const EMBED_MARK: &str = "\0embed";
+
+/// Takes the marks [`EMBED_MARK`] off the blocks and those under them, adding where each was,
+/// by its index at each level from the top, to `paths`; `at` is where `blocks` are.
+fn take_embed_marks(blocks: &mut [Block], at: &mut Vec<usize>, paths: &mut Vec<Vec<usize>>) {
+    for (index, block) in blocks.iter_mut().enumerate() {
+        at.push(index);
+        if block.id.as_deref() == Some(EMBED_MARK) {
+            block.id = None;
+            paths.push(at.clone());
+        }
+        take_embed_marks(&mut block.children, at, paths);
+        at.pop();
+    }
 }
 
 /// Whether a read lifted blocks out of a parent nested too deep to hold them.
@@ -394,7 +444,7 @@ enum Joint {
 
 impl Part {
     /// The piece of inline content a part other than an image is: a `==` that delimits no
-    /// highlight is its text.
+    /// highlight is its text, and so is an embed of a wikilink.
     fn into_piece(self) -> Option<Piece> {
         match self {
             Part::Piece(piece) => Some(piece),
@@ -402,6 +452,7 @@ impl Part {
                 text: "==".to_owned(),
                 marks,
             }),
+            Part::Embed { text, marks } => Some(Piece::Text { text, marks }),
             Part::Image { .. } => None,
         }
     }
@@ -421,6 +472,12 @@ enum Part {
     Highlight {
         opens: bool,
         closes: bool,
+        marks: Marks,
+    },
+    /// An embed of a wikilink, `![[…]]`, as it is written, which is text; alone in its
+    /// paragraph and unstyled, it may embed the page its title names.
+    Embed {
+        text: String,
         marks: Marks,
     },
 }
@@ -697,18 +754,22 @@ fn parse_lines<'a>(events: &mut Events<'a>, source: &'a str) -> Vec<Line<'a>> {
             Event::InlineMath(math) => parts.push(text_part(&format!("${math}$"), marks)),
             Event::DisplayMath(math) => parts.push(text_part(&format!("$${math}$$"), marks)),
             // So is a wikilink, `[[…]]`, or an embed, `![[…]]`.
-            Event::Start(
-                Tag::Link {
-                    link_type: LinkType::WikiLink { .. },
-                    ..
-                }
-                | Tag::Image {
-                    link_type: LinkType::WikiLink { .. },
-                    ..
-                },
-            ) => {
+            Event::Start(Tag::Link {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => {
                 skip_to_end(events);
                 parts.push(text_part(&verbatim(&source[range]), marks));
+            }
+            Event::Start(Tag::Image {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => {
+                skip_to_end(events);
+                parts.push(Part::Embed {
+                    text: verbatim(&source[range]),
+                    marks,
+                });
             }
             Event::InlineHtml(html) => {
                 if is_break_tag(&html) {
@@ -895,7 +956,9 @@ fn highlight(parts: Vec<Part>) -> Vec<Part> {
                 }
                 out.push(text_part("==", marks));
             }
-            (Part::Piece(Piece::Text { text, mut marks }), _) if depth > 0 => {
+            (Part::Piece(Piece::Text { text, mut marks }) | Part::Embed { text, mut marks }, _)
+                if depth > 0 =>
+            {
                 marks.styles.background_color = Some(HIGHLIGHT_COLOR.to_owned());
                 out.push(Part::Piece(Piece::Text { text, marks }));
             }
@@ -1079,7 +1142,17 @@ fn convert(blocks: Vec<Md<'_>>, depth: usize, nesting: &mut Nesting) -> Vec<Bloc
                 for segment in segments(lines) {
                     match segment {
                         Segment::Text(lines) => {
-                            for block in paragraph(join(lines)) {
+                            let parts = join(lines);
+                            // Written alone in its paragraph, unstyled, an embed of a wikilink
+                            // may embed a page; escaped, or with more, it is text.
+                            let embeds = matches!(
+                                parts.as_slice(),
+                                [Part::Embed { marks, .. }] if *marks == Marks::default()
+                            );
+                            for mut block in paragraph(parts) {
+                                if embeds {
+                                    block.id = Some(EMBED_MARK.to_owned());
+                                }
                                 builder.push(block);
                             }
                         }

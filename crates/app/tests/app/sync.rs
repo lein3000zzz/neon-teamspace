@@ -18,7 +18,8 @@ use neon_app::sync::{
     CloseReason, Connection, ContentError, Ending, Limits, Next, SyncService, access_feed,
 };
 use neon_blocks::edit::{Edit, EditError};
-use neon_blocks::markdown::from_markdown;
+use neon_blocks::embeds::TitleEmbeds;
+use neon_blocks::markdown::{from_markdown, from_markdown_with_embeds};
 use neon_blocks::{Block, SequentialIds};
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::{PageAccess, Placement};
@@ -1637,6 +1638,18 @@ async fn an_append_to_a_page_deleted_as_it_is_logged_is_not_found(pool: PgPool) 
     sync.shutdown().await;
 }
 
+/// An edit appending the blocks of `markdown`, with the paragraphs among them that embed a
+/// page by title alone.
+fn append_embedding(markdown: &str) -> Vec<(Edit, TitleEmbeds)> {
+    let (document, embeds) = from_markdown_with_embeds(markdown);
+    vec![(
+        Edit::Append {
+            blocks: document.blocks,
+        },
+        embeds,
+    )]
+}
+
 /// The workspace of the team's page.
 async fn workspace_of(t: &Team) -> Uuid {
     t.h.pages
@@ -1703,12 +1716,12 @@ async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer
     // Ada's own private page, which Dee may not see.
     titled(&t, Location::Private, "Secret").await;
 
-    sync.edit(
+    sync.edit_with_embeds(
         &t.dee,
         t.page,
-        append(
+        append_embedding(
             "![[Roadmap]]\n\n![[ROADMAP|the plan]]\n\n![[Twice]]\n\n![[Secret]]\n\n\
-             ![[Nowhere]]\n\nText ![[Roadmap]]\n",
+             ![[Nowhere]]\n\nText ![[Roadmap]]\n\n!\\[\\[Roadmap\\]\\]\n",
         ),
         None,
     )
@@ -1726,7 +1739,19 @@ async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer
             text("![[Secret]]"),
             text("![[Nowhere]]"),
             text("Text ![[Roadmap]]"),
+            // Escaped, it is the text it reads as.
+            text("![[Roadmap]]"),
         ]
+    );
+
+    // Blocks given as they are, rather than read from markdown, embed nothing.
+    sync.edit(&t.dee, t.page, append("![[Roadmap]]"), None)
+        .await
+        .expect("edited");
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    assert_eq!(
+        document.blocks.last().map(|block| block.kind.clone()),
+        Some(text("![[Roadmap]]"))
     );
     sync.shutdown().await;
 }
@@ -1745,13 +1770,13 @@ async fn the_titles_of_all_an_edits_parts_are_looked_up_together_up_to_the_most(
     let first: Vec<String> = (0..MAX_EMBED_TITLES)
         .map(|n| format!("![[Page {n}]]"))
         .collect();
-    let mut edits = append(&first.join("\n\n"));
+    let mut edits = append_embedding(&first.join("\n\n"));
     // The title past the most stays text; one looked up already, in another case, does not.
-    edits.extend(append(&format!(
+    edits.extend(append_embedding(&format!(
         "![[Page {MAX_EMBED_TITLES}]]\n\n![[PAGE 0]]"
     )));
     let before = title_lookups(&mut metrics);
-    sync.edit(&t.dee, t.page, edits, None)
+    sync.edit_with_embeds(&t.dee, t.page, edits, None)
         .await
         .expect("edited");
     assert_eq!(title_lookups(&mut metrics) - before, 1);
@@ -1776,7 +1801,7 @@ async fn a_new_page_looks_titles_up_only_for_one_who_may_make_it(pool: PgPool) {
     let workspace = workspace_of(&t).await;
     let roadmap = titled(&t, Location::Under(t.page), "Roadmap").await;
     let outsider = t.h.person("out@example.com").await;
-    let document = from_markdown("![[Roadmap]]\n");
+    let (document, embeds) = from_markdown_with_embeds("![[Roadmap]]\n");
     let make = |who: &Principal, content| {
         let pages = &t.h.pages;
         let who = who.clone();
@@ -1806,6 +1831,7 @@ async fn a_new_page_looks_titles_up_only_for_one_who_may_make_it(pool: PgPool) {
             workspace,
             Location::Under(t.page),
             document.clone(),
+            &embeds,
         )
         .await
         .expect("content");
@@ -1819,7 +1845,13 @@ async fn a_new_page_looks_titles_up_only_for_one_who_may_make_it(pool: PgPool) {
 
     // A member who may make it there: the embed names the page.
     let content = sync
-        .new_page_content(&t.dee, workspace, Location::Under(t.page), document)
+        .new_page_content(
+            &t.dee,
+            workspace,
+            Location::Under(t.page),
+            document,
+            &embeds,
+        )
         .await
         .expect("content");
     assert_eq!(title_lookups(&mut metrics), before + 1);

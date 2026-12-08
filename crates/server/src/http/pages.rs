@@ -396,10 +396,10 @@ pub(super) async fn create_page(
     let location = location(body.parent_id, body.teamspace_id, body.private)?;
     let content = match &body.markdown {
         Some(markdown) => {
-            let document = super::content::read_markdown(markdown)?;
+            let (document, embeds) = super::content::read_markdown(markdown)?;
             state
                 .sync
-                .new_page_content(&principal, id, location, document)
+                .new_page_content(&principal, id, location, document, &embeds)
                 .await?
         }
         None => None,

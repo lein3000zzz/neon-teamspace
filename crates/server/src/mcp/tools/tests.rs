@@ -1,6 +1,7 @@
 //! The tools' table: each one's routes of the API, their schemas and annotations, and how
 //! their arguments are read.
 
+use neon_blocks::edit::Edit;
 use neon_domain::auth::{Credential, Reach, Role, User, UserKind, WorkspaceScope};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -422,7 +423,7 @@ fn arguments_are_read_as_their_schema_has_them() {
     let edits: Vec<Edit> = edit
         .operations
         .into_iter()
-        .map(Edit::try_from)
+        .map(|operation| operation.read().map(|(edit, _)| edit))
         .collect::<Result<_, _>>()
         .expect("markdown that nests nothing");
     assert_eq!(

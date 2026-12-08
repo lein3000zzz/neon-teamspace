@@ -1,13 +1,94 @@
 //! Pages embedded by title alone. Obsidian embeds a note with `![[Title]]`, or
 //! `![[Title|alias]]`; markdown reads such a line as a paragraph of that text, as this crate
-//! cannot know which page a title names. The server can: [`embed_titles`] adds the titles
-//! blocks embed so to [`Titles`], each once and at most so many, for the server to find pages
-//! for, and [`resolve_embeds`] turns each such paragraph whose title names a page into an
+//! cannot know which page a title names. The server can. Reading markdown with
+//! [`from_markdown_with_embeds`](crate::markdown::from_markdown_with_embeds) gives, beside
+//! the blocks, the [`TitleEmbeds`]: where the paragraphs are that embed a page so. Their
+//! titles go into [`Titles`], each once and at most so many, for the server to find pages
+//! for, and [`TitleEmbeds::resolve`] turns each paragraph whose title names a page into an
 //! embed of that page. The others stay the text they are.
 
 use std::collections::HashSet;
 
 use crate::model::{Block, BlockKind, EmbedProps, Inline};
+
+/// Where, among blocks read from markdown, the paragraphs are that embed a page by title
+/// alone: each is `![[Title]]` or `![[Title|alias]]`, written as Obsidian writes it, alone in
+/// its paragraph and unstyled. Escaped, as `!\[\[Title\]\]`, or with anything else in its
+/// paragraph, even a character reference, the same text embeds nothing, so a writer can keep
+/// a paragraph of that text as text. Each is named by its path: its index among the blocks at
+/// the top, then among the children of each block it is under.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TitleEmbeds {
+    paths: Vec<Vec<usize>>,
+}
+
+impl TitleEmbeds {
+    pub(crate) fn new(paths: Vec<Vec<usize>>) -> Self {
+        Self { paths }
+    }
+
+    /// Whether no paragraph embeds a page by title alone.
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// How many paragraphs embed a page by title alone.
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// Follows the blocks the top-level block at `index` was taken out of: a paragraph in it
+    /// or under it embeds nothing now, and those after it are one place earlier.
+    pub fn remove_top(&mut self, index: usize) {
+        self.paths.retain(|path| path.first() != Some(&index));
+        for path in &mut self.paths {
+            if let Some(first) = path.first_mut()
+                && *first > index
+            {
+                *first -= 1;
+            }
+        }
+    }
+
+    /// The titles the paragraphs of `blocks` embed pages by, in the order they come.
+    fn titles<'a>(&'a self, blocks: &'a [Block]) -> impl Iterator<Item = &'a str> + 'a {
+        self.paths
+            .iter()
+            .filter_map(|path| block_at(blocks, path).and_then(embedded_title))
+    }
+
+    /// Adds the titles the paragraphs of `blocks` embed pages by to `titles`, until it holds
+    /// as many as it takes.
+    pub fn add_titles(&self, blocks: &[Block], titles: &mut Titles) {
+        for title in self.titles(blocks) {
+            if titles.is_full() {
+                return;
+            }
+            titles.add(title);
+        }
+    }
+
+    /// Turns each paragraph of `blocks` that embeds a page by title alone into an embed of
+    /// the page `page` gives for the title, when it gives one; the paragraph's id and
+    /// children stay. Says how many it turned.
+    pub fn resolve(
+        &self,
+        blocks: &mut [Block],
+        page: &mut dyn FnMut(&str) -> Option<EmbedProps>,
+    ) -> usize {
+        let mut turned = 0;
+        for path in &self.paths {
+            let Some(block) = block_at_mut(blocks, path) else {
+                continue;
+            };
+            if let Some(props) = embedded_title(block).and_then(&mut *page) {
+                block.kind = BlockKind::Embed { props };
+                turned += 1;
+            }
+        }
+        turned
+    }
+}
 
 /// The titles of embeds to find pages for, each once, its case aside, at most so many: what
 /// one write looks up, however many paragraphs it has.
@@ -44,7 +125,6 @@ impl Titles {
         self.titles.len() >= self.max
     }
 
-    /// Whether it holds no title.
     pub fn is_empty(&self) -> bool {
         self.titles.is_empty()
     }
@@ -60,6 +140,26 @@ impl Titles {
 /// case aside.
 pub fn key(title: &str) -> String {
     title.to_lowercase()
+}
+
+fn block_at<'a>(blocks: &'a [Block], path: &[usize]) -> Option<&'a Block> {
+    let (first, rest) = path.split_first()?;
+    let block = blocks.get(*first)?;
+    if rest.is_empty() {
+        Some(block)
+    } else {
+        block_at(&block.children, rest)
+    }
+}
+
+fn block_at_mut<'a>(blocks: &'a mut [Block], path: &[usize]) -> Option<&'a mut Block> {
+    let (first, rest) = path.split_first()?;
+    let block = blocks.get_mut(*first)?;
+    if rest.is_empty() {
+        Some(block)
+    } else {
+        block_at_mut(&mut block.children, rest)
+    }
 }
 
 /// The title a paragraph embeds a page by: its whole text is `![[Title]]` or
@@ -83,42 +183,10 @@ fn embedded_title(block: &Block) -> Option<&str> {
     (!title.is_empty()).then_some(title)
 }
 
-/// Adds the titles `blocks` and the blocks under them embed pages by alone to `titles`, in
-/// the order they come, until it holds as many as it takes.
-pub fn embed_titles(blocks: &[Block], titles: &mut Titles) {
-    for block in blocks {
-        if titles.is_full() {
-            return;
-        }
-        if let Some(title) = embedded_title(block) {
-            titles.add(title);
-        }
-        embed_titles(&block.children, titles);
-    }
-}
-
-/// Turns each paragraph of `blocks`, and of the blocks under them, that embeds a page by
-/// title alone into an embed of the page `page` gives for the title, when it gives one; the
-/// paragraph's id and children stay. Says how many it turned.
-pub fn resolve_embeds(
-    blocks: &mut [Block],
-    page: &mut dyn FnMut(&str) -> Option<EmbedProps>,
-) -> usize {
-    let mut turned = 0;
-    for block in blocks {
-        if let Some(props) = embedded_title(block).and_then(&mut *page) {
-            block.kind = BlockKind::Embed { props };
-            turned += 1;
-        }
-        turned += resolve_embeds(&mut block.children, page);
-    }
-    turned
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::markdown::from_markdown;
+    use crate::markdown::from_markdown_with_embeds;
 
     fn page(title: &str) -> Option<EmbedProps> {
         (key(title) == "roadmap").then(|| EmbedProps {
@@ -128,9 +196,9 @@ mod tests {
     }
 
     fn titles(markdown: &str, max: usize) -> Vec<String> {
-        let document = from_markdown(markdown);
+        let (document, embeds) = from_markdown_with_embeds(markdown);
         let mut titles = Titles::new(max);
-        embed_titles(&document.blocks, &mut titles);
+        embeds.add_titles(&document.blocks, &mut titles);
         titles.as_slice().to_vec()
     }
 
@@ -148,15 +216,12 @@ mod tests {
 
     #[test]
     fn many_titles_are_gathered_in_time_and_only_up_to_the_most() {
-        let mut markdown = String::new();
-        for n in 0..2_000 {
-            markdown.push_str(&format!("![[Title {}]]\n\n", n % 500));
-        }
-        let document = from_markdown(&markdown);
-        let mut titles = Titles::new(100);
-        embed_titles(&document.blocks, &mut titles);
-        assert_eq!(titles.as_slice().len(), 100);
-        assert_eq!(titles.as_slice()[99], "title 99");
+        let markdown: String = (0..2_000)
+            .map(|n| format!("![[Title {}]]\n\n", n % 500))
+            .collect();
+        let titles = titles(&markdown, 100);
+        assert_eq!(titles.len(), 100);
+        assert_eq!(titles[99], "title 99");
         // The same title, in any case, is one.
         let mut titles = Titles::new(3);
         for title in ["A", "a", "B", "b", "A", "C", "D"] {
@@ -166,10 +231,32 @@ mod tests {
     }
 
     #[test]
+    fn an_escaped_embed_or_one_with_more_in_its_paragraph_names_none() {
+        for markdown in [
+            "!\\[\\[Roadmap\\]\\]",
+            "\\![[Roadmap]]",
+            "![[Roadmap]]&#32;",
+            "&#33;[[Roadmap]]",
+            "<!-- block a -->\n!\\[\\[Roadmap\\]\\]",
+        ] {
+            let (document, embeds) = from_markdown_with_embeds(markdown);
+            assert!(embeds.is_empty(), "{markdown}");
+            let text = match document.blocks.as_slice() {
+                [block] => block.kind.inline_content().map(crate::inline::plain_text),
+                _ => None,
+            };
+            assert_eq!(text.as_deref().map(str::trim), Some("![[Roadmap]]"));
+        }
+        assert_eq!(titles("<!-- block a -->\n![[Roadmap]]", 100), ["roadmap"]);
+    }
+
+    #[test]
     fn titles_with_a_page_become_embeds_and_the_others_stay_text() {
-        let mut document = from_markdown("![[Roadmap|Our roadmap]]\n\n![[Unknown]]\n");
+        let (mut document, embeds) = from_markdown_with_embeds(
+            "![[Roadmap|Our roadmap]]\n\n![[Unknown]]\n\n!\\[\\[Roadmap\\]\\]\n",
+        );
         document.blocks[0].id = Some("kept".into());
-        let turned = resolve_embeds(&mut document.blocks, &mut page);
+        let turned = embeds.resolve(&mut document.blocks, &mut page);
         assert_eq!(turned, 1);
         assert_eq!(
             document.blocks,
@@ -179,7 +266,20 @@ mod tests {
                 })
                 .with_id("kept"),
                 Block::paragraph("![[Unknown]]"),
+                Block::paragraph("![[Roadmap]]"),
             ]
         );
+    }
+
+    #[test]
+    fn taking_a_block_out_moves_the_paths_after_it() {
+        let (mut document, mut embeds) =
+            from_markdown_with_embeds("# Title\n\n![[Roadmap]]\n\n- a\n\n  ![[Roadmap]]\n");
+        document.blocks.remove(0);
+        embeds.remove_top(0);
+        assert_eq!(embeds.resolve(&mut document.blocks, &mut page), 2);
+        let (_, mut gone) = from_markdown_with_embeds("![[Roadmap]]\n\nText\n");
+        gone.remove_top(0);
+        assert!(gone.is_empty());
     }
 }

@@ -112,8 +112,13 @@ the one page out of the trash with that title, its case aside, that the writer m
 workspace. With none, or several, it stays the text it is, and so does `![[Title]]` among other
 text. The server never tells of a page its writer may not see.
 
-One write looks up at most 100 titles, those it names first: all the operations of an edit
-together, a new page, or all the files of an import. Past them, `![[Title]]` stays text.
+- One write looks up at most 100 titles, those it names first: all the operations of an edit
+  together, a new page, or all the files of an import. Past them, `![[Title]]` stays text.
+- Escaped, `!\[\[Title\]\]` reads as the same text, but never embeds a page, so a client can
+  send such a paragraph as text. Nor does a paragraph with anything else in it, even a
+  character reference such as `&#32;`.
+- Such text is written back as `![[Title]]`, unescaped, as Obsidian has it. A client that
+  sends it again and means it as text escapes it again.
 
 ## Kept as written
 
