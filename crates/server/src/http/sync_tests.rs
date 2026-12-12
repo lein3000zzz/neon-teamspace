@@ -359,28 +359,57 @@ fn text_of(doc: &Doc) -> String {
         .plain_text()
 }
 
-/// The page's document as the database has it: its snapshot with the updates after it.
+/// The page's document as the database has it: its snapshot with the updates after it, read
+/// at one moment.
 async fn saved(pool: &PgPool, page: Uuid) -> Doc {
     let doc = Doc::new();
-    let snapshot = neon_store::documents::snapshot(pool, page)
-        .await
-        .expect("read");
-    let after = snapshot.as_ref().map_or(0, |snapshot| snapshot.last_seq);
-    let updates = neon_store::documents::updates_after(pool, page, after)
+    let saved = neon_store::documents::saved(pool, page)
         .await
         .expect("read");
     {
         let mut txn = doc.transact_mut();
-        for update in snapshot
+        for update in saved
+            .snapshot
             .map(|snapshot| snapshot.state)
             .into_iter()
-            .chain(updates.into_iter().map(|logged| logged.update))
+            .chain(saved.updates.into_iter().map(|logged| logged.update))
         {
             txn.apply_update(Update::decode_v1(&update).expect("decodes"))
                 .expect("applies");
         }
     }
     doc
+}
+
+/// The page's latest snapshot alone, without the updates logged after it; `None` before the
+/// first.
+async fn snapshot_of(pool: &PgPool, page: Uuid) -> Option<Doc> {
+    let snapshot = neon_store::documents::snapshot(pool, page)
+        .await
+        .expect("read")?;
+    let doc = Doc::new();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&snapshot.state).expect("decodes"))
+        .expect("applies");
+    Some(doc)
+}
+
+/// Whether the page's latest snapshot alone holds every change `written` counts. A snapshot
+/// is saved in one transaction with what it records on the page, its text among them, so
+/// once it holds a change they do too; the log after it tells nothing of them.
+async fn compacted(pool: &PgPool, page: Uuid, written: &StateVector) -> bool {
+    snapshot_of(pool, page)
+        .await
+        .is_some_and(|snapshot| snapshot.transact().state_vector() == *written)
+}
+
+/// The text search reads of the page.
+async fn search_text(pool: &PgPool, page: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT search_text FROM pages WHERE id = $1")
+        .bind(page)
+        .fetch_one(pool)
+        .await
+        .expect("read")
 }
 
 async fn logged_updates(pool: &PgPool, page: Uuid) -> i64 {
@@ -756,18 +785,19 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
         ada.write(line).await;
         dee.until(line, |doc, _| text_of(doc).ends_with(line)).await;
     }
-    // Updates are logged in short batches, so the log can be empty while the last change is
-    // still on its way: wait until the snapshot holds everything Ada wrote.
+    // Updates are logged in short batches, and a snapshot takes them in after: the log can be
+    // empty while the last change is still on its way, and hold it while the snapshot that
+    // takes it in is still being saved. Wait until the snapshot alone holds everything Ada
+    // wrote; then it took in every update logged.
     let written = ada.doc.transact().state_vector();
     eventually("a snapshot to take every update in", || async {
-        has_snapshot(&pool, page).await
-            && logged_updates(&pool, page).await == 0
-            && saved(&pool, page).await.transact().state_vector() == written
+        compacted(&pool, page, &written).await
     })
     .await;
+    assert_eq!(logged_updates(&pool, page).await, 0);
 
     // The snapshot is the document, to the last deletion: nothing is missing either way.
-    let snapshot = saved(&pool, page).await;
+    let snapshot = snapshot_of(&pool, page).await.expect("a snapshot");
     assert_eq!(text_of(&snapshot), "Replaced\nSecond\nThird");
     assert_eq!(
         neon_blocks::read_doc(&snapshot).expect("blocks"),
@@ -802,6 +832,70 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
         .map(uuid);
     assert_eq!(editor, ada_id);
     finish(&state, [room.server], vec![ada, dee]).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_s_text_moves_on_with_its_snapshot_not_its_log(pool: PgPool) {
+    // Every logged update compacts.
+    let limits = SyncLimits {
+        compact_updates: 1,
+        ..quick()
+    };
+    let state = state_of(pool.clone(), limits).await;
+    let app = router(state.clone(), false);
+    let room = room(&state, &app).await;
+    let page = uuid(&room.page);
+    let mut ada = Peer::join(room.server.addr, &room.page, room.team.ada.cookie(), "ada").await;
+    ada.write("First").await;
+    let first = ada.doc.transact().state_vector();
+    eventually("the first snapshot", || async {
+        compacted(&pool, page, &first).await
+    })
+    .await;
+    assert_eq!(search_text(&pool, page).await.as_deref(), Some("First"));
+
+    // The next change, stopped at the two moments a slow server shows it at: while the log's
+    // table is held the change cannot be logged, so the log is empty though the change was
+    // made; while the page's row is held the snapshot that takes it in cannot record its
+    // text, so it is not saved though the change is logged.
+    let mut log = pool.begin().await.expect("a transaction");
+    sqlx::query("LOCK TABLE page_updates IN SHARE MODE")
+        .execute(&mut *log)
+        .await
+        .expect("locked");
+    let mut row = pool.begin().await.expect("a transaction");
+    sqlx::query("SELECT 1 FROM pages WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(page)
+        .execute(&mut *row)
+        .await
+        .expect("locked");
+    ada.write("Second").await;
+    let written = ada.doc.transact().state_vector();
+    assert!(has_snapshot(&pool, page).await);
+    assert_eq!(logged_updates(&pool, page).await, 0);
+    log.commit().await.expect("let go");
+    eventually("the change to be logged", || async {
+        logged_updates(&pool, page).await == 1
+    })
+    .await;
+    // The snapshot and the log after it hold every change, but the snapshot alone does not
+    // yet, nor the text it records: a look at the two together is no sign that it was saved.
+    assert_eq!(saved(&pool, page).await.transact().state_vector(), written);
+    assert!(!compacted(&pool, page, &written).await);
+    assert_eq!(search_text(&pool, page).await.as_deref(), Some("First"));
+
+    // Saved, the snapshot holds the change, and the text with it.
+    row.rollback().await.expect("let go");
+    eventually("the snapshot to take the change in", || async {
+        compacted(&pool, page, &written).await
+    })
+    .await;
+    assert_eq!(
+        search_text(&pool, page).await.as_deref(),
+        Some("First\nSecond")
+    );
+    assert_eq!(logged_updates(&pool, page).await, 0);
+    finish(&state, [room.server], vec![ada]).await;
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
