@@ -7,12 +7,12 @@
 # tag without a cache; and a GitHub release with the Compose archive, the apps' installers, the
 # desktop apps' update feed and a SHA256SUMS file of them attached, whose notes name the images
 # and their tags and link the docs, before the ones GitHub generates from the merged pull
-# requests; its job gives the apps' files their build provenance. It needs no secret but the
-# workflow's own token, the Android keystore's, when the repository has them, to sign the APK
-# in a job of its own, and the desktop apps' updater key, when the repository has it, with
-# which Tauri's CLI signs the files the apps update themselves from as it bundles them, in a
-# step apart from the one that builds the apps. A release has no iOS app: that builds on a Mac
-# with Xcode, outside this workflow.
+# requests; its job gives the Compose archive, the apps' files and the update feed their build
+# provenance. It needs no secret but the workflow's own token, the Android keystore's, when the
+# repository has them, to sign the APK in a job of its own, and the desktop apps' updater key,
+# when the repository has it, with which Tauri's CLI signs the files the apps update themselves
+# from as it bundles them, in a step apart from the one that builds the apps. A release has no
+# iOS app: that builds on a Mac with Xcode, outside this workflow.
 #
 # No job that publishes or signs reads the Actions cache, which is neither signed nor checked:
 # a tag's run restores what its own ref or the default branch saved, which any code that ran in
@@ -202,6 +202,14 @@ jobs:
   # checks against the public key the apps carry. The job starts once the end-to-end tests
   # passed, so the key signs nothing of a release they failed. Without the key, as in a fork,
   # the apps build without those files, and the job's summary says so.
+  #
+  # Each app, the APK too, is built as the tag's version, so a release candidate's apps are,
+  # say, 0.2.3-rc.1. The updater and the Android app rank that below 0.2.3, and offer an app
+  # installed from a candidate the release it rehearses once that is out. The Windows setup,
+  # which compares the version it installs with the one installed, ranks it so too, as RPM
+  # does the 0.2.3~rc.1 Tauri gives the .rpm. Debian alone ranks 0.2.3-rc.1 above 0.2.3, so a
+  # candidate's .deb gets 0.2.3~rc.1 as well. Android installs the release's APK over the
+  # candidate's, whose versionCode is the same, and macOS takes the version as it is.
   desktop:
     name: App (${{ matrix.name }})
     needs: [version, e2e]
@@ -275,13 +283,15 @@ jobs:
         working-directory: apps/shell
         run: bun install --frozen-lockfile
       # The picker and the app's binary, without the updater's key: the crates' build scripts
-      # and proc macros, and the packages' code, run here.
+      # and proc macros, and the packages' code, run here. The app's version is the tag's, in
+      # place of the one tauri.conf.json takes from package.json, which a candidate's tag
+      # follows with -rc. and its number; the version job has checked the tag's form.
       - name: Build
         working-directory: apps/shell
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          args=()
+          args=(--config "{\"version\":\"${GITHUB_REF_NAME#v}\"}")
           if [ -n "$TARGET" ]; then args+=(--target "$TARGET"); fi
           bun run tauri build --ci --no-bundle "${args[@]}"
       # The installers, from the binary the build made, in the only step with the updater's
@@ -289,7 +299,8 @@ jobs:
       # rather than in tauri.conf.json, so that a build without the key, such as make app-build,
       # works as it is. First the checkout must be as the tag has it: a file the build left,
       # such as a tauri.<platform>.conf.json, which Tauri merges into its configuration, could
-      # add a command of its own to this step.
+      # add a command of its own to this step. The installers, their names and the version the
+      # updater's signatures name are the tag's, as the build's.
       - name: Bundle
         working-directory: apps/shell
         env:
@@ -303,7 +314,7 @@ jobs:
             printf 'The build changed the checkout, so nothing is bundled:\n%s\n' "$changed"
             exit 1
           fi
-          args=(--bundles "$BUNDLES")
+          args=(--bundles "$BUNDLES" --config "{\"version\":\"${GITHUB_REF_NAME#v}\"}")
           if [ -n "$TARGET" ]; then args+=(--target "$TARGET"); fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             args+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
@@ -311,12 +322,35 @@ jobs:
             echo "No updater key in the repository's secrets: this app is built without the files it updates itself from, and the release has no update feed." >> "$GITHUB_STEP_SUMMARY"
           fi
           bun run tauri bundle --ci "${args[@]}"
+      # Debian reads what follows a version's last hyphen as the package's revision, so it
+      # ranks 0.2.3-rc.1, the version Tauri gives a candidate's .deb, above 0.2.3, and apt
+      # would take the release's package for a downgrade. The candidate's package gets
+      # 0.2.3~rc.1 instead, which Debian ranks below 0.2.3; its files, their checksums and the
+      # file's name stay as they are.
+      - if: runner.os == 'Linux' && contains(github.ref_name, '-')
+        name: Rank a candidate's .deb below its release
+        run: |
+          release="${GITHUB_REF_NAME#v}"
+          package="$(printf '%s' "$release" | sed 's/-/~/')"
+          mapfile -d '' debs < <(find apps/shell/src-tauri/target -path '*/release/bundle/deb/*' \
+            -type f -name '*.deb' -print0)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          root="$RUNNER_TEMP/deb"
+          dpkg-deb --raw-extract "$deb" "$root"
+          if ! grep -qxF "Version: $release" "$root/DEBIAN/control"; then
+            echo "$deb is not of version $release" >&2
+            exit 1
+          fi
+          sed -i "s/^Version: .*/Version: $package/" "$root/DEBIAN/control"
+          dpkg-deb --root-owner-group -Zgzip --build "$root" "$deb"
+          test "$(dpkg-deb --field "$deb" Version)" = "$package"
+          dpkg-deb --info "$deb"
       # The installers, and the updater's files with their signatures, named for the release
-      # without the spaces of the product's name. Tauri names them after the apps' version,
-      # which a release candidate's tag follows with -rc. and its number, so a candidate's files
-      # are renamed for its tag, as its APK is named. The macOS app's archive, which Tauri names
-      # after the product alone, gets the version and the architecture, as the disk image has.
-      # Then each file's SHA-256, as this platform's output.
+      # without the spaces of the product's name. Tauri names them after the version the build
+      # had, the tag's, as the APK is named; each name must carry it. The macOS app's archive,
+      # which Tauri names after the product alone, gets the version and the architecture, as
+      # the disk image has. Then each file's SHA-256, as this platform's output.
       - id: collect
         name: Collect the installers
         env:
@@ -324,7 +358,6 @@ jobs:
           ARCH: ${{ matrix.arch }}
           TAG: ${{ github.ref_name }}
         run: |
-          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' apps/shell/src-tauri/Cargo.toml | head -n 1)"
           release="${TAG#v}"
           mkdir -p release-assets
           find apps/shell/src-tauri/target -path '*/release/bundle/*' -type f \
@@ -335,7 +368,11 @@ jobs:
               name="$(basename "$file")"
               case "$name" in
                 *.app.tar.gz | *.app.tar.gz.sig) name="Neon-Teamspace_${release}_${ARCH}.app${name#*.app}" ;;
-                *) name="${name// /-}"; name="${name/"$version"/$release}" ;;
+                *) name="${name// /-}" ;;
+              esac
+              case "$name" in
+                *[_-]"$release"[_-]*) ;;
+                *) echo "$name does not carry the version $release" >&2; exit 1 ;;
               esac
               cp "$file" "release-assets/$name"
             done
@@ -403,9 +440,11 @@ jobs:
       # The runner's SDK comes with NDKs; the newest is the one Tauri builds with.
       - name: NDK
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # As the tag's version, as the desktop apps are: Tauri gives the APK the version as its
+      # versionName, and the same versionCode to a candidate and its release.
       - name: Build
         working-directory: apps/shell
-        run: bun run tauri android build --ci --apk
+        run: bun run tauri android build --ci --apk --config "{\"version\":\"${GITHUB_REF_NAME#v}\"}"
       - id: checksum
         name: Checksum
         run: |
@@ -606,11 +645,15 @@ jobs:
         run: |
           echo "$SHA256  $RUNNER_TEMP/feed/latest.json" | sha256sum --check --strict
           cp "$RUNNER_TEMP/feed/latest.json" release-assets/
-      # Each of them gets build provenance, an attestation of the workflow run and the commit
-      # that made it, here rather than in the jobs that built them, which run the crates' build
-      # scripts and the packages' code, and only once every check passed. As a safety net, as
-      # for the images' signatures, not should the repository ever be private, where GitHub
-      # keeps attestations only on Enterprise plans.
+      # The Compose archive this job wrote, beside the apps' files, to be attested and attached
+      # with them.
+      - name: Add the Compose archive
+        run: cp dist/neon-teamspace-compose-*.tar.gz release-assets/
+      # Each of them, the Compose archive too, gets build provenance, an attestation of the
+      # workflow run and the commit that made it, here rather than in the jobs that built the
+      # apps, which run the crates' build scripts and the packages' code, and only once every
+      # check passed. As a safety net, as for the images' signatures, not should the repository
+      # ever be private, where GitHub keeps attestations only on Enterprise plans.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -619,7 +662,6 @@ jobs:
       # the updater's signatures too, as sha256sum --check reads it.
       - name: Checksums
         run: |
-          cp dist/neon-teamspace-compose-*.tar.gz release-assets/
           cd release-assets
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
@@ -666,7 +708,7 @@ jobs:
           apps=""
           if [ "$release" != "$version" ]; then
             candidate=" This pre-release rehearses $release: unless \`NEON_VERSION=$version\` is set in \`deployments/.env\`, the Compose file runs the images of $release, which only that release publishes."
-            apps=" Their names carry this pre-release's version, $version."
+            apps=" They are built as this pre-release's version, $version, which their names carry, so an app installed from them is offered $release once it is out."
           fi
           signed="They are not signed, as the repository is private."
           if [ "$SIGNED" = true ]; then

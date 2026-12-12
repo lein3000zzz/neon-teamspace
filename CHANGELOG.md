@@ -12,6 +12,112 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.4 - 2026-12-12
+
+Fixes to how a release is installed and shipped. The commands that download a release's
+Compose archive stop at a failed download, the archive gets build provenance as the apps'
+files do, and a release candidate's apps are built as the candidate's version, so that an
+app installed from one is offered its release. The release also moves lettre, the mail
+library, past five advisories, none of which puts Neon's mail at risk, and with it Neon reads a
+mail server's extensions in any case. It adds no migration, and for an instance on 0.2.3 the
+upgrade is one click. An instance on 0.2.2 is offered 0.2.4 directly: that click also makes
+0.2.3's move, with its three migrations, so going back to 0.2.2 takes the backup taken
+before, and everyone with a page open reloads it afterwards.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning, no answer lost
+or gained a field, and there is no new migration. One thing behaves differently, and only in
+a release candidate's apps, so no instance needs to do anything for it:
+
+- A release candidate's apps are built as the candidate's own version, as **Changed** says.
+  An app installed from `0.2.4-rc.1`, say, reports `0.2.4-rc.1`, where a candidate's apps
+  reported the version of the release the candidate rehearses, and a candidate's `.deb` and
+  `.rpm` give their package `0.2.4~rc.1` rather than `0.2.4`. The files' names carried the
+  candidate's version before as well, and a release's own apps are built as they were. (#97)
+
+### Upgrading from 0.2.3
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.4 in
+**Admin > Settings**; nothing else is needed. The Compose file of 0.2.4 differs from 0.2.3's
+only in the release its images default to, and the example files are the same, so neither
+`deployments/.env` nor `deployments/server.env` needs a new variable, and there is no new
+setting. Without the updater, the panel's commands do the same by hand: set `NEON_VERSION`
+to `0.2.4` in `deployments/.env`, then pull and run `up -d --wait`. Either way, keep
+`NEON_VERSION` set afterwards: while it is blank, the Compose file kept from 0.2.3, or from
+an older release, runs that release's images. Unpacking the 0.2.4 Compose archive, which
+gives the file 0.2.4's default, is optional. Then check that `GET /api/v1/meta` says 0.2.4.
+
+The server and the web app edit pages as 0.2.3's do, so pages open during the update
+reconnect once the server is back, and nobody needs to reload. As 0.2.4 adds no migration, a
+0.2.3 server runs on the database as 0.2.4 leaves it: going back to 0.2.3 takes no restore,
+only `NEON_VERSION` set back to `0.2.3`, then pull and `up -d --wait`.
+
+An instance on 0.2.2 is offered 0.2.4 directly, and its updater installs it as it would
+0.2.3. That one click also makes the move 0.2.3's **Upgrading from 0.2.2** describes, and
+needs the same: read 0.2.3's **Breaking changes** first, take a backup, and ask people to
+stop typing before the update and to reload Neon after it, as the server turns away 0.2.2's
+web app when it opens a page. The new server applies 0.2.3's three migrations as it starts,
+`page_changes`, `client_refs` and `oauth_refresh_grace`, which together take well under a
+second. Once they have run, a 0.2.2 server refuses the database, so going back to 0.2.2
+takes the backup taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since. Keep `NEON_VERSION` set afterwards: while it
+is blank, the 0.2.2 Compose file runs the 0.2.2 images, and a 0.2.2 server does not start on
+the migrated database. The update also brings 0.2.3's security fix: in 0.2.2, anyone signed
+in, any API or OAuth token and anyone holding an incoming webhook's address can make the
+server abort, so upgrade soon.
+
+An instance on 0.2.1 or 0.2.0 is offered 0.2.4 directly as well, and the migrations of 0.2.2
+and 0.2.3 then run too. Read the **Breaking changes** of 0.2.2 and 0.2.3 first, and from
+0.2.0 also 0.2.1's.
+
+### Changed
+
+- A release candidate's apps are built as the candidate's own version, such as `0.2.4-rc.1`,
+  which they report and their files' names carry, where they reported the version of the
+  release the candidate rehearses. The apps rank a candidate below its release, so an app
+  installed from a candidate is offered that release once it is out, as an app of an older
+  release is. A candidate's `.deb` and `.rpm` give their package the version `0.2.4~rc.1`,
+  which the system's package manager ranks below `0.2.4` too. (#97)
+- lettre moves from 0.11.24 to 0.11.26 in the server, and with it email-encoding from 0.4.3
+  to 0.4.4, for RUSTSEC-2026-0665 to RUSTSEC-2026-0669, none of which puts Neon's mail at risk.
+  Under RUSTSEC-2026-0668, a CR or LF in a custom header's name could send its value under
+  another header, or end the headers there; Neon's custom headers, `Auto-Submitted`,
+  `List-Unsubscribe` and `List-Unsubscribe-Post`, have constant names. Under
+  RUSTSEC-2026-0669, a line break in an SMTP command's argument ended the command, and the
+  mail server read what followed as commands of its own; Neon greets the mail server with an
+  address literal made from the connection's own IP address, such as `EHLO [172.18.0.3]`,
+  sends no `VRFY`, `EXPN` or `HELP`, and passes no `MAIL FROM` or `RCPT TO` parameter of its
+  own. RUSTSEC-2026-0665 is in the file transport, which the server's build leaves out, and
+  RUSTSEC-2026-0667 in builds for WebAssembly, which the server never is. Under
+  RUSTSEC-2026-0666, turning a body's line endings into CRLF took time that grows with the
+  square of its lines; in Neon's mail, names, titles and comment excerpts are on one line,
+  and the only text from someone other than an admin that keeps its line breaks is a request
+  to join's note, of at most 500 characters, which takes no noticeable time. (#98)
+- Dependency updates: serde moves from 1.0.229 to 1.0.230, as 1.0.229 was yanked, in the
+  server and the updater (#98) and in the apps (#99).
+
+### Fixed
+
+- The command that downloads a release's Compose archive, in the README, the install page and
+  the upgrade steps, piped curl into tar. On macOS, tar took a failed download for an empty
+  archive and exited 0, so the next step failed with `No such file`. The command now saves
+  the archive, unpacks it only once the download succeeded and removes it after, and a failed
+  download stops the commands that follow it at curl's error. The install page starts the
+  stack in commands of their own, to run once `deployments/.env` has the database's password.
+  An upgrade whose download fails leaves the stack on the release it runs. (#97)
+- The Compose archive a release attaches had no build provenance, as the release workflow
+  added it to the release's files after it attested them. It is now attested with the apps'
+  files, so `gh attestation verify` checks it as it checks them. (#97)
+- The browser's tab read `Neon Teamspace | Neon Teamspace` on the docs' home page, on the docs
+  site and on an instance's `/docs`. It now reads `Documentation | Neon Teamspace`. (#97)
+- A mail server that lists its extensions in lower case in its answer to EHLO, such as
+  `starttls` or `auth plain`, is now understood, as lettre 0.11.26 reads them in any case.
+  With `mail.tls` at `starttls`, its default, 0.2.3 refused to send through such a server,
+  saying it does not offer STARTTLS, and with `mail.username` set it did not sign in, saying
+  the server offers no sign-in or none that Neon signs in by. (#98)
+
 ## 0.2.3 - 2026-12-08
 
 Obsidian's callouts, highlights and embedded pages, in the editor and in the markdown the

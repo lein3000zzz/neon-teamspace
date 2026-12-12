@@ -165,19 +165,44 @@ describe("updaterFeed", () => {
     });
   });
 
-  it("takes a release candidate's files from its tag, for the version it rehearses", () => {
+  it("announces a release candidate as its tag's version, and links its release's notes", () => {
     const signer = makeKeys();
-    const dir = release(signer, "v0.2.0-rc.1", "0.2.0");
+    const dir = release(signer, "v0.2.0-rc.1", "0.2.0-rc.1");
 
     const feed = feedOf(updaterFeed(options(dir, signer, { tag: "v0.2.0-rc.1" })));
 
-    expect(feed.version).toBe("0.2.0");
+    // Below 0.2.0, which is then offered to an app installed from the candidate.
+    expect(feed.version).toBe("0.2.0-rc.1");
     expect(feed.notes).toBe(
       "What changed: https://github.com/lein3000zzz/neon-teamspace/blob/v0.2.0-rc.1/CHANGELOG.md#020---2026-12-01",
     );
     expect(feed.platforms["windows-x86_64"]?.url).toBe(
       "https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.0-rc.1/Neon-Teamspace_0.2.0-rc.1_x64-setup.exe",
     );
+  });
+
+  it("refuses a candidate's files signed as the release it rehearses", () => {
+    const signer = makeKeys();
+    const dir = release(signer, "v0.2.0-rc.1", "0.2.0");
+
+    expect(problemsOf(updaterFeed(options(dir, signer, { tag: "v0.2.0-rc.1" })))).toEqual([
+      "darwin-aarch64: Neon-Teamspace_0.2.0-rc.1_aarch64.app.tar.gz's signature names version 0.2.0, not 0.2.0-rc.1",
+      "darwin-x86_64: Neon-Teamspace_0.2.0-rc.1_x64.app.tar.gz's signature names version 0.2.0, not 0.2.0-rc.1",
+      "windows-x86_64: Neon-Teamspace_0.2.0-rc.1_x64-setup.exe's signature names version 0.2.0, not 0.2.0-rc.1",
+      "linux-x86_64: Neon-Teamspace_0.2.0-rc.1_amd64.AppImage's signature names version 0.2.0, not 0.2.0-rc.1",
+    ]);
+  });
+
+  it("refuses a tag of another version than the apps' crate's", () => {
+    const signer = makeKeys();
+
+    for (const tag of ["v0.2.1", "v0.2.1-rc.1", "v0.2.0-beta.1"]) {
+      const dir = release(signer, tag, tag.slice(1));
+
+      expect(problemsOf(updaterFeed(options(dir, signer, { tag })))).toEqual([
+        `the tag ${tag} is neither v0.2.0 nor a release candidate of it`,
+      ]);
+    }
   });
 
   it("makes nothing of a release built without the signing key", () => {

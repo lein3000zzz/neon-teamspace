@@ -26,9 +26,13 @@ from source on a Mac, as [Building from source](#building-from-source) says.
 The release's `.app.tar.gz` archives, the `.sig` files and `latest.json` are what the
 installed apps [update themselves](#updates) from; installing needs none of them.
 
-A release candidate, such as `v0.3.0-rc.1`, is marked as a pre-release, and its files carry
-the candidate's version in their names, as `Neon-Teamspace_0.3.0-rc.1_x64-setup.exe`. The
-apps in them are those of the release the candidate rehearses, and report its version.
+A release candidate, such as `v0.3.0-rc.1`, is marked as a pre-release. Its apps are built
+as the candidate's version, which they report and their files' names carry, as
+`Neon-Teamspace_0.3.0-rc.1_x64-setup.exe`. The apps never [update](#updates) to a
+pre-release, and rank a candidate below its release, so an app installed from `0.3.0-rc.1`
+is offered `0.3.0` once it is out, as an app of an older release is. The system's package
+manager ranks them the same way: a candidate's `.deb` and `.rpm` give their package the
+version `0.3.0~rc.1`, which comes before `0.3.0`.
 
 The macOS and Windows apps are not signed with a developer certificate, so the system warns
 the first time one opens. On macOS, try to open the app once, then choose **Open Anyway** for
