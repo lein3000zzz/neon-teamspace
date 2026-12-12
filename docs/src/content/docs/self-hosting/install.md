@@ -42,14 +42,16 @@ Each release on GitHub attaches its Compose archive, `neon-teamspace-compose-` a
 `.tar.gz`. It holds the Compose file, the example settings, the observability profile's
 Grafana files and the license, at the paths they have in the repository, so every command on
 this page works from the directory it is unpacked in. The Caddyfile is not in it: it is part
-of the web image, which checks it as it builds. Unpack the archive into a directory of its
-own, copy the example settings to `deployments/.env`, set the database's password in it, and
-start the stack:
+of the web image, which checks it as it builds. Download the archive into a directory of its
+own and unpack it, copy the example settings to `deployments/.env`, set the database's
+password in it, and start the stack:
 
 ```sh
 mkdir neon-teamspace && cd neon-teamspace
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz | tar -xz --strip-components=1
-cp deployments/.env.example deployments/.env
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.3.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.3.tar.gz &&
+  cp deployments/.env.example deployments/.env
 openssl rand -hex 24       # a password: put it in deployments/.env as POSTGRES_PASSWORD
 docker compose -f deployments/docker-compose.yml pull
 docker compose -f deployments/docker-compose.yml up -d
@@ -60,7 +62,8 @@ The instance is then at `http://127.0.0.1:3000/`, and these docs at
 Compose file runs the images of the release it belongs to, which its `image` lines name, and
 `NEON_VERSION` in `deployments/.env` names another. It has no build sections, so an image
 that cannot be pulled, such as one of a mistyped version, stops the start instead of being
-built from whatever the directory holds.
+built from whatever the directory holds. Likewise, an archive that cannot be downloaded stops
+the commands at curl's error, before anything is unpacked.
 
 Neither the download nor the pull needs a GitHub account. The GitHub CLI, signed in, can
 fetch the archive instead, for `tar` to unpack:

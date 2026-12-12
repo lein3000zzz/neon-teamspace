@@ -80,12 +80,15 @@ In the directory the [install](/docs/self-hosting/install/#starting-it) unpacked
 in, unpack the new release's over it, then pull and start its images:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz | tar -xz --strip-components=1
-docker compose -f deployments/docker-compose.yml pull
-docker compose -f deployments/docker-compose.yml up -d --wait
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.3.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.3.tar.gz &&
+  docker compose -f deployments/docker-compose.yml pull &&
+  docker compose -f deployments/docker-compose.yml up -d --wait
 ```
 
-With the GitHub CLI, signed in, `gh release download v0.2.3 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
+A download that fails, such as one of a mistyped version, stops the commands at curl's error,
+and the stack keeps running the release it ran. With the GitHub CLI, signed in, `gh release download v0.2.3 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz' --clobber`
 fetches the archive instead, for `tar -xzf neon-teamspace-compose-0.2.3.tar.gz --strip-components=1`
 to unpack.
 
@@ -323,8 +326,10 @@ Take a [backup](/docs/self-hosting/backups/) first, then, in the directory the i
 unpacked the 0.1.0 archive in, unpack the new one and compare the examples:
 
 ```sh
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz | tar -xz --strip-components=1
-diff deployments/.env.example deployments/.env
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.3.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.3.tar.gz &&
+  diff deployments/.env.example deployments/.env
 ```
 
 The new `deployments/.env.example` has three variables more, `COMPOSE_PROFILES`,
