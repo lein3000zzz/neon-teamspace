@@ -137,9 +137,9 @@ reload. As there is no migration, a 0.2.3 server runs on the database as 0.2.4 l
 going back to 0.2.3 takes no restore: set `NEON_VERSION` back to `0.2.3` in
 `deployments/.env`, then `pull` and `up -d --wait`. The rest of 0.2.4 changes release
 candidates' apps, the commands that download the Compose archive, the archive's build
-provenance and the mail library, which moves past five advisories that do not reach Neon's
-mail, as the [changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md)
-says.
+provenance and the mail library, which moves past five advisories, none of which puts Neon's
+mail at risk, as the
+[changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md) says.
 
 :::note[Still on 0.2.2]
 A 0.2.2 server is offered 0.2.4 directly, and its updater installs it as it would 0.2.3. That

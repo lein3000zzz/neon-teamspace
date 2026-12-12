@@ -18,8 +18,8 @@ Fixes to how a release is installed and shipped. The commands that download a re
 Compose archive stop at a failed download, the archive gets build provenance as the apps'
 files do, and a release candidate's apps are built as the candidate's version, so that an
 app installed from one is offered its release. The release also moves lettre, the mail
-library, past five advisories, none of which reach Neon's mail, and with it Neon reads a mail
-server's extensions in any case. It adds no migration, and for an instance on 0.2.3 the
+library, past five advisories, none of which puts Neon's mail at risk, and with it Neon reads a
+mail server's extensions in any case. It adds no migration, and for an instance on 0.2.3 the
 upgrade is one click. An instance on 0.2.2 is offered 0.2.4 directly: that click also makes
 0.2.3's move, with its three migrations, so going back to 0.2.2 takes the backup taken
 before, and everyone with a page open reloads it afterwards.
@@ -81,7 +81,7 @@ and 0.2.3 then run too. Read the **Breaking changes** of 0.2.2 and 0.2.3 first, 
   release is. A candidate's `.deb` and `.rpm` give their package the version `0.2.4~rc.1`,
   which the system's package manager ranks below `0.2.4` too. (#97)
 - lettre moves from 0.11.24 to 0.11.26 in the server, and with it email-encoding from 0.4.3
-  to 0.4.4, for RUSTSEC-2026-0665 to RUSTSEC-2026-0669, none of which reaches Neon's mail.
+  to 0.4.4, for RUSTSEC-2026-0665 to RUSTSEC-2026-0669, none of which puts Neon's mail at risk.
   Under RUSTSEC-2026-0668, a CR or LF in a custom header's name could send its value under
   another header, or end the headers there; Neon's custom headers, `Auto-Submitted`,
   `List-Unsubscribe` and `List-Unsubscribe-Post`, have constant names. Under
