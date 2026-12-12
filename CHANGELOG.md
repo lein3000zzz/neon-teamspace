@@ -29,8 +29,9 @@ next one's section may say `Unreleased` instead of a date.
   the upgrade steps, piped curl into tar. On macOS, tar took a failed download for an empty
   archive and exited 0, so the next step failed with `No such file`. The command now saves
   the archive, unpacks it only once the download succeeded and removes it after, and a failed
-  download stops the steps that follow at curl's error. An upgrade whose download fails
-  leaves the stack on the release it runs.
+  download stops the commands that follow it at curl's error. The install page starts the
+  stack in commands of their own, to run once `deployments/.env` has the database's password.
+  An upgrade whose download fails leaves the stack on the release it runs.
 - The Compose archive a release attaches had no build provenance, as the release workflow
   added it to the release's files after it attested them. It is now attested with the apps'
   files, so `gh attestation verify` checks it as it checks them.

@@ -112,6 +112,7 @@ jobs:
               - api/openapi.json
               - scripts/**
               - deny.toml
+              - README.md # a docs test checks its download of the Compose archive
             e2e:
               - *shared
               - e2e/**
