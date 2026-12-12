@@ -108,6 +108,20 @@ describe("release.yml", () => {
     expect(desktop.findLastIndex((step) => step.run?.includes("tauri build"))).toBeLessThan(bundle);
   });
 
+  it("builds and bundles every app as the tag's version", () => {
+    const tauri = steps().filter(({ step }) =>
+      /\btauri (?:build|bundle|android build)\b/.test(step.run ?? ""),
+    );
+    expect(tauri.map(({ label }) => label).toSorted()).toEqual([
+      "android: Build",
+      "desktop: Build",
+      "desktop: Bundle",
+    ]);
+    for (const { step } of tauri) {
+      expect(step.run).toContain('--config "{\\"version\\":\\"${GITHUB_REF_NAME#v}\\"}"');
+    }
+  });
+
   it("signs nothing with a key of the repository's before the end-to-end tests pass", () => {
     const signers = Object.entries(workflow.jobs)
       .filter(([, definition]) => SECRET.test(JSON.stringify(definition)))
