@@ -1,8 +1,9 @@
 ---
-title: Neon Teamspace
+title: Documentation
 description: A self-hosted team workspace with block-based pages, databases and boards, edited together in real time, and agents as teammates over MCP.
 template: splash
 hero:
+  title: Neon Teamspace
   tagline: A self-hosted team workspace. Block-based pages, databases and boards, edited together in real time, with agents working beside people over MCP.
   actions:
     - text: Read the introduction
