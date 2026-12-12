@@ -96,7 +96,7 @@ and 0.2.3 then run too. Read the **Breaking changes** of 0.2.2 and 0.2.3 first, 
   and the only text from someone other than an admin that keeps its line breaks is a request
   to join's note, of at most 500 characters, which takes no noticeable time. (#98)
 - Dependency updates: serde moves from 1.0.229 to 1.0.230, as 1.0.229 was yanked, in the
-  server and the updater (#98) and in the apps.
+  server and the updater (#98) and in the apps (#99).
 
 ### Fixed
 
