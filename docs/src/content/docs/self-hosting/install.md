@@ -42,15 +42,24 @@ Each release on GitHub attaches its Compose archive, `neon-teamspace-compose-` a
 `.tar.gz`. It holds the Compose file, the example settings, the observability profile's
 Grafana files and the license, at the paths they have in the repository, so every command on
 this page works from the directory it is unpacked in. The Caddyfile is not in it: it is part
-of the web image, which checks it as it builds. Unpack the archive into a directory of its
-own, copy the example settings to `deployments/.env`, set the database's password in it, and
-start the stack:
+of the web image, which checks it as it builds. Download the archive into a directory of its
+own, unpack it and copy the example settings to `deployments/.env`:
 
 ```sh
 mkdir neon-teamspace && cd neon-teamspace
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz | tar -xz --strip-components=1
-cp deployments/.env.example deployments/.env
-openssl rand -hex 24       # a password: put it in deployments/.env as POSTGRES_PASSWORD
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.3/neon-teamspace-compose-0.2.3.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.3.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.3.tar.gz &&
+  cp deployments/.env.example deployments/.env
+```
+
+An archive that cannot be downloaded, such as one of a mistyped version, stops these commands
+at curl's error, before anything is unpacked. Once they have run, set `POSTGRES_PASSWORD` in
+`deployments/.env` to letters and digits, such as the output of `openssl rand -hex 24`;
+Postgres reads it once, as the first start creates its volume. Then pull the images and start
+the stack:
+
+```sh
 docker compose -f deployments/docker-compose.yml pull
 docker compose -f deployments/docker-compose.yml up -d
 ```

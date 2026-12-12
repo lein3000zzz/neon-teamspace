@@ -135,6 +135,46 @@ describe("checkVersions", () => {
     ]);
   });
 
+  it("takes the next release's unreleased section above the version's, but not for a release", () => {
+    const patch = repository("1.2.3", {
+      "CHANGELOG.md": "# Changelog\n\n## 1.2.4 - Unreleased\n\n## 1.2.3 - 2026-11-27\n",
+    });
+    const minor = repository("1.2.3", {
+      "CHANGELOG.md": "# Changelog\n\n## 1.3.0 - Unreleased\n\n## 1.2.3 - 2026-11-27\n",
+    });
+
+    expect(checkVersions(patch, "neon 1.2.3")).toEqual([]);
+    expect(checkVersions(minor, "neon 1.2.3")).toEqual([]);
+    expect(checkVersions(patch, "neon 1.2.3", "v1.2.3")).toEqual([
+      "CHANGELOG.md: its newest section is 1.2.4",
+    ]);
+  });
+
+  it("fails a later section above the version's that is dated, or above another version's", () => {
+    const dated = repository("1.2.3", {
+      "CHANGELOG.md": "## 1.2.4 - 2026-12-01\n\n## 1.2.3 - 2026-11-27\n",
+    });
+    const skipped = repository("1.2.3", {
+      "CHANGELOG.md": "## 1.2.4 - Unreleased\n\n## 1.2.2 - 2026-11-27\n",
+    });
+    const alone = repository("1.2.3", { "CHANGELOG.md": "## 1.2.4 - Unreleased\n" });
+    const earlier = repository("1.2.3", {
+      "CHANGELOG.md": "## 1.2.3-rc.1 - Unreleased\n\n## 1.2.3 - 2026-11-27\n",
+    });
+
+    expect(checkVersions(dated, "neon 1.2.3")).toEqual([
+      "CHANGELOG.md: its newest section is 1.2.4",
+    ]);
+    for (const root of [skipped, alone]) {
+      expect(checkVersions(root, "neon 1.2.3")).toEqual([
+        "CHANGELOG.md: the section after 1.2.4's, which is unreleased, is not 1.2.3's",
+      ]);
+    }
+    expect(checkVersions(earlier, "neon 1.2.3")).toEqual([
+      "CHANGELOG.md: its newest section is 1.2.3-rc.1",
+    ]);
+  });
+
   it("fails a changelog whose newest section is another version's or has no version", () => {
     const older = repository("1.3.0", { "CHANGELOG.md": "## 1.2.3 - 2026-11-27\n" });
     const unnamed = repository("1.3.0", { "CHANGELOG.md": "## Next\n\n## 1.3.0 - 2026-11-27\n" });

@@ -32,8 +32,18 @@ const NEWER: &str = "9.9.9";
 const UPDATE: &[u8] = b"the bytes of an update, as a test serves them";
 
 fn app() -> App<MockRuntime> {
+    app_as(None)
+}
+
+/// The app as tauri.conf.json makes it, or as a build of `version`, as the release workflow
+/// builds a release candidate's apps as the candidate's version.
+fn app_as(version: Option<&str>) -> App<MockRuntime> {
+    let mut context = tauri::generate_context!();
+    if let Some(version) = version {
+        context.package_info_mut().version = version.parse().expect("a version");
+    }
     neon_shell::shell(mock_builder())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the app builds")
 }
 
@@ -217,6 +227,27 @@ async fn a_release_no_newer_than_the_app_is_no_update() {
     let current = env!("CARGO_PKG_VERSION");
     let candidate = format!("{current}-rc.1");
     for version in [current, "0.0.9", candidate.as_str()] {
+        let origin = release(version, &sign(&keys, UPDATE, Some(version))).await;
+        let found = check(&app, &origin, &key)
+            .await
+            .expect("the check succeeds");
+        assert!(found.is_none(), "{version} was taken for an update");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_built_as_a_release_candidate_is_offered_its_release() {
+    let release_version = env!("CARGO_PKG_VERSION");
+    let candidate = format!("{release_version}-rc.1");
+    let app = app_as(Some(&candidate));
+    let (keys, key) = keys();
+    let origin = release(release_version, &sign(&keys, UPDATE, Some(release_version))).await;
+    let update = announced(&app, &origin, &key).await;
+    assert_eq!(update.version, release_version);
+    assert_eq!(update.current_version, candidate);
+    // Nor is it offered its own candidate, or an earlier one.
+    let earlier = format!("{release_version}-rc.0");
+    for version in [candidate.as_str(), earlier.as_str()] {
         let origin = release(version, &sign(&keys, UPDATE, Some(version))).await;
         let found = check(&app, &origin, &key)
             .await
