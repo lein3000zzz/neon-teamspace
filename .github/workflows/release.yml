@@ -645,11 +645,15 @@ jobs:
         run: |
           echo "$SHA256  $RUNNER_TEMP/feed/latest.json" | sha256sum --check --strict
           cp "$RUNNER_TEMP/feed/latest.json" release-assets/
-      # Each of them gets build provenance, an attestation of the workflow run and the commit
-      # that made it, here rather than in the jobs that built them, which run the crates' build
-      # scripts and the packages' code, and only once every check passed. As a safety net, as
-      # for the images' signatures, not should the repository ever be private, where GitHub
-      # keeps attestations only on Enterprise plans.
+      # The Compose archive this job wrote, beside the apps' files, to be attested and attached
+      # with them.
+      - name: Add the Compose archive
+        run: cp dist/neon-teamspace-compose-*.tar.gz release-assets/
+      # Each of them, the Compose archive too, gets build provenance, an attestation of the
+      # workflow run and the commit that made it, here rather than in the jobs that built the
+      # apps, which run the crates' build scripts and the packages' code, and only once every
+      # check passed. As a safety net, as for the images' signatures, not should the repository
+      # ever be private, where GitHub keeps attestations only on Enterprise plans.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -658,7 +662,6 @@ jobs:
       # the updater's signatures too, as sha256sum --check reads it.
       - name: Checksums
         run: |
-          cp dist/neon-teamspace-compose-*.tar.gz release-assets/
           cd release-assets
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS

@@ -122,6 +122,21 @@ describe("release.yml", () => {
     }
   });
 
+  it("attests the Compose archive with the apps' files, copying nothing in after", () => {
+    const release = job("release").steps ?? [];
+    const attest = release.findIndex((step) => step.uses?.startsWith("actions/attest@") === true);
+    expect(release[attest]?.with?.["subject-path"]).toBe("release-assets/*");
+    const copies = release
+      .map((step, index) => ({ step, index }))
+      .filter(({ step }) => /\bcp\b.*release-assets\//.test(step.run ?? ""));
+    expect(copies.some(({ step }) => step.run?.includes("dist/neon-teamspace-compose-"))).toBe(
+      true,
+    );
+    for (const { step, index } of copies) {
+      expect([step.name, index < attest]).toEqual([step.name, true]);
+    }
+  });
+
   it("signs nothing with a key of the repository's before the end-to-end tests pass", () => {
     const signers = Object.entries(workflow.jobs)
       .filter(([, definition]) => SECRET.test(JSON.stringify(definition)))
