@@ -12,6 +12,31 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.4 - Unreleased
+
+### Changed
+
+- A release candidate's apps are built as the candidate's own version, such as `0.2.4-rc.1`,
+  which they report and their files' names carry, where they reported the version of the
+  release the candidate rehearses. The apps rank a candidate below its release, so an app
+  installed from a candidate is offered that release once it is out, as an app of an older
+  release is. A candidate's `.deb` and `.rpm` give their package the version `0.2.4~rc.1`,
+  which the system's package manager ranks below `0.2.4` too.
+
+### Fixed
+
+- The command that downloads a release's Compose archive, in the README, the install page and
+  the upgrade steps, piped curl into tar. On macOS, tar took a failed download for an empty
+  archive and exited 0, so the next step failed with `No such file`. The command now saves
+  the archive, unpacks it only once the download succeeded and removes it after, and a failed
+  download stops the steps that follow at curl's error. An upgrade whose download fails
+  leaves the stack on the release it runs.
+- The Compose archive a release attaches had no build provenance, as the release workflow
+  added it to the release's files after it attested them. It is now attested with the apps'
+  files, so `gh attestation verify` checks it as it checks them.
+- The browser's tab read `Neon Teamspace | Neon Teamspace` on the docs' home page, on the docs
+  site and on an instance's `/docs`. It now reads `Documentation | Neon Teamspace`.
+
 ## 0.2.3 - 2026-12-08
 
 Obsidian's callouts, highlights and embedded pages, in the editor and in the markdown the
