@@ -1198,17 +1198,13 @@ impl Document {
 
     /// Looks at the document's mentions once it has settled: when it mentions someone the
     /// latest snapshot does not, it is saved as one now, which tells them, rather than when
-    /// enough changes come or it unloads.
+    /// enough changes come or it unloads. They are those of the blocks that read, as a
+    /// snapshot records them.
     async fn settle(&mut self) {
         self.settle_at = None;
         let now = {
             let txn = self.awareness.doc().transact();
-            neon_blocks::read(&txn, &self.fragment)
-                .ok()
-                .map(|document| mentioned_users(&document))
-        };
-        let Some(now) = now else {
-            return;
+            mentioned_users(&neon_blocks::read_lenient(&txn, &self.fragment).document)
         };
         if !now.is_subset(&self.mentions) && self.storage.needs_snapshot() {
             debug!(
@@ -1238,38 +1234,44 @@ impl Document {
     /// wrote their mention. The mentions are recorded in a savepoint of their own: should that fail,
     /// which is logged, the snapshot is saved without them. Returns whether it was saved. A
     /// failure is logged, and the updates stay.
+    ///
+    /// A document that does not read whole, such as one holding a block of a type this
+    /// server does not know, is recorded as a lenient read gives it, as search reindexes it:
+    /// the text, the mentions and the version are those of the blocks that read. Its files
+    /// are those, and every file the rest names besides, which a newer editor may show still.
     async fn compact(&mut self) -> bool {
         let guard = self.inner.red.start("compact");
         // The whole document read as blocks and encoded: off the async threads.
         let read = || {
             let txn = self.awareness.doc().transact();
-            let (text, files, document, mentioned) = match neon_blocks::read(&txn, &self.fragment) {
-                Ok(document) => (
-                    Some(document.plain_text()),
-                    Some(crate::attachments::shown_files(&document)),
-                    document,
-                    neon_blocks::mention_items(&txn, &self.fragment)
+            let (document, files, mentioned) = match neon_blocks::read(&txn, &self.fragment) {
+                Ok(document) => {
+                    let files = crate::attachments::shown_files(&document);
+                    let mentioned = neon_blocks::mention_items(&txn, &self.fragment)
                         .ok()
-                        .map(|items| self.credited(items)),
-                ),
+                        .map(|items| self.credited(items));
+                    (document, files, mentioned)
+                }
                 Err(error) => {
+                    let lenient = neon_blocks::read_lenient(&txn, &self.fragment);
                     // Its structure, never its content.
                     warn!(
                         %error,
-                        "the document does not read as blocks; its search text and files stay"
+                        blocks = lenient.dropped,
+                        "the document does not read as blocks; its text, files and mentions \
+                         are those of a lenient read, which leaves those blocks out, and the \
+                         files they name are kept"
                     );
-                    (
-                        None,
-                        None,
-                        neon_blocks::read_lenient(&txn, &self.fragment).document,
-                        None,
-                    )
+                    let named = neon_blocks::attribute_strings(&txn, &self.fragment);
+                    let files = crate::attachments::shown_or_named_files(&lenient.document, &named);
+                    let items = neon_blocks::mention_items_lenient(&txn, &self.fragment);
+                    (lenient.document, files, Some(self.credited(items)))
                 }
             };
             (
                 txn.encode_state_as_update_v1(&StateVector::default()),
                 txn.state_vector().encode_v1(),
-                text,
+                document.plain_text(),
                 files,
                 document,
                 mentioned,
@@ -1307,10 +1309,8 @@ impl Document {
             )
             .await?;
             let deleted = documents::delete_updates_through(&mut *tx, page_id, last_seq).await?;
-            documents::set_content(&mut *tx, page_id, text.as_deref(), edited).await?;
-            if let Some(files) = &files {
-                neon_store::files::set_page_refs(&mut *tx, page_id, files).await?;
-            }
+            documents::set_content(&mut *tx, page_id, Some(&text), edited).await?;
+            neon_store::files::set_page_refs(&mut *tx, page_id, &files).await?;
             let versioned = record::record(
                 &mut tx,
                 record::Snapshot {

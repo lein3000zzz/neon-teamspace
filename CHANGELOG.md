@@ -12,6 +12,27 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.5 - Unreleased
+
+### Fixed
+
+- A page whose document holds a block the server does not read, such as one of a type a
+  newer editor added, kept the search text and the mentions of the last save that read it
+  whole. Each save left `search_text` as it was, so search missed what was written since,
+  recorded no mention, so nobody mentioned since was told, and a new mention did not save
+  the page early once it settled. `neon search reindex` passed such a page by, and
+  `neon search reindex --all` stored its text as it was then, which later saves kept. Such
+  a page is now saved as `neon search reindex` reads it: its text and its mentions are those
+  of the blocks that read, without the one that does not and the blocks under it, and the
+  server's warning says so. Pages the editor of this version writes read whole, and were
+  never affected.
+- The files such a page shows likewise stayed those of the last save that read it whole. A
+  file added since counted as shown only while the page was open, had changes waiting to be
+  saved, or a kept version showed it, after which the hourly cleanup could delete it, and a
+  file removed since was not cleaned up while the block stayed. They are now those of the
+  blocks that read and every file the blocks left out name, so a file shown in a block the
+  server does not read is kept too.
+
 ## 0.2.4 - 2026-12-12
 
 Fixes to how a release is installed and shipped. The commands that download a release's

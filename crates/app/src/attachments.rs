@@ -98,6 +98,23 @@ pub fn shown_files(document: &neon_blocks::Document) -> Vec<Uuid> {
         .collect()
 }
 
+/// The ids of the files a document that does not read whole may show, in order and once
+/// each: those [`shown_files`] finds in the blocks that read, and every file path among
+/// `named`, the strings it holds in attributes, those of the blocks that do not read
+/// included. So a file shown by a block of a type this server does not know, or under one,
+/// stays shown while the block is there.
+pub(crate) fn shown_or_named_files(
+    document: &neon_blocks::Document,
+    named: &[String],
+) -> Vec<Uuid> {
+    shown_files(document)
+        .into_iter()
+        .chain(named.iter().map(String::as_str).filter_map(file_id))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Where the blobs are: one store, as tests have it, or the one the settings name now,
 /// made again whenever they change.
 enum Blobs {
@@ -863,5 +880,23 @@ mod tests {
             "a link of the text shows its file"
         );
         assert!(shown_files(&Document::default()).is_empty());
+    }
+
+    #[test]
+    fn a_document_that_does_not_read_whole_shows_the_files_it_names_too() {
+        let a = Uuid::from_u128(0x0193_a5b2_0000_7000_8000_0000_0000_00f1);
+        let b = Uuid::from_u128(0x0193_a5b2_0000_7000_8000_0000_0000_00f2);
+        let read = neon_blocks::markdown::from_markdown(&format!(
+            "A [report]({}).\n",
+            neon_domain::attachments::path(b)
+        ));
+        let named = [
+            neon_domain::attachments::path(a),
+            neon_domain::attachments::path(b),
+            format!("{}{{{a}}}", neon_domain::attachments::PATH),
+            "default".to_owned(),
+        ];
+        assert_eq!(shown_or_named_files(&read, &named), [a, b]);
+        assert_eq!(shown_or_named_files(&read, &[]), [b]);
     }
 }

@@ -287,6 +287,13 @@ transaction that:
 5. keeps the document's blocks as a [version](/docs/guides/history/), with the authors of
    the updates it took in, unless they show the same as the latest version.
 
+A document that does not read whole as blocks, such as one holding a block of a type a newer
+editor added, is saved as a lenient read gives it, the one `neon search reindex` makes too:
+its text, its mentions and its version are those of the blocks that read, without a block
+that does not and the blocks under it. The files it shows are those of the blocks that read
+and every file the blocks left out name, so the attachments' cleanup keeps them. The server
+logs a warning with what did not read, never what the document says.
+
 Update numbers only grow, across every page, so the larger of a page's last update logged
 and its snapshot's number is the number of its document's latest change: the `content_seq`
 that [page trees and listings](/docs/guides/pages/#listing-every-page) give, which

@@ -1403,6 +1403,69 @@ async fn a_mention_logged_before_a_restart_is_still_from_its_writer(pool: PgPool
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_settles_on_a_page_holding_a_block_this_server_does_not_know(pool: PgPool) {
+    use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _, XmlOut};
+
+    let t = team(pool).await;
+    // A newer editor's block, of a type this server does not know, mentions Cy; it was
+    // logged before the page opened here.
+    let update = {
+        let doc = yrs::Doc::new();
+        let fragment = neon_blocks::fragment(&doc);
+        let mut txn = yrs::Transact::transact_mut(&doc);
+        neon_blocks::append(
+            &mut txn,
+            &fragment,
+            &text("Notes"),
+            &mut neon_blocks::SequentialIds::new("b"),
+            neon_blocks::Deadline::NONE,
+        )
+        .expect("appended");
+        let Some(XmlOut::Element(group)) = fragment.first_child() else {
+            panic!("a document");
+        };
+        let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        container.insert_attribute(&mut txn, "id", "newer");
+        let block = container.push_back(&mut txn, XmlElementPrelim::empty("futureBlock"));
+        let cy = block.push_back(&mut txn, XmlElementPrelim::empty("mention"));
+        cy.insert_attribute(&mut txn, "kind", "user");
+        cy.insert_attribute(&mut txn, "target", t.cy.user.id.to_string());
+        cy.insert_attribute(&mut txn, "label", "Cy");
+        txn.encode_update_v1()
+    };
+    neon_store::documents::append(
+        &t.h.pool,
+        t.page,
+        &[neon_store::documents::NewUpdate {
+            update: &update,
+            author_id: t.ada.user.id,
+            created_at: support::start(),
+        }],
+    )
+    .await
+    .expect("logged");
+
+    // Ada mentions Bea in a block this server reads: once the text settles, Bea is told,
+    // as on any page.
+    t.sync
+        .append(&t.ada, t.page, text(&format!("Ask {}", mention(&t.bea))))
+        .await
+        .expect("appended");
+    let deadline = Instant::now() + PATIENCE;
+    while t.made(&t.bea).await == 0 {
+        assert!(Instant::now() < deadline, "the mention never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let told = t.text_mentions(&t.bea).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].0, told[0].1), (t.page, Some(t.ada.user.id)));
+    assert!(told[0].2.is_some(), "naming its block");
+    // The mention in the block this server does not read tells nobody: it is not read.
+    t.sync.shutdown().await;
+    assert_eq!(t.made(&t.cy).await, 0);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_page_made_with_text_tells_whom_it_mentions_and_an_import_tells_nobody(pool: PgPool) {
     use neon_app::pages::{ImportedContent, ImportedPage};
 
