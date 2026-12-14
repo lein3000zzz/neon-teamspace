@@ -4,6 +4,8 @@
 //! the trash's purge closing or limiting connections, and the limits.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -412,10 +414,10 @@ async fn search_text(pool: &PgPool, page: Uuid) -> Option<String> {
         .expect("read")
 }
 
-async fn logged_updates(pool: &PgPool, page: Uuid) -> i64 {
+async fn logged_updates<'c>(executor: impl sqlx::PgExecutor<'c>, page: Uuid) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM page_updates WHERE page_id = $1")
         .bind(page)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await
         .expect("counted")
 }
@@ -426,6 +428,135 @@ async fn has_snapshot(pool: &PgPool, page: Uuid) -> bool {
         .fetch_one(pool)
         .await
         .expect("read")
+}
+
+/// Whether a statement recording what a snapshot says of a page waits for a lock: on the
+/// page's row, which a test holds.
+async fn waits_for_a_page_row(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'
+                          AND query LIKE 'UPDATE pages%')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read")
+}
+
+type Held = std::sync::Mutex<Option<sqlx::Transaction<'static, sqlx::Postgres>>>;
+
+/// The next change to a page stopped at the two moments a slow server shows it at: while
+/// the log's table is held the change cannot be logged, so the log is empty though the
+/// change was made; while the page's row is held the snapshot that takes it in cannot
+/// record its text, so it is not saved though the change is logged.
+#[derive(Default)]
+struct Stall {
+    log: Held,
+    row: Held,
+}
+
+impl Stall {
+    /// Holds the log's table and the page's row, until each is let go.
+    async fn hold(&self, pool: &PgPool, page: Uuid) {
+        let mut log = pool.begin().await.expect("a transaction");
+        sqlx::query("LOCK TABLE page_updates IN SHARE MODE")
+            .execute(&mut *log)
+            .await
+            .expect("locked");
+        let mut row = pool.begin().await.expect("a transaction");
+        sqlx::query("SELECT 1 FROM pages WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(page)
+            .execute(&mut *row)
+            .await
+            .expect("locked");
+        *self.log.lock().expect("held") = Some(log);
+        *self.row.lock().expect("held") = Some(row);
+    }
+
+    /// Lets changes be logged, if they were held.
+    async fn let_log(&self) {
+        Self::let_go(&self.log).await;
+    }
+
+    /// Lets the snapshot record the page's text, if it was held.
+    async fn let_row(&self) {
+        Self::let_go(&self.row).await;
+    }
+
+    async fn let_go(held: &Held) {
+        let taken = held.lock().expect("held").take();
+        if let Some(transaction) = taken {
+            transaction.rollback().await.expect("let go");
+        }
+    }
+}
+
+/// A wait for a [`Stall`]ed change to be saved, its reads made through a pool of their own,
+/// [`watched`]: the third lets the change be logged first, and the fifth and each after it
+/// let the snapshot record it. A wait that reads the snapshot alone goes on until the
+/// snapshot holds the change. One whose reads are not of one moment ends too soon: one that
+/// finds the log empty in its second read, and the snapshot and the log after it holding
+/// every change in its next, ends while the snapshot still lacks the last.
+struct Waiting {
+    page: Uuid,
+    stall: Stall,
+    waiting: AtomicBool,
+    /// Those made while waiting.
+    reads: AtomicUsize,
+}
+
+impl Waiting {
+    fn new(page: Uuid) -> Self {
+        Self {
+            page,
+            stall: Stall::default(),
+            waiting: AtomicBool::new(false),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    fn start(&self) {
+        self.reads.store(0, Ordering::SeqCst);
+        self.waiting.store(true, Ordering::SeqCst);
+    }
+
+    fn stop(&self) {
+        self.waiting.store(false, Ordering::SeqCst);
+    }
+
+    /// Before a read on `conn`, while waiting.
+    async fn read(&self, conn: &mut sqlx::PgConnection) {
+        if !self.waiting.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.reads.fetch_add(1, Ordering::SeqCst) + 1 {
+            3 => {
+                self.stall.let_log().await;
+                while logged_updates(&mut *conn, self.page).await == 0 {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            }
+            5.. => self.stall.let_row().await,
+            _ => {}
+        }
+    }
+}
+
+/// A pool of one connection to `pool`'s database, whose every read `waiting` sees first.
+/// The connection is opened by the first read, which it does not see.
+async fn watched(pool: &PgPool, waiting: Arc<Waiting>) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |conn, _| {
+            let waiting = Arc::clone(&waiting);
+            Box::pin(async move {
+                waiting.read(conn).await;
+                Ok(true)
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("a pool")
 }
 
 /// Waits until `check` holds, polling.
@@ -755,16 +886,19 @@ async fn content_survives_a_restart(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
-async fn compaction_keeps_the_content_identical(pool: PgPool) {
+async fn compaction_keeps_the_content_identical(database: PgPool) {
     // Every logged update compacts.
     let limits = SyncLimits {
         compact_updates: 1,
         ..quick()
     };
-    let state = state_of(pool.clone(), limits).await;
+    let state = state_of(database.clone(), limits).await;
     let app = router(state.clone(), false);
     let room = room(&state, &app).await;
     let page = uuid(&room.page);
+    // The test's own reads, which the wait below makes, go through `pool`.
+    let waiting = Arc::new(Waiting::new(page));
+    let pool = watched(&database, Arc::clone(&waiting)).await;
     let mut ada = Peer::join(room.server.addr, &room.page, room.team.ada.cookie(), "ada").await;
     let mut dee = Peer::join(room.server.addr, &room.page, room.team.dee.cookie(), "dee").await;
     ada.write("Kickoff").await;
@@ -781,20 +915,37 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
     };
     dee.send(&Message::Sync(SyncMessage::Update(deleted))).await;
     ada.until_text("Replaced").await;
-    for line in ["Second", "Third"] {
-        ada.write(line).await;
-        dee.until(line, |doc, _| text_of(doc).ends_with(line)).await;
-    }
+    ada.write("Second").await;
+    dee.until("Second", |doc, _| text_of(doc).ends_with("Second"))
+        .await;
+    let second = ada.doc.transact().state_vector();
+    eventually("a snapshot to take the second line in", || async {
+        compacted(&pool, page, &second).await
+    })
+    .await;
+
+    // The last change is stalled as on a slow server, and moves on only as the wait reads:
+    // see Waiting.
+    waiting.stall.hold(&database, page).await;
+    ada.write("Third").await;
+    dee.until("Third", |doc, _| text_of(doc).ends_with("Third"))
+        .await;
     // Updates are logged in short batches, and a snapshot takes them in after: the log can be
     // empty while the last change is still on its way, and hold it while the snapshot that
     // takes it in is still being saved. Wait until the snapshot alone holds everything Ada
     // wrote; then it took in every update logged.
     let written = ada.doc.transact().state_vector();
+    waiting.start();
     eventually("a snapshot to take every update in", || async {
         compacted(&pool, page, &written).await
     })
     .await;
-    assert_eq!(logged_updates(&pool, page).await, 0);
+    waiting.stop();
+    assert_eq!(
+        logged_updates(&pool, page).await,
+        0,
+        "the wait ended before the snapshot took the last change in"
+    );
 
     // The snapshot is the document, to the last deletion: nothing is missing either way.
     let snapshot = snapshot_of(&pool, page).await.expect("a snapshot");
@@ -832,6 +983,7 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
         .map(uuid);
     assert_eq!(editor, ada_id);
     finish(&state, [room.server], vec![ada, dee]).await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
@@ -852,40 +1004,36 @@ async fn a_page_s_text_moves_on_with_its_snapshot_not_its_log(pool: PgPool) {
         compacted(&pool, page, &first).await
     })
     .await;
-    assert_eq!(search_text(&pool, page).await.as_deref(), Some("First"));
+    assert_eq!(
+        search_text(&pool, page).await.as_deref(),
+        Some("First"),
+        "the snapshot took the change in before the page's text did"
+    );
 
-    // The next change, stopped at the two moments a slow server shows it at: while the log's
-    // table is held the change cannot be logged, so the log is empty though the change was
-    // made; while the page's row is held the snapshot that takes it in cannot record its
-    // text, so it is not saved though the change is logged.
-    let mut log = pool.begin().await.expect("a transaction");
-    sqlx::query("LOCK TABLE page_updates IN SHARE MODE")
-        .execute(&mut *log)
-        .await
-        .expect("locked");
-    let mut row = pool.begin().await.expect("a transaction");
-    sqlx::query("SELECT 1 FROM pages WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(page)
-        .execute(&mut *row)
-        .await
-        .expect("locked");
+    // The next change, stalled: first it is not logged, then not saved.
+    let stall = Stall::default();
+    stall.hold(&pool, page).await;
     ada.write("Second").await;
     let written = ada.doc.transact().state_vector();
     assert!(has_snapshot(&pool, page).await);
     assert_eq!(logged_updates(&pool, page).await, 0);
-    log.commit().await.expect("let go");
-    eventually("the change to be logged", || async {
-        logged_updates(&pool, page).await == 1
+    stall.let_log().await;
+    eventually("the snapshot to wait for the page's row", || async {
+        waits_for_a_page_row(&pool).await
     })
     .await;
     // The snapshot and the log after it hold every change, but the snapshot alone does not
     // yet, nor the text it records: a look at the two together is no sign that it was saved.
+    assert!(
+        !compacted(&pool, page, &written).await,
+        "the snapshot took the change in before the page's text did"
+    );
     assert_eq!(saved(&pool, page).await.transact().state_vector(), written);
-    assert!(!compacted(&pool, page, &written).await);
+    assert_eq!(logged_updates(&pool, page).await, 1);
     assert_eq!(search_text(&pool, page).await.as_deref(), Some("First"));
 
     // Saved, the snapshot holds the change, and the text with it.
-    row.rollback().await.expect("let go");
+    stall.let_row().await;
     eventually("the snapshot to take the change in", || async {
         compacted(&pool, page, &written).await
     })
