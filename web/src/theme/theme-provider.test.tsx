@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mockColorScheme } from "@/test/color-scheme";
 import { blockStorage, fillStorage } from "@/test/storage";
 import { STORAGE_KEY } from "./preferences";
@@ -120,6 +120,8 @@ describe("ThemeProvider", () => {
   });
 
   it("works where matchMedia does not exist", () => {
+    // The setup stubs one for every test, and jsdom has its own.
+    vi.stubGlobal("matchMedia", undefined);
     render(
       <ThemeProvider>
         <Probe />

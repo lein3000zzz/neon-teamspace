@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { mockColorScheme } from "./color-scheme";
 import { server } from "./server";
 
 // Radix measures its slider thumb with ResizeObserver, which jsdom lacks.
@@ -44,6 +45,13 @@ viewport.content =
 document.head.append(viewport);
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+
+// jsdom answers media queries as a screen of 1024 by 768 with a mouse, which is wide. Each
+// test starts on a narrow screen in the light scheme, where no query matches, as the app takes
+// a browser without matchMedia; one that needs a wide or a touch screen stubs it again.
+beforeEach(() => {
+  mockColorScheme("light");
+});
 
 afterEach(() => {
   cleanup();

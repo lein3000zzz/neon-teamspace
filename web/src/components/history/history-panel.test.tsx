@@ -108,7 +108,7 @@ describe("a page's history", () => {
     expect(previewTab).toHaveFocus();
     const preview = await panel.findByRole("region", { name: "This version, read-only" });
     await waitFor(() => expect(preview).toHaveTextContent("Kick-off in March"));
-    expect(within(preview).getByRole("textbox")).toHaveAttribute("contenteditable", "false");
+    expect(within(preview).getByRole("document")).toHaveAttribute("contenteditable", "false");
   });
 
   it("restores a version after asking, on the revision it was compared at", async () => {

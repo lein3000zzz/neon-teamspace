@@ -9,9 +9,10 @@ test.use({ extraHTTPHeaders: clientAddress(12) });
 type Workspace = { id: string; slug: string };
 type Teamspace = { id: string; access: string };
 
-/** The editable content of the page in view. */
+/** The content of the page in view: a textbox while it takes typing, and a document while not. */
 function content(page: Page) {
-  return page.getByRole("region", { name: "Page content" }).getByRole("textbox");
+  const region = page.getByRole("region", { name: "Page content" });
+  return region.getByRole("textbox").or(region.getByRole("document"));
 }
 
 /** Waits until the page is in sync with the server, and so takes typing. */

@@ -1,6 +1,6 @@
 ![photo.png](https://example.com/photo.png "A caption")
 
-![](https://example.com/hidden.png)
+![](https://example.com/tinted.png)
 
 ![]()
 

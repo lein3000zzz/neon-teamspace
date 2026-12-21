@@ -12,9 +12,9 @@
     "licenses": "bun ../scripts/licenses.ts ."
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.10",
-    "prettier": "^3.10.1",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.3",
     "typescript": "~6.0.3"
   }
 }

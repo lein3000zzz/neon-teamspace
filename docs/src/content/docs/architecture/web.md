@@ -213,9 +213,15 @@ document, to the `XmlFragment` named `document-store` that
   (`floating.ts`).
 - Undo and redo go through y-prosemirror's undo manager, which ends with the editor's view.
   So the view is mounted once: the comment highlights' extension is among the editor's
-  options rather than registered after, and whether the editor takes input is set on its
-  read-only extension, as a change to the view's `editable` prop mounts it afresh. React's
-  strict mode mounts it twice in development, where undo is lost for that reason.
+  options rather than registered after, and while the editor may not take input it holds an
+  editing lock, BlockNote's `acquireEditingLock`, released once it may, as a change to the
+  view's `editable` prop mounts it afresh. React's strict mode mounts it twice in
+  development, where undo is lost for that reason. An editor that takes no input is a
+  `document` to assistive technology, and one that does a `textbox`. Some of BlockNote's
+  blocks drawn outside React read whether the editor takes input only as they are drawn,
+  such as a to-do's checkbox, which is disabled while it does not, and the page's blocks are
+  drawn while the lock is held. So as the editor starts or stops taking input, its view is
+  given its node views anew, in new functions, and draws every block again (`redraw.ts`).
 
 The page's comments live beside the editor (`web/src/components/comments/`), read from
 `GET /api/v1/pages/{id}/comments` a part at a time: every part of the open threads, so each

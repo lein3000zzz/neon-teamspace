@@ -504,7 +504,6 @@ fn view_kind(kind: &BlockKind) -> BlockKind {
         }
         BlockKind::Audio { props } => {
             props.background_color = neon_blocks::DEFAULT_COLOR.into();
-            props.show_preview = true;
         }
         BlockKind::File { props } => {
             *props = FileProps {

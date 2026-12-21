@@ -8,7 +8,6 @@
       "name": "photo.png",
       "url": "https://example.com/photo.png",
       "caption": "A caption",
-      "showPreview": true,
       "previewWidth": 320.0
     },
     "children": []
@@ -18,11 +17,10 @@
     "type": "image",
     "props": {
       "textAlignment": "left",
-      "backgroundColor": "default",
+      "backgroundColor": "blue",
       "name": "",
-      "url": "https://example.com/hidden.png",
-      "caption": "",
-      "showPreview": false
+      "url": "https://example.com/tinted.png",
+      "caption": ""
     },
     "children": []
   },
@@ -34,8 +32,7 @@
       "backgroundColor": "default",
       "name": "",
       "url": "",
-      "caption": "",
-      "showPreview": true
+      "caption": ""
     },
     "children": []
   },
@@ -48,7 +45,6 @@
       "name": "clip.mp4",
       "url": "https://example.com/clip.mp4",
       "caption": "A clip",
-      "showPreview": true,
       "previewWidth": 512.5
     },
     "children": []
@@ -57,11 +53,10 @@
     "id": "block-5",
     "type": "audio",
     "props": {
-      "backgroundColor": "default",
+      "backgroundColor": "gray",
       "name": "talk.mp3",
       "url": "https://example.com/talk.mp3",
-      "caption": "",
-      "showPreview": false
+      "caption": ""
     },
     "children": []
   },

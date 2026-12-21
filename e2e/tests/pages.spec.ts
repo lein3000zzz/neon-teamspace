@@ -147,8 +147,9 @@ test("an owner builds a tree of pages, shares one to view, and takes it back fro
     await expect(guestPage.getByText("You can view this page, but not change it.")).toBeVisible();
     await expect(guestPage.getByRole("textbox", { name: "Page title" })).toHaveCount(0);
     await expect(guestPage.getByRole("main").getByRole("button", { name: "Share" })).toHaveCount(0);
+    // A document to a screen reader, rather than a field to type in.
     await expect(
-      guestPage.getByRole("region", { name: "Page content" }).getByRole("textbox"),
+      guestPage.getByRole("region", { name: "Page content" }).getByRole("document"),
     ).toHaveAttribute("contenteditable", "false");
     await shared.getByRole("button", { name: "Expand Roadmap" }).click();
     await expect(shared.getByRole("link", { name: "Q1" })).toBeVisible();

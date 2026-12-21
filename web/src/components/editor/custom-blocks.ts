@@ -15,11 +15,16 @@
 /**
  * The version of the blocks this editor knows, their types and their props:
  * neon-blocks' `EDITOR_SCHEMA`, which is the same. It goes up whenever a block
- * type or a prop is added. An editor that lacks a type deletes such blocks from
- * the shared document as it loads it, so the server closes a connection that
- * names an older version with 4426, and the editor loads the page again.
+ * type or a prop is added, or the editor comes to write a structure an older
+ * one's schema does not allow. An editor that lacks a type deletes such blocks
+ * from the shared document as it loads it, and one that does not allow a
+ * structure rewrites it, as BlockNote before 0.58 rewrites a table with a row
+ * without cells, which 0.58 leaves where merged cells cover a whole row, adding
+ * cells that make it wider. So the server closes a connection that names an
+ * older version with 4426, and the editor loads the page again. 2 since
+ * BlockNote 0.58.
  */
-export const EDITOR_SCHEMA = 1;
+export const EDITOR_SCHEMA = 2;
 
 /**
  * A database shown in the page: the database's id, empty for a block not given

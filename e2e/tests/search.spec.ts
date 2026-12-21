@@ -168,8 +168,11 @@ test("restoring a version of a page puts it back in the open editor", async ({ p
     expect(inset, "room inside the preview's sides").toBeGreaterThanOrEqual(12);
 
     await panel.getByRole("button", { name: "Restore this version" }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Restore" }).click();
+    const confirmation = page.getByRole("alertdialog");
+    await confirmation.getByRole("button", { name: "Restore" }).click();
     await expect(panel.getByText("Restored. The page shows this version again.")).toBeVisible();
+    // The confirmation fades out as the restore runs, and takes Escape until it is gone.
+    await expect(confirmation).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
 

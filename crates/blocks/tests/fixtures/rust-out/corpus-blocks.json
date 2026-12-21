@@ -709,8 +709,7 @@
       "backgroundColor": "default",
       "name": "A diagram",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f1",
-      "caption": "Its caption",
-      "showPreview": true
+      "caption": "Its caption"
     },
     "children": []
   },
@@ -722,8 +721,7 @@
       "backgroundColor": "default",
       "name": "demo.mp4",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f2",
-      "caption": "A video",
-      "showPreview": true
+      "caption": "A video"
     },
     "children": []
   },
@@ -734,8 +732,7 @@
       "backgroundColor": "default",
       "name": "talk.mp3",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f3",
-      "caption": "",
-      "showPreview": true
+      "caption": ""
     },
     "children": []
   },

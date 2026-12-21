@@ -26,8 +26,8 @@ class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 }
 
 /**
- * Replaces window.matchMedia (absent in jsdom) with one whose
- * prefers-color-scheme answer the test controls and can flip live.
+ * Replaces window.matchMedia with one whose prefers-color-scheme answer the
+ * test controls and can flip live, and which matches no other query.
  */
 export function mockColorScheme(initial: "light" | "dark") {
   let dark = initial === "dark";

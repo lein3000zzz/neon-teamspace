@@ -220,8 +220,7 @@
       "backgroundColor": "default",
       "name": "A diagram",
       "url": "https://example.com/diagram.png",
-      "caption": "",
-      "showPreview": true
+      "caption": ""
     },
     "children": []
   },

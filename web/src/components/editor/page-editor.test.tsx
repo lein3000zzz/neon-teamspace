@@ -14,6 +14,8 @@ import { fakeWorkspaces, people, TEAMSPACE_IDS } from "@/test/workspaces";
 import { afterClose, FRAGMENT, syncServer } from "./connection";
 import { collaborator } from "./cursor";
 import { EDITOR_SCHEMA } from "./custom-blocks";
+import blockNoteTables from "../../../../crates/blocks/tests/fixtures/blocknote/tables.yjs?inline";
+import neonBlocksTables from "../../../../crates/blocks/tests/fixtures/rust-out/tables.yjs?inline";
 
 vi.mock("@/lib/reload", () => ({ reloadPage: vi.fn<() => void>() }));
 
@@ -26,10 +28,23 @@ async function indicator(text: string, timeout = 1000) {
   return screen.findByText(text, { selector: "output" }, { timeout });
 }
 
-/** The page's content, once the editor is up: the one field in it without a name of its own. */
+/**
+ * The page's content, once the editor is up: the one element in it without a name of its
+ * own, a textbox while it takes input and a document while it does not.
+ */
 async function content() {
-  const region = await screen.findByRole("region", { name: "Page content" });
-  return within(region).findByRole("textbox", { name: "" });
+  const region = within(await screen.findByRole("region", { name: "Page content" }));
+  return waitFor(() => {
+    const [field, ...others] = [
+      ...region.queryAllByRole("textbox", { name: "" }),
+      ...region.queryAllByRole("document", { name: "" }),
+    ];
+    expect(others).toHaveLength(0);
+    if (field === undefined) {
+      throw new Error("the editor is not up yet");
+    }
+    return field;
+  });
 }
 
 describe("the live editor", () => {
@@ -524,6 +539,30 @@ describe("the live editor", () => {
     expect(reloadPage).toHaveBeenCalledTimes(2);
   });
 
+  it("ticks a to-do the page came with once it takes input, and no longer once read-only", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [checkListItem("block-1", "Buy milk")]);
+    const { user } = renderApp(PATH);
+    const editor = await content();
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+    await waitFor(() => expect(editor).toHaveTextContent("Buy milk"));
+    // The to-do was drawn while the editor waited for the page, taking no input.
+    const box = () => within(editor).getByRole("checkbox");
+
+    await waitFor(() => expect(box()).toBeEnabled());
+    await user.click(box());
+    await waitFor(() => expect(blockAttribute(blocks, 0, "checked")).toBe(true));
+    expect(box()).toBeChecked();
+
+    sync.send(authMessage("read-only"));
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "false"));
+    await waitFor(() => expect(box()).toBeDisabled());
+  });
+
   it("is read-only for someone who only views the page", async () => {
     fakeWorkspaces({ role: "member" });
     fakePages({
@@ -538,7 +577,10 @@ describe("the live editor", () => {
     renderApp(PATH);
 
     expect(await indicator("Read-only")).toBeInTheDocument();
-    expect(await content()).toHaveAttribute("contenteditable", "false");
+    const field = await content();
+    expect(field).toHaveAttribute("contenteditable", "false");
+    // Told as a document to a screen reader, rather than as a field to type in.
+    expect(field).toHaveAttribute("role", "document");
     expect(screen.queryByRole("textbox", { name: "Page title" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Roadmap" })).toBeInTheDocument();
   });
@@ -569,6 +611,36 @@ describe("the live editor", () => {
     expect(region.getByText("Warning:")).toHaveClass("sr-only");
     expect(region.queryByRole("button", { name: /^Callout:/ })).toBeNull();
   });
+
+  // EDITOR_SCHEMA rests on this: BlockNote before 0.58 rewrites such a table as it loads it,
+  // for everyone, dropping the row without cells and adding cells that widen the table.
+  for (const [writer, update] of [
+    ["BlockNote", blockNoteTables],
+    ["neon-blocks", neonBlocksTables],
+  ] as const) {
+    it(`writes nothing as it opens tables ${writer} wrote, rows that merged cells cover whole among them`, async () => {
+      fakeWorkspaces();
+      fakePages();
+      const sync = fakeSync();
+      Y.applyUpdate(sync.doc, fromDataUrl(update));
+      const fragment = sync.doc.getXmlFragment(FRAGMENT);
+      const before = fragment.toString();
+      expect(before).toContain("<tablerow></tablerow>");
+      let written = 0;
+      sync.doc.on("update", () => {
+        written += 1;
+      });
+      renderApp(PATH);
+
+      const editor = await content();
+      await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+      await waitFor(() => expect(editor).toHaveTextContent("Every cell of two rows merged"));
+      // What an editor rewrites as it loads a page reaches the server at once.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(written).toBe(0);
+      expect(fragment.toString()).toBe(before);
+    });
+  }
 
   it("names the others who have the page open", async () => {
     fakeWorkspaces();
@@ -669,6 +741,12 @@ describe("the address of the live connection", () => {
   });
 });
 
+/** The bytes of a file imported as a data URL, as Vite inlines one. */
+function fromDataUrl(url: string): Uint8Array {
+  const data = atob(url.slice(url.indexOf(",") + 1));
+  return Uint8Array.from(data, (char) => char.charCodeAt(0));
+}
+
 /** A paragraph block, in the structure BlockNote keeps blocks in. */
 function paragraph(id: string, text: string): Y.XmlElement {
   const inline = new Y.XmlElement("paragraph");
@@ -676,6 +754,16 @@ function paragraph(id: string, text: string): Y.XmlElement {
   const container = new Y.XmlElement("blockContainer");
   container.setAttribute("id", id);
   container.insert(0, [inline]);
+  return container;
+}
+
+/** A check list item not checked, with its text, in the structure BlockNote keeps blocks in. */
+function checkListItem(id: string, text: string): Y.XmlElement {
+  const element = new Y.XmlElement("checkListItem");
+  element.insert(0, [new Y.XmlText(text)]);
+  const container = new Y.XmlElement("blockContainer");
+  container.setAttribute("id", id);
+  container.insert(0, [element]);
   return container;
 }
 

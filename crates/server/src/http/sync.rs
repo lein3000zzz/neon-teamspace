@@ -15,10 +15,11 @@
 //!
 //! The web app names the version of the blocks its editor knows with `?schema=`, as
 //! [`EDITOR_SCHEMA`] is numbered. An editor that lacks a block type deletes such blocks from
-//! the document as it loads it, for everyone, so a connection on a session cookie, which
-//! only the web app has, that names an older version, or none, is upgraded and closed at
-//! once with [`CloseReason::Outdated`], before anything of the document is sent. Clients on
-//! an API token need not name one.
+//! the document as it loads it, for everyone, and one whose schema does not allow what a
+//! newer editor wrote rewrites it, so a connection on a session cookie, which only the web
+//! app has, that names an older version, or none, is upgraded and closed at once with
+//! [`CloseReason::Outdated`], before anything of the document is sent. Clients on an API
+//! token need not name one.
 //!
 //! Once upgraded, the sync service's [`Connection`] decides what happens; this module
 //! carries the messages both ways, pings the client and closes the socket with the code

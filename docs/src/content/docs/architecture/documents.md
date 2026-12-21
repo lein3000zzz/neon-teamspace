@@ -66,7 +66,12 @@ XmlFragment "document-store"
   [Mentions](#mentions).
 - A table is `table > tableRow > tableHeader | tableCell > tableParagraph`. Header cells are
   `tableHeader` elements; each cell carries its spans, colours, alignment and `colwidth`, the
-  widths of the columns it spans.
+  widths of the columns it spans, `0` for one without a width, and none when no column it
+  spans has one. A merged cell that BlockNote before 0.58, or the crate before 0.2.6, wrote
+  may hold `undefined` for a column without a width, which reads as none, as BlockNote reads
+  it. A row whose places cells from the rows above all cover, as merging every cell of a row
+  leaves it, is a `tableRow` without cells, and counts for neither the header rows nor the
+  header columns.
 
 y-prosemirror deletes an element whose type the schema lacks, and a text whose marks it does
 not know, the moment an editor opens the page. The crate's writer only makes what the schema
@@ -88,12 +93,14 @@ The editor's schema is BlockNote's default blocks, as of the version
 | `codeBlock` | `language`, `text` when none | unstyled text |
 | `divider` | none | none |
 | `table` | `textColor` | rows of cells |
-| `image`, `video` | `textAlignment`, `backgroundColor`, `name`, `url`, `caption`, `showPreview`, `previewWidth` | none |
-| `audio` | `backgroundColor`, `name`, `url`, `caption`, `showPreview` | none |
+| `image`, `video` | `textAlignment`, `backgroundColor`, `name`, `url`, `caption`, `previewWidth` | none |
+| `audio` | `backgroundColor`, `name`, `url`, `caption` | none |
 | `file` | `backgroundColor`, `name`, `url`, `caption` | none |
 
 Colours are names such as `red` or `blue`, and `default` for none. Alignment is `left`,
-`center`, `right` or `justify`.
+`center`, `right` or `justify`. Before BlockNote 0.58, image, video and audio blocks also had
+`showPreview`, which hid the preview behind the file's name. Blocks written then still hold
+it, which the editor and the crate leave out as they read them.
 
 The app's own blocks are a database shown in the page, a callout and another page embedded:
 
@@ -123,9 +130,11 @@ reader's own access. The module imports nothing, so `tools/blocknote-fixtures` i
 too, by its path, and tests the crate against an editor with the same schema. A page opened
 in an editor without one of these blocks would lose it, as y-prosemirror deletes what the
 schema lacks. So the module also numbers the schema, `EDITOR_SCHEMA`, as `neon-blocks` does,
-one more whenever a block type or a prop is added, and the web app names it when it opens a
-page: the server turns away the web app's editor of an older release, which then loads the
-page again, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
+one more whenever a block type or a prop is added, or the editor comes to write what an older
+one's schema does not allow, as BlockNote 0.58's table rows without cells, which an editor
+before it rewrites. It is 2 since BlockNote 0.58. The web app names it when it opens a page:
+the server turns away the web app's editor of an older release, which then loads the page
+again, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
 
 BlockNote does not hold a prop to the values its schema lists: pasted HTML or another client
 can give a callout any `kind` or `fold`. The editor and the server both read another of
@@ -352,7 +361,7 @@ Markdown cannot hold everything a page can. Writing drops:
   string's first word is the language;
 - tables' column widths, header columns, spans and cell colours, and a table without a header
   row, which comes back with its first row as the header;
-- images' and videos' preview widths, and whether a file shows a preview;
+- images' and videos' preview widths;
 - a numbered list item that restarts at 1 right after another numbered list;
 - whitespace at the edges of bold, italic, strikethrough and highlighted text, which moves
   outside the style.
@@ -424,8 +433,8 @@ editor's schema has no empty ones, and a page left without blocks gets an empty 
 `tools/blocknote-fixtures` is a small Bun project that runs BlockNote's server-side editor,
 `@blocknote/server-util`, with the editor's schema: the default blocks, and the app's own made
 from the configs in `custom-blocks.ts`. It pins `@blocknote/core`, `@blocknote/react` and
-`@blocknote/server-util` to 0.57.0, with `yjs` 13.6.33 and `y-prosemirror` 1.3.7, and the web
-app's editor takes the same versions, with `@blocknote/shadcn` at 0.57.0 too. The fixtures live in
+`@blocknote/server-util` to 0.58.0, with `yjs` 13.6.33 and `y-prosemirror` 1.3.7, and the web
+app's editor takes the same versions, with `@blocknote/shadcn` at 0.58.0 too. The fixtures live in
 `crates/blocks/tests/fixtures`:
 
 ```mermaid
@@ -451,6 +460,10 @@ flowchart LR
   update in BlockNote, checks the ProseMirror document against the schema, expects the blocks
   in the JSON, and compares the update's structure with the one BlockNote writes for the same
   blocks.
+- The web app's editor tests open `blocknote/tables.yjs` and `rust-out/tables.yjs` as a page,
+  in the live editor with its collaboration, and expect it to write nothing as it loads them,
+  rows without cells included. `EDITOR_SCHEMA` rests on that: an editor that rewrote such a
+  table as it loads it would rewrite it for everyone, as BlockNote before 0.58 does.
 - The corpus is plain markdown with a manifest, which a client of the dialect can copy: each
   case reads and writes back byte for byte, its other forms come back in the dialect's, and
   together they hold every block type and style. [Neon markdown](/docs/reference/markdown/#the-corpus)
@@ -461,4 +474,7 @@ check` includes it. After a change to the corpus, the crate, the app's block con
 BlockNote version, `make blocks-fixtures` rewrites the fixtures, BlockNote's first and then the
 crate's from them, and CI runs the block fixtures job on a change to any of them.
 Dependabot bumps the tool's packages in the same pull request as the other JS projects'; CI's
-block fixtures job fails on it until the fixtures are rewritten on that branch.
+block fixtures job fails on it until the fixtures are rewritten on that branch. A test in
+`scripts/`, which `make web-check` and `make blocks-check` run, fails while the web app's
+`@blocknote/*`, `yjs` or `y-prosemirror` is not the version the tool pins, so a pull request
+that moves the editor alone, or the tool alone, fails too.

@@ -6,3 +6,12 @@
 | no | header |
 | --- | --- |
 |  | empty cell before |
+
+| Every cell of two rows merged |  |
+| --- | --- |
+|  |  |
+| left | right |
+
+| Two columns wide |  |
+| --- | --- |
+| a | b |

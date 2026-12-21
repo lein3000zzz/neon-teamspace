@@ -12,6 +12,76 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.6 - Unreleased
+
+### Breaking changes
+
+- The server turns away the web app of 0.2.5 and older when it opens a page, before it sends
+  anything of the page, as the editor's blocks are numbered 2 now. The editor of 0.2.6,
+  BlockNote 0.58, leaves a table row without cells where merged cells cover the whole row,
+  and the editor of 0.2.5 rewrites such a table as it loads the page, for everyone, adding
+  cells that make it wider. A browser tab, or a desktop or mobile app, still running 0.2.5's
+  web app, or 0.2.4's or 0.2.3's, loads the page again by itself once the server runs 0.2.6,
+  so everyone with a page open sees it reload during the update. What someone typed in such
+  a page while the server restarted, which the web app keeps and sends once the server is
+  back, is not saved, and the reload drops it, so ask people to stop typing before the
+  update. A program that opens a page's live document with an API or OAuth token is not
+  turned away; if its editor is BlockNote before 0.58, it rewrites such tables too.
+  For the same reason, going back to 0.2.5 takes the backup taken before the upgrade, though
+  0.2.6 adds no migration. After going back by the image alone, the editor of 0.2.5 widens
+  each table whose whole rows were merged under 0.2.6 as someone opens its page, and the
+  server of 0.2.5 counts each row without cells as a header row, and then no column as a
+  header column, in the blocks its API and MCP answer with. A 0.2.5 server takes the web app
+  of 0.2.6 too, which goes on writing such rows, so everyone with a page open must then load
+  it again.
+- Image, video and audio blocks no longer have `showPreview`, as BlockNote 0.58 dropped it.
+  The editor's button that hid a file's preview behind its name is gone, and every such block
+  shows its preview, those hidden before included. Blocks in the API's and MCP's answers,
+  such as a version's `blocks`, no longer carry the prop, those of versions saved before
+  included.
+- In a table's blocks, a row that merged cells above cover whole is `{"cells": []}`, and
+  counts for neither `headerRows` nor `headerCols`. A cell merged over several columns, one
+  of which has a width, is saved with `0` for a column without one, as merging cells in the
+  editor already saved it, where the API, MCP and some of the editor's other changes, such
+  as moving a row or column, saved none. So when such a cell is in the first row of a table
+  they save from 0.2.6 on, `columnWidths` gives `0` for that column, where it gave `null`.
+  A table they saved before 0.2.6 still gives `null` there.
+
+### Changed
+
+- The editor is BlockNote 0.58, from 0.57. Text pasted from Word, Excel or Google Sheets
+  keeps more of its formatting. A heading, a list, a quote, a paragraph or a callout picked
+  from the `/` menu typed at the start of a block's text turns that block into it, keeping
+  the text, where it added an empty block below. A code block, a table, an image or another
+  file, a divider, a database or an embed is still added below. The formatting toolbar has a
+  button for inline code. Text alignment, menus and table controls follow a right-to-left
+  text's direction. Screen readers tell lists as lists and announce a change of indent, and a
+  page the editor takes no input on is told as a document rather than as a field to type in.
+  Backspace on a phone's on-screen keyboard removes an empty paragraph, as it does on a
+  keyboard. An image's rename button is now its alternative text, which the block keeps in
+  `name` as before.
+- Dependency updates in the web app, among them TanStack Router, Query and Virtual, Radix UI,
+  lucide-react and ProseMirror's view; and in the docs, Astro 7.5 and Starlight 0.43.3.
+
+### Fixed
+
+- Merging every cell of a table into one gave each row a new empty cell in front of the
+  merged one, so the table gained a column. It now gives one cell that spans the table.
+- A table cell merged over several columns, some or all of them without a width, came back
+  from a copy and paste with `NaN` widths when the API, MCP or some of the editor's own
+  changes, such as moving a row or column, had saved it. They now save `0` for a column
+  without a width, as the table's own tools do, or no widths when none of its columns has
+  one. A cell saved so before 0.2.6 keeps the widths it was saved with, and still pastes
+  with `NaN` widths.
+- A web address that someone else wrote, or whose link someone took off, could become a link
+  in the editor of another person who had the page open, which then wrote the link into the
+  page for everyone. Only an address typed in one's own editor becomes a link now.
+- A to-do of a page someone opened could not be ticked, as its checkbox was drawn while the
+  editor waited for the page and stayed disabled, until someone else ticked it or the page
+  was opened again; nor did an open toggle without blocks under it offer to add one. The
+  other way, a to-do of a page that turned read-only still ticked on screen, though nothing
+  was saved. These blocks are drawn again now as the editor starts or stops taking input.
+
 ## 0.2.5 - 2026-12-21
 
 A fix to how the server saves a page whose document holds a block it does not read, such as

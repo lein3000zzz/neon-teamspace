@@ -39,5 +39,28 @@
         { "cells": ["", "empty cell before"] }
       ]
     }
+  },
+  {
+    "type": "table",
+    "content": {
+      "type": "tableContent",
+      "columnWidths": [100, null],
+      "headerRows": 1,
+      "rows": [
+        { "cells": [{ "type": "tableCell", "content": "Every cell of two rows merged", "props": { "colspan": 2, "rowspan": 2 } }] },
+        { "cells": [] },
+        { "cells": ["left", "right"] }
+      ]
+    }
+  },
+  {
+    "type": "table",
+    "content": {
+      "type": "tableContent",
+      "rows": [
+        { "cells": [{ "type": "tableCell", "content": "Two columns wide", "props": { "colspan": 2 } }] },
+        { "cells": ["a", "b"] }
+      ]
+    }
   }
 ]
