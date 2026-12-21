@@ -4,7 +4,8 @@
 //! A page's last snapshot names the files its document shows, each version the history
 //! keeps those it shows, and a cover the file it shows. A document with updates logged since its snapshot may show more, and so may one
 //! open now, so the cleanup reads each such document of the workspaces it looks at, as it
-//! is now. A file shown
+//! is now and as its next snapshot will record it, the files that blocks it does not read
+//! name included. A file shown
 //! nowhere is marked, then deleted once it has stayed so for `attachments.orphan_grace`; a
 //! file shown again is unmarked, and starts over the next time it is shown nowhere. When a
 //! document cannot be read, its workspace's files wait for the next run. The blobs of files
@@ -18,7 +19,7 @@ use neon_store::files::{self, Unreferenced};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{AttachmentError, AttachmentService, shown_files};
+use super::{AttachmentError, AttachmentService};
 use crate::settings::attachments as keys;
 
 /// How many files one run looks at, at most, and how many blobs it reads to delete at once.
@@ -108,8 +109,8 @@ impl AttachmentService {
         let open = self.inner.sync.open_pages();
         for (page_id, workspace_id) in files::pages_to_read(self.pool(), &workspaces, &open).await?
         {
-            match self.inner.sync.content(page_id).await {
-                Ok(document) => shown.extend(shown_files(&document)),
+            match self.inner.sync.files_shown(page_id).await {
+                Ok(files) => shown.extend(files),
                 Err(error) => {
                     warn!(%error, %page_id, "a document did not read; its workspace's files wait");
                     unsure.insert(workspace_id);

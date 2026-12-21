@@ -298,8 +298,9 @@ editor changed its kind, whom its target names, whatever its kind, which keeps n
 the target is no account, as that of a mention of a team. While the document holds a mention
 whose target the server cannot read, which could name anyone, everyone stays there. The files
 it shows are those of the blocks that read and every file the blocks left out name, so the
-attachments' cleanup keeps them. The server logs a warning with what did not read, never what
-the document says.
+attachments' cleanup keeps them; the cleanup reads a document open, or with changes no
+snapshot holds yet, the same way. The server logs a warning with what did not read, never
+what the document says.
 
 Update numbers only grow, across every page, so the larger of a page's last update logged
 and its snapshot's number is the number of its document's latest change: the `content_seq`

@@ -32,11 +32,13 @@ next one's section may say `Unreleased` instead of a date.
   stays recorded, and a mention removed and written again meanwhile tells nobody again.
   Pages the editor of this version writes read whole, and were never affected.
 - The files such a page shows likewise stayed those of the last save that read it whole. A
-  file added since counted as shown only while the page was open, had changes waiting to be
-  saved, or a kept version showed it, after which the hourly cleanup could delete it, and a
-  file removed since was not cleaned up while the block stayed. They are now those of the
-  blocks that read and every file the blocks left out name, so a file shown in a block the
-  server does not read is kept too.
+  file added since in a block that reads counted as shown only while the page was open, had
+  changes waiting to be saved, or a kept version showed it, and one added in a block the
+  server does not read, or under one, not even then, after which the hourly cleanup could
+  delete it; a file removed since was not cleaned up while the block stayed. A save, and the
+  cleanup's read of a page open or with changes waiting, now count those of the blocks that
+  read and every file the blocks left out name, so a file shown in a block the server does
+  not read is kept too.
 
 ## 0.2.4 - 2026-12-12
 

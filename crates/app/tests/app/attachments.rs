@@ -519,6 +519,126 @@ async fn files_shown_by_any_page_or_a_cover_are_kept(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_file_a_block_this_server_does_not_read_shows_is_kept_before_a_snapshot_has_it(
+    pool: PgPool,
+) {
+    use yrs::updates::decoder::Decode as _;
+    use yrs::{Transact as _, Update, Xml as _, XmlElementPrelim, XmlFragment as _, XmlOut};
+
+    let t = files(pool).await;
+    let page = t
+        .page("Plan", Some(Document::new(vec![Block::paragraph("Plan")])))
+        .await;
+    let readable = t
+        .upload(page, FileKind::Image, "readable.png", &png(), 1024)
+        .await
+        .expect("uploaded");
+    let unread = t
+        .upload(page, FileKind::Image, "unread.png", &png(), 1024)
+        .await
+        .expect("uploaded");
+
+    // A newer editor adds an image block and a block of a type this server does not know,
+    // each showing one of them. The change is logged, and no snapshot takes it in, as when
+    // the server is killed rather than stopped and nobody opens the page again.
+    let saved = neon_store::documents::saved(&t.h.pool, page)
+        .await
+        .expect("read");
+    let doc = yrs::Doc::new();
+    let fragment = neon_blocks::fragment(&doc);
+    {
+        let mut txn = doc.transact_mut();
+        let updates = saved.updates.into_iter().map(|logged| logged.update);
+        for update in saved
+            .snapshot
+            .map(|kept| kept.state)
+            .into_iter()
+            .chain(updates)
+        {
+            txn.apply_update(Update::decode_v1(&update).expect("an update"))
+                .expect("applies");
+        }
+    }
+    let update = {
+        let mut txn = doc.transact_mut();
+        let Some(XmlOut::Element(group)) = fragment.first_child() else {
+            panic!("a document");
+        };
+        for (id, tag, attribute, file) in [
+            ("shown", "image", "url", &readable),
+            ("newer", "futureBlock", "src", &unread),
+        ] {
+            let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+            container.insert_attribute(&mut txn, "id", id);
+            let block = container.push_back(&mut txn, XmlElementPrelim::empty(tag));
+            block.insert_attribute(&mut txn, attribute, path(file.id));
+        }
+        txn.encode_update_v1()
+    };
+    assert!(
+        neon_blocks::read_doc(&doc).is_err(),
+        "it does not read whole"
+    );
+    neon_store::documents::append(
+        &t.h.pool,
+        page,
+        &[neon_store::documents::NewUpdate {
+            update: &update,
+            author_id: t.ada.user.id,
+            created_at: support::start(),
+        }],
+    )
+    .await
+    .expect("logged");
+
+    // The cleanup reads the change as its snapshot will record it: both files are shown,
+    // so neither is marked, nor deleted once past its grace.
+    assert_eq!(t.cleanup().await, CleanupReport::default());
+    t.h.time.advance(Duration::from_secs(31 * 24 * 3600));
+    assert_eq!(t.cleanup().await, CleanupReport::default());
+    for file in [&readable, &unread] {
+        assert!(t.exists(file).await, "{} is kept", file.name);
+        assert!(t.kept(file).await);
+    }
+    assert!(
+        page_refs(&t.h.pool, page).await.expect("read").is_empty(),
+        "no snapshot has them"
+    );
+
+    // Opened on a server that saves no snapshot for a long while, the page is read live,
+    // the same way.
+    let stalled = SyncService::builder(
+        t.h.pool.clone(),
+        t.h.pages.clone(),
+        t.h.auth.clone(),
+        access_feed().1,
+    )
+    .limits(SyncLimits {
+        persist_delay: Duration::from_secs(3600),
+        ..SyncLimits::default()
+    })
+    .build();
+    stalled
+        .append(&t.ada, page, vec![Block::paragraph("More")])
+        .await
+        .expect("appended");
+    assert_eq!(stalled.open_pages(), [page]);
+    let open = AttachmentService::builder_with_store(
+        t.h.pool.clone(),
+        Arc::clone(&t.h.settings),
+        t.h.pages.clone(),
+        stalled.clone(),
+        Arc::clone(&t.store) as Arc<dyn BlobStore>,
+    )
+    .clock(t.h.time.clock())
+    .build();
+    t.h.time.advance(Duration::from_secs(31 * 24 * 3600));
+    let report = open.cleanup().await.expect("cleaned up");
+    assert_eq!(report, CleanupReport::default());
+    assert!(t.exists(&readable).await && t.exists(&unread).await);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_file_the_text_links_to_is_kept(pool: PgPool) {
     let t = files(pool).await;
     let page = t.page("Plan", None).await;
