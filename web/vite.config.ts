@@ -56,8 +56,10 @@ export default defineConfig({
     outDir: "dist",
     // No data: URIs, so the production CSP can keep img-src and font-src at 'self'.
     assetsInlineLimit: 0,
-    // The editor, BlockNote on ProseMirror, is one chunk of about 1.2 MB that only a page
-    // loads; everything else stays well under the default 500 kB.
+    // Two chunks pass the default 500 kB. The editor, BlockNote on ProseMirror, is one of
+    // about 1.1 MB that only a page loads. The entry, about 0.7 MB, holds all the code the app
+    // loads at start, which Vite before 8.4 split into some fifty chunks it preloaded with the
+    // entry, about as much in all. Every other chunk stays well under.
     chunkSizeWarningLimit: 1300,
   },
   test: {
