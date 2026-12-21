@@ -25,7 +25,6 @@
       "name": "Team photo.jpg",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f1",
       "caption": "At the offsite",
-      "showPreview": true,
       "previewWidth": 480
     },
     "children": []
@@ -38,8 +37,7 @@
       "backgroundColor": "default",
       "name": "demo (final).mp4",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f4",
-      "caption": "",
-      "showPreview": true
+      "caption": ""
     },
     "children": []
   },
@@ -50,8 +48,7 @@
       "backgroundColor": "default",
       "name": "stand-up.m4a",
       "url": "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f5",
-      "caption": "Monday",
-      "showPreview": true
+      "caption": "Monday"
     },
     "children": []
   },

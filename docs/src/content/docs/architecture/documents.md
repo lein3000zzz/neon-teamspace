@@ -66,7 +66,10 @@ XmlFragment "document-store"
   [Mentions](#mentions).
 - A table is `table > tableRow > tableHeader | tableCell > tableParagraph`. Header cells are
   `tableHeader` elements; each cell carries its spans, colours, alignment and `colwidth`, the
-  widths of the columns it spans.
+  widths of the columns it spans, `0` for one without a width, and none when no column it
+  spans has one. A row whose places cells from the rows above all cover, as merging every
+  cell of a row leaves it, is a `tableRow` without cells, and counts for neither the header
+  rows nor the header columns.
 
 y-prosemirror deletes an element whose type the schema lacks, and a text whose marks it does
 not know, the moment an editor opens the page. The crate's writer only makes what the schema
@@ -88,12 +91,14 @@ The editor's schema is BlockNote's default blocks, as of the version
 | `codeBlock` | `language`, `text` when none | unstyled text |
 | `divider` | none | none |
 | `table` | `textColor` | rows of cells |
-| `image`, `video` | `textAlignment`, `backgroundColor`, `name`, `url`, `caption`, `showPreview`, `previewWidth` | none |
-| `audio` | `backgroundColor`, `name`, `url`, `caption`, `showPreview` | none |
+| `image`, `video` | `textAlignment`, `backgroundColor`, `name`, `url`, `caption`, `previewWidth` | none |
+| `audio` | `backgroundColor`, `name`, `url`, `caption` | none |
 | `file` | `backgroundColor`, `name`, `url`, `caption` | none |
 
 Colours are names such as `red` or `blue`, and `default` for none. Alignment is `left`,
-`center`, `right` or `justify`.
+`center`, `right` or `justify`. Before BlockNote 0.58, image, video and audio blocks also had
+`showPreview`, which hid the preview behind the file's name. Blocks written then still hold
+it, which the editor and the crate leave out as they read them.
 
 The app's own blocks are a database shown in the page, a callout and another page embedded:
 
@@ -424,8 +429,8 @@ editor's schema has no empty ones, and a page left without blocks gets an empty 
 `tools/blocknote-fixtures` is a small Bun project that runs BlockNote's server-side editor,
 `@blocknote/server-util`, with the editor's schema: the default blocks, and the app's own made
 from the configs in `custom-blocks.ts`. It pins `@blocknote/core`, `@blocknote/react` and
-`@blocknote/server-util` to 0.57.0, with `yjs` 13.6.33 and `y-prosemirror` 1.3.7, and the web
-app's editor takes the same versions, with `@blocknote/shadcn` at 0.57.0 too. The fixtures live in
+`@blocknote/server-util` to 0.58.0, with `yjs` 13.6.33 and `y-prosemirror` 1.3.7, and the web
+app's editor takes the same versions, with `@blocknote/shadcn` at 0.58.0 too. The fixtures live in
 `crates/blocks/tests/fixtures`:
 
 ```mermaid

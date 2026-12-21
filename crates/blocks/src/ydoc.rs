@@ -772,6 +772,8 @@ pub(crate) fn read_kind<T: ReadTxn>(
             },
             content: read_table(txn, element)?,
         },
+        // A media block written before BlockNote 0.58 may hold `showPreview`, which the
+        // editor's schema no longer has: left out, as the editor leaves it out.
         "image" | "video" => {
             let props = ImageProps {
                 text_alignment: attrs.alignment()?,
@@ -779,7 +781,6 @@ pub(crate) fn read_kind<T: ReadTxn>(
                 name: attrs.string("name", "")?,
                 url: attrs.string("url", "")?,
                 caption: attrs.string("caption", "")?,
-                show_preview: attrs.bool("showPreview", true)?,
                 preview_width: attrs.number("previewWidth")?,
             };
             if node == "image" {
@@ -794,7 +795,6 @@ pub(crate) fn read_kind<T: ReadTxn>(
                 name: attrs.string("name", "")?,
                 url: attrs.string("url", "")?,
                 caption: attrs.string("caption", "")?,
-                show_preview: attrs.bool("showPreview", true)?,
             },
         },
         "file" => BlockKind::File {
@@ -1024,21 +1024,15 @@ fn read_table<T: ReadTxn>(txn: &T, table: &XmlElementRef) -> Result<TableContent
         rows.push(TableRow { cells });
     }
     // As BlockNote counts them: every row whose cells are all headers, and every column whose
-    // cells in every row are.
-    let header_rows = count(
-        header_map
-            .iter()
-            .filter(|row| row.iter().all(|h| *h))
-            .count(),
-    );
+    // cells in every row are, the first row's cells giving the columns. A row without cells,
+    // all of its places taken by cells from the rows above, as merging every cell of a row
+    // leaves it, counts for neither.
+    let with_cells = || header_map.iter().filter(|row| !row.is_empty());
+    let header_rows = count(with_cells().filter(|row| row.iter().all(|h| *h)).count());
     let width = header_map.first().map_or(0, Vec::len);
     let header_cols = count(
         (0..width)
-            .filter(|&column| {
-                header_map
-                    .iter()
-                    .all(|row| row.get(column).copied().unwrap_or(false))
-            })
+            .filter(|&column| with_cells().all(|row| row.get(column).copied().unwrap_or(false)))
             .count(),
     );
     Ok(TableContent {
@@ -1275,7 +1269,6 @@ pub(crate) fn attributes(kind: &BlockKind) -> Vec<(&'static str, Any)> {
             ("name", props.name.as_str().into()),
             ("url", props.url.as_str().into()),
             ("caption", props.caption.as_str().into()),
-            ("showPreview", props.show_preview.into()),
             ("previewWidth", optional_number(props.preview_width)),
         ],
         BlockKind::Audio { props } => vec![
@@ -1283,7 +1276,6 @@ pub(crate) fn attributes(kind: &BlockKind) -> Vec<(&'static str, Any)> {
             ("name", props.name.as_str().into()),
             ("url", props.url.as_str().into()),
             ("caption", props.caption.as_str().into()),
-            ("showPreview", props.show_preview.into()),
         ],
         BlockKind::File { props } => vec![
             ("backgroundColor", props.background_color.as_str().into()),
@@ -1531,22 +1523,19 @@ fn write_table(txn: &mut TransactionMut<'_>, table: &XmlElementRef, content: &Ta
     }
 }
 
-/// A cell's `colwidth`, as BlockNote sets it: the widths of the columns it spans, or none
-/// for a one-column cell whose column has no width. A cell that spans more than
-/// [`MAX_SPAN`] gets that many.
+/// A cell's `colwidth`, as BlockNote sets it: the widths of the columns it spans, `0` for
+/// one without a width, or none when no column it spans has one. A cell that spans more than
+/// [`MAX_SPAN`] gets that many. BlockNote before 0.58 wrote `undefined` for a column without
+/// a width, which reads as none.
 fn cell_widths(widths: &[Option<f64>], column: usize, colspan: u32) -> Option<Any> {
-    let width = |index: usize| widths.get(index).copied().flatten();
-    if colspan > 1 {
-        let spanned: Vec<Any> = (0..colspan.min(MAX_SPAN) as usize)
-            .map(|offset| width(column + offset).map_or(Any::Undefined, number))
-            .collect();
-        Some(Any::Array(spanned.into()))
-    } else {
-        match width(column) {
-            Some(value) if value != 0.0 => Some(Any::Array(vec![number(value)].into())),
-            _ => None,
-        }
+    let width = |index: usize| widths.get(index).copied().flatten().unwrap_or(0.0);
+    let spanned: Vec<f64> = (0..colspan.clamp(1, MAX_SPAN) as usize)
+        .map(|offset| width(column + offset))
+        .collect();
+    if spanned.iter().all(|width| *width == 0.0) {
+        return None;
     }
+    Some(Any::Array(spanned.into_iter().map(number).collect()))
 }
 
 /// The grid column of each cell, rows by cells, with spans taken into account as
@@ -2285,7 +2274,7 @@ mod tests {
             cells: vec![cell(u32::MAX), cell(1)],
         }];
         assert_eq!(column_positions(&rows), vec![vec![0, 1]]);
-        let Some(Any::Array(widths)) = cell_widths(&[], 0, u32::MAX) else {
+        let Some(Any::Array(widths)) = cell_widths(&[Some(100.0)], 0, u32::MAX) else {
             panic!("widths");
         };
         assert_eq!(widths.len(), MAX_SPAN as usize);
@@ -2315,6 +2304,182 @@ mod tests {
             .map(|cell| (cell.props.colspan, cell.props.rowspan))
             .collect();
         assert_eq!(spans, [(u32::MAX, u32::MAX), (1, u32::MAX)]);
+    }
+
+    #[test]
+    fn a_media_block_from_before_blocknote_0_58_reads_without_show_preview() {
+        let doc = Doc::with_client_id(1);
+        let fragment = fragment(&doc);
+        {
+            let mut txn = doc.transact_mut();
+            let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+            for (id, node) in [("i", "image"), ("a", "audio")] {
+                let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+                container.insert_attribute(&mut txn, "id", id);
+                let element = container.push_back(&mut txn, XmlElementPrelim::empty(node));
+                element.insert_attribute(&mut txn, "url", "https://example.com/file");
+                element.insert_attribute(&mut txn, "showPreview", false);
+            }
+        }
+        let image = ImageProps {
+            url: "https://example.com/file".into(),
+            ..ImageProps::default()
+        };
+        let audio = AudioProps {
+            url: "https://example.com/file".into(),
+            ..AudioProps::default()
+        };
+        let expected = Document::new(vec![
+            Block::new(BlockKind::Image { props: image }).with_id("i"),
+            Block::new(BlockKind::Audio { props: audio }).with_id("a"),
+        ]);
+        assert_eq!(read_doc(&doc), Ok(expected.clone()));
+
+        // Nor does writing them give it back, or their JSON hold it.
+        let written = Doc::with_client_id(1);
+        let written_fragment = super::fragment(&written);
+        replace(
+            &mut written.transact_mut(),
+            &written_fragment,
+            &expected,
+            &mut SequentialIds::new("block"),
+        );
+        assert!(
+            !yrs::GetString::get_string(&written_fragment, &written.transact())
+                .contains("showPreview")
+        );
+        let json = r#"[{"type":"image","props":{"url":"https://example.com/file","showPreview":false}},
+            {"type":"audio","props":{"url":"https://example.com/file","showPreview":false}}]"#;
+        let from_json: Document = serde_json::from_str(json).expect("reads");
+        let mut unnamed = expected;
+        for block in &mut unnamed.blocks {
+            block.id = None;
+        }
+        assert_eq!(from_json, unnamed);
+        let again = serde_json::to_string(&from_json).expect("writes");
+        assert!(!again.contains("showPreview"), "{again}");
+    }
+
+    /// The table a document's first block holds once written and read back.
+    fn table_round_trip(content: TableContent) -> TableContent {
+        table_of(round_trip(&Document::new(vec![Block::new(
+            BlockKind::Table {
+                props: TableProps::default(),
+                content,
+            },
+        )])))
+    }
+
+    fn cell(text: &str, colspan: u32, rowspan: u32) -> TableCell {
+        TableCell {
+            content: Inline::plain(text),
+            props: TableCellProps {
+                colspan,
+                rowspan,
+                ..TableCellProps::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_row_whose_places_cells_above_take_counts_for_no_header() {
+        // Every cell of the first two rows merged, as BlockNote 0.58 leaves them: the second
+        // row has no cells, and is no header row, though it has no cell that is not one.
+        let merged = table_round_trip(TableContent {
+            column_widths: vec![None, None],
+            header_rows: Some(1),
+            header_cols: None,
+            rows: vec![
+                TableRow {
+                    cells: vec![cell("all", 2, 2)],
+                },
+                TableRow { cells: Vec::new() },
+                TableRow {
+                    cells: vec![cell("left", 1, 1), cell("right", 1, 1)],
+                },
+            ],
+        });
+        assert_eq!(merged.header_rows, Some(1));
+        assert_eq!(merged.header_cols, None);
+        assert!(merged.rows[1].cells.is_empty());
+
+        // Nor does it stop a column whose other cells are headers from being a header column.
+        let tall = table_round_trip(TableContent {
+            column_widths: vec![None, None],
+            header_rows: None,
+            header_cols: Some(1),
+            rows: vec![
+                TableRow {
+                    cells: vec![cell("a", 1, 2), cell("b", 1, 2)],
+                },
+                TableRow { cells: Vec::new() },
+                TableRow {
+                    cells: vec![cell("c", 1, 1), cell("d", 1, 1)],
+                },
+            ],
+        });
+        assert_eq!(tall.header_rows, None);
+        assert_eq!(tall.header_cols, Some(1));
+    }
+
+    #[test]
+    fn a_cell_s_widths_are_written_as_blocknote_0_58_writes_them() {
+        let widths = |values: &[f64]| {
+            Some(Any::Array(
+                values
+                    .iter()
+                    .copied()
+                    .map(number)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ))
+        };
+        assert_eq!(cell_widths(&[None, None], 0, 1), None);
+        assert_eq!(cell_widths(&[Some(0.0)], 0, 1), None);
+        assert_eq!(cell_widths(&[Some(50.0)], 0, 1), widths(&[50.0]));
+        // A merged cell: `0` for a column without a width, and none when none has one.
+        assert_eq!(cell_widths(&[None, None], 0, 2), None);
+        assert_eq!(
+            cell_widths(&[Some(100.0), None, Some(80.5)], 0, 3),
+            widths(&[100.0, 0.0, 80.5])
+        );
+        assert_eq!(
+            cell_widths(&[Some(100.0), None, Some(80.0)], 1, 2),
+            widths(&[0.0, 80.0])
+        );
+
+        // Read back, a column without a width is `0`, as BlockNote reads it.
+        let read = table_round_trip(TableContent {
+            column_widths: vec![Some(100.0), None],
+            header_rows: None,
+            header_cols: None,
+            rows: vec![TableRow {
+                cells: vec![cell("wide", 2, 1)],
+            }],
+        });
+        assert_eq!(read.column_widths, vec![Some(100.0), Some(0.0)]);
+    }
+
+    #[test]
+    fn a_merged_cell_s_widths_from_before_blocknote_0_58_read_as_none() {
+        let doc = Doc::with_client_id(1);
+        let fragment = fragment(&doc);
+        {
+            let mut txn = doc.transact_mut();
+            let group = fragment.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+            let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+            let table = container.push_back(&mut txn, XmlElementPrelim::empty(TABLE));
+            let row = table.push_back(&mut txn, XmlElementPrelim::empty(TABLE_ROW));
+            let cell = row.push_back(&mut txn, XmlElementPrelim::empty(TABLE_CELL));
+            cell.insert_attribute(&mut txn, "colspan", number(2.0));
+            cell.insert_attribute(
+                &mut txn,
+                "colwidth",
+                Any::Array(vec![Any::Undefined, number(80.0)].into()),
+            );
+        }
+        let read = table_of(read_doc(&doc).expect("reads"));
+        assert_eq!(read.column_widths, vec![None, Some(80.0)]);
     }
 
     #[test]

@@ -451,6 +451,10 @@ impl Default for TableProps {
 }
 
 /// The props of an image and of a video.
+///
+/// Before BlockNote 0.58 the editor also had `showPreview`, which hid the preview behind the
+/// file's name. Blocks written then may still hold it, in their JSON and in the document,
+/// where it reads as nothing, as BlockNote 0.58 reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageProps {
@@ -460,7 +464,6 @@ pub struct ImageProps {
     pub name: String,
     pub url: String,
     pub caption: String,
-    pub show_preview: bool,
     /// The width it is shown at, in pixels, once someone resized it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_width: Option<f64>,
@@ -474,12 +477,12 @@ impl Default for ImageProps {
             name: String::new(),
             url: String::new(),
             caption: String::new(),
-            show_preview: true,
             preview_width: None,
         }
     }
 }
 
+/// The props of an audio block. As an image's, they lost `showPreview` with BlockNote 0.58.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AudioProps {
@@ -487,7 +490,6 @@ pub struct AudioProps {
     pub name: String,
     pub url: String,
     pub caption: String,
-    pub show_preview: bool,
 }
 
 impl Default for AudioProps {
@@ -497,7 +499,6 @@ impl Default for AudioProps {
             name: String::new(),
             url: String::new(),
             caption: String::new(),
-            show_preview: true,
         }
     }
 }
