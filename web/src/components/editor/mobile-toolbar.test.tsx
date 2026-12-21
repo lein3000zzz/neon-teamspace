@@ -182,7 +182,7 @@ describe("the editing toolbar of a touch screen", () => {
     pageWith("Kick-off on Monday");
     renderApp(PATH);
     const region = await screen.findByRole("region", { name: "Page content" });
-    const content = await within(region).findByRole("textbox", { name: "" });
+    const content = await within(region).findByRole("document", { name: "" });
     expect(await screen.findByText("Read-only", { selector: "output" })).toBeInTheDocument();
     act(() => content.focus());
 

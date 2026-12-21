@@ -26,10 +26,23 @@ async function indicator(text: string, timeout = 1000) {
   return screen.findByText(text, { selector: "output" }, { timeout });
 }
 
-/** The page's content, once the editor is up: the one field in it without a name of its own. */
+/**
+ * The page's content, once the editor is up: the one element in it without a name of its
+ * own, a textbox while it takes input and a document while it does not.
+ */
 async function content() {
-  const region = await screen.findByRole("region", { name: "Page content" });
-  return within(region).findByRole("textbox", { name: "" });
+  const region = within(await screen.findByRole("region", { name: "Page content" }));
+  return waitFor(() => {
+    const [field, ...others] = [
+      ...region.queryAllByRole("textbox", { name: "" }),
+      ...region.queryAllByRole("document", { name: "" }),
+    ];
+    expect(others).toHaveLength(0);
+    if (field === undefined) {
+      throw new Error("the editor is not up yet");
+    }
+    return field;
+  });
 }
 
 describe("the live editor", () => {
@@ -538,7 +551,10 @@ describe("the live editor", () => {
     renderApp(PATH);
 
     expect(await indicator("Read-only")).toBeInTheDocument();
-    expect(await content()).toHaveAttribute("contenteditable", "false");
+    const field = await content();
+    expect(field).toHaveAttribute("contenteditable", "false");
+    // Told as a document to a screen reader, rather than as a field to type in.
+    expect(field).toHaveAttribute("role", "document");
     expect(screen.queryByRole("textbox", { name: "Page title" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Roadmap" })).toBeInTheDocument();
   });
