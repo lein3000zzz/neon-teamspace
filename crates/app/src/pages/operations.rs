@@ -22,7 +22,7 @@ use super::{
 };
 use crate::databases::events::{self, RowChange};
 use crate::history::record;
-use crate::notifications::mentions::{self, Mentions};
+use crate::notifications::mentions::{self, Kept, Mentions};
 use crate::notifications::notify::Notifier;
 use crate::standing::Standing;
 
@@ -131,6 +131,7 @@ impl PageService {
                 let mentions = Mentions {
                     page_id: page.id,
                     mentioned: &mentioned,
+                    kept: &Kept::Nobody,
                     document: &content.document,
                     at: now,
                 };

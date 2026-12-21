@@ -1,7 +1,8 @@
 //! Live documents, through their connections without a socket: clients that fall behind,
 //! awareness, unloading, the size limit, batched logging, a page deleted under its
 //! document, the limits on sync requests, awareness and connections, updates out of
-//! order, and the metrics.
+//! order, what a snapshot records of a page holding a block the server does not read, and
+//! the metrics.
 
 use crate::support;
 
@@ -215,11 +216,16 @@ impl Client {
 
     /// A paragraph added, as the update that adds it.
     fn paragraph(&mut self, text: &str) -> Message {
+        self.blocks(&[Block::paragraph(text)])
+    }
+
+    /// Blocks added after the last, as the update that adds them.
+    fn blocks(&mut self, blocks: &[Block]) -> Message {
         let mut txn = self.doc.transact_mut();
         neon_blocks::append(
             &mut txn,
             &self.fragment,
-            &[Block::paragraph(text)],
+            blocks,
             &mut self.ids,
             neon_blocks::Deadline::NONE,
         )
@@ -1093,6 +1099,129 @@ async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool:
     })
     .await;
     other.shutdown().await;
+}
+
+/// What a page's last snapshot recorded of it: the text search reads, the files it shows
+/// and whom it mentions.
+async fn recorded(pool: &PgPool, page: Uuid) -> (Option<String>, Vec<Uuid>, Vec<Uuid>) {
+    let text: Option<String> = sqlx::query_scalar("SELECT search_text FROM pages WHERE id = $1")
+        .bind(page)
+        .fetch_one(pool)
+        .await
+        .expect("read");
+    let ids = |query: &'static str| async move {
+        sqlx::query_scalar::<_, Uuid>(query)
+            .bind(page)
+            .fetch_all(pool)
+            .await
+            .expect("read")
+    };
+    let files = ids("SELECT file_id FROM page_file_refs WHERE page_id = $1 ORDER BY file_id").await;
+    let mentioned =
+        ids("SELECT user_id FROM page_mentions WHERE page_id = $1 ORDER BY user_id").await;
+    (text, files, mentioned)
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_block_this_server_does_not_know_leaves_the_rest_of_the_page_recorded(pool: PgPool) {
+    use neon_app::search::SearchService;
+    use neon_domain::attachments::path;
+    use yrs::{Text as _, Xml as _, XmlElementPrelim};
+
+    let t = team(pool.clone()).await;
+    let mut files: [Uuid; 4] = std::array::from_fn(|_| Uuid::now_v7());
+    files.sort();
+    let [dropped, linked, named, under] = files;
+
+    // Saved once while this server reads it all: a line, and one linking to a file.
+    let sync = t.sync(quick());
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada").await;
+    let first =
+        ada.blocks(&from_markdown(&format!("First\n\nSee [the plan]({})", path(dropped))).blocks);
+    ada.send(&first).await.expect("taken");
+    assert_eq!(text_of(&sync, &t.ada, t.page).await, "First\nSee the plan");
+    sync.shutdown().await;
+    assert_eq!(
+        recorded(&pool, t.page).await,
+        (
+            Some("First\nSee the plan".to_owned()),
+            vec![dropped],
+            vec![]
+        )
+    );
+
+    // A newer editor adds a block of a type this server does not know, which names a file
+    // in its props and holds a block showing another. Then the first line grows, the link
+    // goes, and a new line mentions Dee and links to a third file.
+    let sync = t.sync(quick());
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada-2").await;
+    let newer = {
+        let mut txn = ada.doc.transact_mut();
+        let Some(XmlOut::Element(group)) = ada.fragment.first_child() else {
+            panic!("a document");
+        };
+        let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        container.insert_attribute(&mut txn, "id", "newer");
+        let block = container.push_back(&mut txn, XmlElementPrelim::empty("futureBlock"));
+        block.insert_attribute(&mut txn, "src", path(named));
+        let children = container.push_back(&mut txn, XmlElementPrelim::empty("blockGroup"));
+        let child = children.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        child.insert_attribute(&mut txn, "id", "under");
+        let image = child.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "url", path(under));
+        Message::Sync(SyncMessage::Update(txn.encode_update_v1()))
+    };
+    ada.send(&newer).await.expect("taken");
+    let edited = {
+        let mut txn = ada.doc.transact_mut();
+        let Some(XmlOut::Element(group)) = ada.fragment.first_child() else {
+            panic!("a document");
+        };
+        let Some(XmlOut::Element(first)) = group.get(&txn, 0) else {
+            panic!("a first block");
+        };
+        let Some(XmlOut::Element(content)) = first.first_child() else {
+            panic!("its content");
+        };
+        let Some(XmlOut::Text(run)) = content.first_child() else {
+            panic!("its text");
+        };
+        let end = run.len(&txn);
+        run.insert(&mut txn, end, " and more");
+        group.remove_range(&mut txn, 1, 1);
+        Message::Sync(SyncMessage::Update(txn.encode_update_v1()))
+    };
+    ada.send(&edited).await.expect("taken");
+    let ask = ada.blocks(
+        &from_markdown(&format!(
+            "Ask @[Dee](user:{}) about [the report]({})",
+            t.dee.user.id,
+            path(linked)
+        ))
+        .blocks,
+    );
+    ada.send(&ask).await.expect("taken");
+    assert!(
+        neon_blocks::read_doc(&ada.doc).is_err(),
+        "the page does not read strictly"
+    );
+    let shown = "First and more\nAsk @Dee about the report";
+    assert_eq!(text_of(&sync, &t.ada, t.page).await, shown);
+    sync.shutdown().await;
+
+    // Its snapshot records the text, the files and the mentions of the blocks that read, as
+    // a lenient read gives them, and the files the rest names, which may show them still.
+    assert_eq!(
+        recorded(&pool, t.page).await,
+        (
+            Some(shown.to_owned()),
+            vec![linked, named, under],
+            vec![t.dee.user.id]
+        )
+    );
+    // Reindexing reads the page as its snapshot recorded it: there is nothing to store.
+    let search = SearchService::builder(pool.clone()).build();
+    assert_eq!(search.reindex(true).await.expect("reindexed"), 0);
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]

@@ -287,6 +287,21 @@ transaction that:
 5. keeps the document's blocks as a [version](/docs/guides/history/), with the authors of
    the updates it took in, unless they show the same as the latest version.
 
+A document that does not read whole as blocks, such as one holding a block of a type a newer
+editor added, is saved as a lenient read gives it, the one `neon search reindex` makes too:
+its text, its mentions and its version are those of the blocks that read, without a block
+that does not and the blocks under it. A mention in the blocks left out tells nobody until it
+reads. Whoever `page_mentions` held before stays there while a mention anywhere in the
+document may name them, so nobody is told twice of a mention whose block stops reading for a
+while: a mention that reads names whom it names, and one that does not, as when a newer
+editor changed its kind, whom its target names, whatever its kind, which keeps nobody when
+the target is no account, as that of a mention of a team. While the document holds a mention
+whose target the server cannot read, which could name anyone, everyone stays there. The files
+it shows are those of the blocks that read and every file the blocks left out name, so the
+attachments' cleanup keeps them; the cleanup reads a document open, or with changes no
+snapshot holds yet, the same way. The server logs a warning with what did not read, never
+what the document says.
+
 Update numbers only grow, across every page, so the larger of a page's last update logged
 and its snapshot's number is the number of its document's latest change: the `content_seq`
 that [page trees and listings](/docs/guides/pages/#listing-every-page) give, which
