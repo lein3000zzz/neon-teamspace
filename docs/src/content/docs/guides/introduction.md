@@ -30,7 +30,7 @@ the friends its owner lets in.
 
 ## What exists
 
-Version 0.2.4 is the latest release; the
+Version 0.2.5 is the latest release; the
 [changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md) lists what
 each release brings. What exists:
 
