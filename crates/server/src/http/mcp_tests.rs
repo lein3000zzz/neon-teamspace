@@ -2544,6 +2544,13 @@ async fn the_transport_refuses_in_the_api_s_shape_and_speaks_its_revisions(pool:
             b"{not json".to_vec(),
             (StatusCode::BAD_REQUEST, "invalid_json"),
         ),
+        // JSON, but not a JSON-RPC message: the SDK's -32600, as -32700 above, in the API's
+        // shape.
+        (
+            vec![auth, ("mcp-session-id", &session), both, json_type],
+            br#"{"jsonrpc": "2.0", "id": 5, "method": 3}"#.to_vec(),
+            (StatusCode::BAD_REQUEST, "invalid_json"),
+        ),
         (
             vec![auth, ("mcp-session-id", &session), both, json_type],
             too_large.clone(),
@@ -2563,6 +2570,20 @@ async fn the_transport_refuses_in_the_api_s_shape_and_speaks_its_revisions(pool:
         );
         assert!(kind.starts_with("application/json"), "{kind}");
     }
+
+    // A message the SDK read but refuses stays its JSON-RPC error, with the request's id: here
+    // an initialize whose protocol version header disagrees with its body.
+    let (status, _, body) = raw(
+        &app,
+        Method::POST,
+        &[auth, ("mcp-protocol-version", "2025-06-18")],
+        Some(initialize_at("2025-03-26")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let refused: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(refused["id"], json!(1), "{body}");
+    assert_eq!(refused["error"]["code"], json!(-32600), "{body}");
 
     // A body that breaks off is one that cannot be read, not one too large.
     let broken = Body::from_stream(futures_util::stream::iter([

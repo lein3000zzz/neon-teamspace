@@ -83,6 +83,10 @@ pub(crate) const UNBOUND: Duration = Duration::from_secs(60);
 /// How many sessions the watcher looks at again at once.
 const RECHECKS_AT_ONCE: usize = 8;
 
+/// How long an answer sent stays for a client to resume its stream from: a little past the
+/// SDK's three-second retry.
+const COMPLETED_KEPT: Duration = Duration::from_secs(5);
+
 /// The most resources one session subscribes to.
 pub(crate) const MAX_WATCHES: usize = 100;
 
@@ -364,6 +368,10 @@ impl Sessions {
         let mut config = SessionConfig::default();
         // Sessions end as idle here, where a stream open counts as use.
         config.keep_alive = None;
+        // An answer sent is kept for a client that lost its stream to resume, but only past
+        // the SDK's three-second retry: kept for its default minute, a client that reads
+        // large pages fast would have the server hold every answer of that minute.
+        config.completed_cache_ttl = COMPLETED_KEPT;
         let sessions = Arc::new(Self {
             services,
             config,
