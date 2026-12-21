@@ -18,11 +18,11 @@
     "check": "tsc && bun run lint && bun run format:check"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "~2.12.5"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
-    "@tauri-apps/cli": "^2.13.1",
+    "@tauri-apps/cli": "~2.12.6",
     "@types/node": "^26.6.12",
     "oxlint": "^1.98.0",
     "prettier": "^3.10.3",

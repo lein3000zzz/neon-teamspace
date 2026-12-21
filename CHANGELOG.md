@@ -49,8 +49,7 @@ next one's section may say `Unreleased` instead of a date.
   removes an empty paragraph, as it does on a keyboard. An image's rename button is now its
   alternative text, which the block keeps in `name` as before.
 - Dependency updates in the web app, among them TanStack Router, Query and Virtual, Radix UI,
-  lucide-react and ProseMirror's view; in the docs, Astro 7.5 and Starlight 0.43.3; and in the
-  apps' server picker, Tauri's API 2.13.
+  lucide-react and ProseMirror's view; and in the docs, Astro 7.5 and Starlight 0.43.3.
 
 ### Fixed
 

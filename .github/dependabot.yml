@@ -49,6 +49,13 @@ updates:
       # the projects stay on 6.x until both support 7.
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # Tauri's CLI builds no app whose @tauri-apps/api is on another minor release than the
+      # tauri crate, which the cargo pull request bumps. Both packages move with the crate, by
+      # hand in that pull request, which scripts/tauri.test.ts fails until they do.
+      - dependency-name: '@tauri-apps/api'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: '@tauri-apps/cli'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
 
   # The Android app's Gradle build: the Android Gradle plugin, Kotlin and the AndroidX
   # libraries. Tauri generated the project, and keeps only its generated/ files up to date.

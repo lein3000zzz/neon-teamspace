@@ -389,8 +389,9 @@ app-dev: ## Run the desktop app, the picker reloading as it changes
 	cd $(APP_DIR) && $(BUN) run tauri dev
 
 .PHONY: app-check
-app-check: app-picker ## Type-check, lint and format-check the picker; format-check, lint, doc-check and test the app's Rust side
+app-check: app-picker ## Type-check, lint and format-check the picker; check Tauri's packages are on its crate's release; format-check, lint, doc-check and test the app's Rust side
 	cd $(APP_DIR) && $(BUN) run check
+	$(BUN) test ./scripts/tauri.test.ts
 	$(CARGO) fmt --manifest-path $(APP_MANIFEST) --all --check
 	$(APP_CARGO) clippy --manifest-path $(APP_MANIFEST) --all-targets -- -D warnings
 	RUSTDOCFLAGS="-D warnings" $(APP_CARGO) doc --manifest-path $(APP_MANIFEST) --no-deps --document-private-items

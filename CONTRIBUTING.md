@@ -131,8 +131,9 @@ needs [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/) for its
 ```sh
 make app-install           # the picker's packages and Tauri's CLI, pinned in apps/shell/bun.lock
 make app-dev               # the desktop app, the picker reloading as it changes
-make app-check             # the picker's types, lints and formatting; the Rust side's
-                           # formatting, clippy, docs and tests (part of make check)
+make app-check             # the picker's types, lints and formatting; Tauri's packages on the
+                           # tauri crate's release; the Rust side's formatting, clippy, docs
+                           # and tests (part of make check)
 make app-browsers          # once: the headless Chromium and WebKit for the next line
 make app-test              # the picker on its own, in Chromium and WebKit at desktop and phone sizes
 make app-build             # this machine's desktop app and installers
@@ -276,7 +277,11 @@ under Xvfb. **App shell (iOS)** runs clippy for iOS on macOS. Gitleaks scans the
 for secrets, and **All checks** passes once every job but E2E passed or was skipped.
 
 Dependabot opens one grouped pull request per ecosystem each month, into `dev`. The few pins
-it cannot read, which `.github/dependabot.yml` lists, are bumped by hand.
+it cannot read, which `.github/dependabot.yml` lists, are bumped by hand. So are
+`@tauri-apps/api` and `@tauri-apps/cli` in `apps/shell` to a new minor release: Tauri's CLI
+builds no app whose API package is on another minor release than the tauri crate, so they
+move with the crate, in the cargo pull request that bumps it, and `make app-check` fails
+until they do.
 
 ## Rust code
 
