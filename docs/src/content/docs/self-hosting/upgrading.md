@@ -155,8 +155,10 @@ page sees a difference, and there it may notice four things after the upgrade:
   longer the text of the block that does not read and the blocks under it, which 0.2.4
   still found as the last save that read the page whole had it.
 - Files. Once such a page is saved, a file taken out of it since it last read whole, which
-  0.2.4 kept, no longer counts as shown by the page, and the hourly cleanup deletes it as
-  any file shown nowhere, after `attachments.orphan_grace`.
+  0.2.4 kept, no longer counts as shown by the page, and goes as any file taken out of a
+  page does: once the history has thinned out every version that shows it, the hourly
+  cleanup deletes it after `attachments.orphan_grace`, as
+  [When files are deleted](/docs/guides/attachments/#when-files-are-deleted) says.
 - The log. The server still warns as it saves such a page, now in other words and with how
   many blocks did not read, and the hourly cleanup of attachments warns too as it reads one
   open or with changes waiting to be saved.

@@ -36,8 +36,8 @@ such pages exist, two things may show:
 
 - Such a page's search text leaves out the block that does not read and the blocks under
   it, as `neon search reindex` already stored it. 0.2.4 kept the text of the last save that
-  read the page whole, older but with those blocks in it, so a search for words that only
-  they hold no longer finds the page until the block reads. (#101)
+  read the page whole, older but with those blocks as that save had them, so a search for
+  words that only they held then no longer finds the page until the block reads. (#101)
 - The first save of such a page after the upgrade tells everyone mentioned in its blocks
   that read since it last read whole, late, as **Upgrading from 0.2.4** says. A program that
   acts on `page.mentioned`, such as an agent, then gets events of mentions written before
@@ -66,10 +66,10 @@ It tells everyone mentioned in its blocks that read since it last read whole, wh
 page, late: an inbox notification and a `page.mentioned` event dated that save, from nobody
 named for a mention saved before the upgrade, and from then on they follow the page's
 comments. A file taken out of such a page since it last read whole no longer counts as shown
-by it, and the hourly cleanup deletes it after `attachments.orphan_grace`, as any file shown
-nowhere. The server still warns as it saves such a page, now with how many blocks did not
-read, and the hourly cleanup warns too as it reads one open or with changes waiting to be
-saved.
+by it, and goes as any file taken out of a page does: once no version the history keeps shows
+it either, the hourly cleanup deletes it after `attachments.orphan_grace`. The server still
+warns as it saves such a page, now with how many blocks did not read, and the hourly cleanup
+warns too as it reads one open or with changes waiting to be saved.
 
 An instance on 0.2.3 is offered 0.2.5 directly, and its updater installs it as it would
 0.2.4. That one click also makes 0.2.4's move, which asks nothing more. 0.2.4 adds no

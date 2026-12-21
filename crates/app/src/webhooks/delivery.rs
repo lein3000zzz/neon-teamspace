@@ -20,7 +20,7 @@
 //!
 //! | Field | What it holds |
 //! |---|---|
-//! | `actor` | Who mentioned or replied: `{"id", "kind", "name"}`, null once their account is gone. |
+//! | `actor` | Who mentioned or replied: `{"id", "kind", "name"}`, null once their account is gone, and for a mention in a page's text whose writer the server cannot tell. |
 //! | `page` | `{"id", "title", "kind"}` as it is when sent, `kind` being `page`, `database` or `row`. |
 //! | `comment` | The comment that mentions or replies, `{"id", "thread_id", "markdown"}` as it is when sent; null for a mention in the page's text. |
 //!
