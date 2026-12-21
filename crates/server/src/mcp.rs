@@ -68,6 +68,7 @@ use neon_domain::agents::IdentityMode;
 use neon_domain::auth::{Principal, UserKind};
 use neon_domain::oauth::RESOURCE_METADATA_PATH;
 use neon_observability::red::Red;
+use rmcp::model::ErrorCode;
 use rmcp::transport::StreamableHttpService;
 use rmcp::transport::common::http_header::HEADER_SESSION_ID;
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
@@ -414,25 +415,33 @@ fn limits(mcp: &Mcp) -> sessions::Limits {
 
 /// The SDK's answer as axum's, the session counted as active until its body ends: an event
 /// stream stays open while the client listens. Its refusals of the request itself, which it
-/// answers in plain text, are answered in the API's error shape instead; see [`refusal`].
+/// answers in plain text, or as a JSON-RPC error for a body that is not a message, are
+/// answered in the API's error shape instead; see [`refusal`] and [`not_a_message`].
 async fn track(
     response: axum::http::Response<BoxBody<Bytes, Infallible>>,
     activity: Option<Activity>,
 ) -> Response {
-    let json = response
+    let content_type = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.starts_with("application/json") || value.starts_with("text/event-stream")
-        });
-    if response.status().is_client_error() && !json {
+        .unwrap_or_default();
+    let json = content_type.starts_with("application/json");
+    let stream = content_type.starts_with("text/event-stream");
+    if response.status().is_client_error() && !stream {
         let status = response.status();
-        let text = match response.into_body().collect().await {
-            Ok(collected) => String::from_utf8_lossy(&collected.to_bytes()).into_owned(),
+        let (parts, body) = response.into_parts();
+        let bytes = match body.collect().await {
+            Ok(collected) => collected.to_bytes(),
             Err(never) => match never {},
         };
-        return refusal(status, &text).into_response();
+        if !json {
+            return refusal(status, &String::from_utf8_lossy(&bytes)).into_response();
+        }
+        if let Some(refused) = not_a_message(&bytes) {
+            return refused.into_response();
+        }
+        return Response::from_parts(parts, Body::from(bytes));
     }
     let Some(activity) = activity else {
         return response.map(Body::new);
@@ -446,23 +455,47 @@ async fn track(
     })
 }
 
+/// The SDK's JSON-RPC refusal of a body it cannot take as a message, `body`, as the API's
+/// routes answer such a body: a `400 invalid_json`. The SDK answers `-32700` for a body that
+/// is not JSON and `-32600` for JSON that is not a JSON-RPC message, both without a result.
+/// `None` for any other answer, which goes to the client as the SDK wrote it.
+fn not_a_message(body: &[u8]) -> Option<ApiError> {
+    let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = answer.get("error")?;
+    let code = error.get("code")?.as_i64()?;
+    let refused = [ErrorCode::PARSE_ERROR, ErrorCode::INVALID_REQUEST];
+    if !refused.iter().any(|known| i64::from(known.0) == code) {
+        return None;
+    }
+    let said = error
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    // The SDK starts its message with the error's name, which the code says already.
+    let why = ["Parse error: ", "Invalid request: "]
+        .iter()
+        .find_map(|name| said.strip_prefix(name))
+        .unwrap_or(said)
+        .trim();
+    Some(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_json",
+        if why.is_empty() {
+            "the body is not a JSON-RPC message".to_owned()
+        } else {
+            format!("the body is not a JSON-RPC message: {why}")
+        },
+    ))
+}
+
 /// The SDK's plain-text refusal of a request, `text` with `status`, in the API's error shape
-/// with the API's codes. A body that is not a JSON-RPC message is a `400 invalid_json`, as
-/// the API's routes answer it, where the SDK says 415.
+/// with the API's codes.
 fn refusal(status: StatusCode, text: &str) -> ApiError {
-    const NOT_JSON_RPC: &str = "fail to deserialize request body ";
     if status == StatusCode::PAYLOAD_TOO_LARGE {
         return ApiError::new(
             status,
             "payload_too_large",
             "an MCP request holds at most 2 MiB: send large content in several edits",
-        );
-    }
-    if let Some(why) = text.strip_prefix(NOT_JSON_RPC) {
-        return ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_json",
-            format!("the body is not a JSON-RPC message: {why}"),
         );
     }
     let code = match status {

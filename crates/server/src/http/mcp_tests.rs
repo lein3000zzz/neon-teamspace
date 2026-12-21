@@ -2544,6 +2544,13 @@ async fn the_transport_refuses_in_the_api_s_shape_and_speaks_its_revisions(pool:
             b"{not json".to_vec(),
             (StatusCode::BAD_REQUEST, "invalid_json"),
         ),
+        // JSON, but not a JSON-RPC message: the SDK's -32600, as -32700 above, in the API's
+        // shape.
+        (
+            vec![auth, ("mcp-session-id", &session), both, json_type],
+            br#"{"jsonrpc": "2.0", "id": 5, "method": 3}"#.to_vec(),
+            (StatusCode::BAD_REQUEST, "invalid_json"),
+        ),
         (
             vec![auth, ("mcp-session-id", &session), both, json_type],
             too_large.clone(),
