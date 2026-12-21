@@ -27,6 +27,13 @@ next one's section may say `Unreleased` instead of a date.
   back, is not saved, and the reload drops it, so ask people to stop typing before the
   update. A program that opens a page's live document with an API or OAuth token is not
   turned away; if its editor is BlockNote before 0.58, it rewrites such tables too.
+  For the same reason, going back to 0.2.5 takes the backup taken before the upgrade, though
+  0.2.6 adds no migration. After going back by the image alone, the editor of 0.2.5 widens
+  each table whose whole rows were merged under 0.2.6 as someone opens its page, and the
+  server of 0.2.5 counts each row without cells as a header row, and then no column as a
+  header column, in the blocks its API and MCP answer with. A 0.2.5 server takes the web app
+  of 0.2.6 too, which goes on writing such rows, so everyone with a page open must then load
+  it again.
 - Image, video and audio blocks no longer have `showPreview`, as BlockNote 0.58 dropped it.
   The editor's button that hid a file's preview behind its name is gone, and every such block
   shows its preview, those hidden before included. Blocks in the API's and MCP's answers,

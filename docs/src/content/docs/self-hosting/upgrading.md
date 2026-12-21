@@ -683,8 +683,9 @@ once `NEON_UPDATER_TOKEN` is set. Then restore the backup
 last command starts the older release's images; built from a clone, start them with
 `docker-compose.build.yml` and `--build` instead, as [above](#built-from-a-clone).
 Everything changed since the backup is lost. An upgrade without migrations can go back by its
-image alone, but the notes do not promise which releases have none: take the backup either
-way.
+image alone, unless its notes say otherwise, as 0.2.6's do: the editor of a release before it
+rewrites some tables its editor writes. The notes do not promise which releases have none
+either: take the backup either way.
 
 ## One-click updates
 
