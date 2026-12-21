@@ -13,6 +13,13 @@
 //! payload is a JSON text, `{"type":"comments","thread_id":"..."}`, whenever a thread of the
 //! page's comments changes; stock clients ask for none.
 //!
+//! The web app names the version of the blocks its editor knows with `?schema=`, as
+//! [`EDITOR_SCHEMA`] is numbered. An editor that lacks a block type deletes such blocks from
+//! the document as it loads it, for everyone, so a connection on a session cookie, which
+//! only the web app has, that names an older version, or none, is upgraded and closed at
+//! once with [`CloseReason::Outdated`], before anything of the document is sent. Clients on
+//! an API token need not name one.
+//!
 //! Once upgraded, the sync service's [`Connection`] decides what happens; this module
 //! carries the messages both ways, pings the client and closes the socket with the code
 //! the connection gives. A client that sent nothing, not even a pong, between two pings is
@@ -26,6 +33,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, reject
 use axum::http::StatusCode;
 use axum::response::Response;
 use neon_app::sync::{Admission, CloseReason, Connection, Ending, Limits, Next, SyncService};
+use neon_blocks::EDITOR_SCHEMA;
 use serde::Deserialize;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 use tracing::{Instrument as _, Span, info, info_span, warn};
@@ -47,6 +55,19 @@ pub(super) struct Follow {
     /// changes.
     #[serde(default)]
     comments: bool,
+    /// The version of the blocks the client's editor knows, as [`EDITOR_SCHEMA`] numbers
+    /// them; the web app names it.
+    #[serde(default)]
+    schema: Option<u32>,
+}
+
+impl Follow {
+    /// Whether the connection comes from the web app's editor, as one on a session cookie
+    /// does, `via_session`, and one older than the server's, which would delete the blocks it
+    /// does not know.
+    fn outdated(&self, via_session: bool) -> bool {
+        via_session && self.schema.unwrap_or(0) < EDITOR_SCHEMA
+    }
 }
 
 /// Opens a page's live document.
@@ -58,11 +79,21 @@ pub(super) async fn open_page(
     Query(follow): Query<Follow>,
     upgrade: Result<WebSocketUpgrade, rejection::WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
+    let outdated = follow.outdated(principal.via_session());
     let admission = state
         .sync
         .admit(principal, page_id)
         .await?
         .with_comments(follow.comments);
+    if outdated {
+        let Ok(upgrade) = upgrade else {
+            return Err(upgrade_required());
+        };
+        info!(%page_id, "an outdated editor turned away");
+        return Ok(upgrade.on_upgrade(|mut socket| async move {
+            close(&mut socket, CloseReason::Outdated).await;
+        }));
+    }
     if !state.sync.has_room(&admission) {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -71,11 +102,7 @@ pub(super) async fn open_page(
         ));
     }
     let Ok(upgrade) = upgrade else {
-        return Err(ApiError::new(
-            StatusCode::UPGRADE_REQUIRED,
-            "upgrade_required",
-            "this route opens a WebSocket connection",
-        ));
+        return Err(upgrade_required());
     };
     let sync = state.sync.clone();
     let limits = *sync.limits();
@@ -92,6 +119,15 @@ pub(super) async fn open_page(
         .max_frame_size(limits.max_message)
         .on_failed_upgrade(|error| warn!(%error, "a WebSocket upgrade failed"))
         .on_upgrade(move |socket| serve(socket, sync, admission, limits).instrument(span)))
+}
+
+/// The answer to a request for a page's connection that is no WebSocket upgrade.
+fn upgrade_required() -> ApiError {
+    ApiError::new(
+        StatusCode::UPGRADE_REQUIRED,
+        "upgrade_required",
+        "this route opens a WebSocket connection",
+    )
 }
 
 /// Serves one connection until it ends.

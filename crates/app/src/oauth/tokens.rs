@@ -1,6 +1,18 @@
 //! The token endpoint, exchanging a code or a refresh token, and revocation (RFC 7009).
+//!
+//! A refresh token works once. Sent a second time, it ends its grant, as one of the two uses
+//! was a copy's, but for the same client sending it again within [`REFRESH_GRACE`] of its
+//! exchange while neither token that exchange gave was used: then the answer was likely lost
+//! on the way, and the client is given the same two tokens again. To give them again without
+//! keeping them, the exchange makes their secrets from the refresh token's own and a random
+//! seed it keeps, which makes nothing without the refresh token.
 
 use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::Sha256;
 
 use neon_domain::auth::Scope;
 use neon_domain::oauth::{
@@ -20,6 +32,37 @@ use crate::ratelimit::Bucket;
 
 /// The longest code or token read. Longer text matches nothing.
 const MAX_SECRET: usize = 128;
+
+/// How long after a refresh token's exchange the same client may send it again, while
+/// neither token the exchange gave was used, and be given those two again, rather than
+/// have its grant ended.
+pub const REFRESH_GRACE: Duration = Duration::from_secs(30);
+
+/// Bytes in the seed a refresh token's exchange makes its tokens' secrets from.
+const SEED_BYTES: usize = 32;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// The secrets of the access token and refresh token an exchange of the refresh token
+/// `old` gives, made from it and `seed`: the same for the same two, and nothing anyone can
+/// make without both.
+fn successor_secrets(old: &str, seed: &[u8]) -> Result<(String, String), OAuthError> {
+    let derive = |prefix: &str, label: &[u8]| -> Result<String, OAuthError> {
+        let mut mac = HmacSha256::new_from_slice(seed)
+            .map_err(|_| OAuthError::Internal("a seed HMAC does not take".to_owned()))?;
+        mac.update(label);
+        mac.update(&[0]);
+        mac.update(old.as_bytes());
+        let mut secret = String::with_capacity(prefix.len() + 43);
+        secret.push_str(prefix);
+        URL_SAFE_NO_PAD.encode_string(mac.finalize().into_bytes(), &mut secret);
+        Ok(secret)
+    };
+    Ok((
+        derive(ACCESS_TOKEN_PREFIX, b"access")?,
+        derive(REFRESH_TOKEN_PREFIX, b"refresh")?,
+    ))
+}
 
 /// Why a code or refresh token of workspace access gives no tokens once each of its
 /// workspaces left the grant.
@@ -65,7 +108,9 @@ impl OAuthService {
     /// Exchanges a code, with its PKCE verifier, or a refresh token, for an access token
     /// and a new refresh token. A code or refresh token used a second time means one of the
     /// two uses was a copy: its grant is revoked with every token issued from it, and the
-    /// person connects the client again.
+    /// person connects the client again. The same client sending a refresh token again within
+    /// [`REFRESH_GRACE`], while neither token its exchange gave was used, is given those two
+    /// again instead.
     pub async fn token(
         &self,
         request: &TokenRequest,
@@ -102,8 +147,14 @@ impl OAuthService {
                 grant,
                 scopes,
                 access,
+                rotated,
             } = match issued {
                 Ok(issued) => issued,
+                Err(Again(tokens)) => {
+                    tx.commit().await?;
+                    info!(client_id = %client.id, "OAuth refresh token sent again within its grace: the same tokens given");
+                    return Ok(tokens);
+                }
                 Err(Reused(grant_id, what)) => {
                     let revoked = repo::delete_grant(&mut *tx, grant_id).await?;
                     tx.commit().await?;
@@ -117,7 +168,9 @@ impl OAuthService {
                 }
                 Err(Refused(error)) => return Err(error),
             };
-            let tokens = self.issue(&mut tx, &grant, scopes, &access).await?;
+            let tokens = self
+                .issue(&mut tx, &grant, scopes, &access, rotated.as_ref())
+                .await?;
             tx.commit().await?;
             let level = access.level().as_str();
             if exchanging {
@@ -204,6 +257,7 @@ impl OAuthService {
             grant,
             scopes,
             access,
+            rotated: None,
         })
     }
 
@@ -241,7 +295,11 @@ impl OAuthService {
             return Err(Refused(invalid_grant("no such refresh token")));
         };
         if old.used_at.is_some() {
-            return Err(Reused(old.grant_id, "refresh token"));
+            return match self.again(&mut *tx, client, &old, secret).await {
+                Ok(Some(tokens)) => Err(Again(tokens)),
+                Ok(None) => Err(Reused(old.grant_id, "refresh token")),
+                Err(error) => Err(Refused(error)),
+            };
         }
         self.limit_exchanges(old.grant_id).await?;
         let now = self.now();
@@ -267,7 +325,56 @@ impl OAuthService {
             grant,
             scopes,
             access,
+            rotated: Some(Rotation {
+                old: old.id,
+                secret: secret.to_owned(),
+            }),
         })
+    }
+
+    /// The tokens the exchange of the refresh token `old`, of secret `secret`, gave, for its
+    /// grant's client sending it again within [`REFRESH_GRACE`] of that exchange, while
+    /// neither token was used and the access token still works; `None` otherwise, when the
+    /// second use is a copy's.
+    async fn again(
+        &self,
+        conn: &mut PgConnection,
+        client: &Client,
+        old: &Token,
+        secret: &str,
+    ) -> Result<Option<IssuedTokens>, OAuthError> {
+        let now = self.now();
+        let Some(used) = old.used_at else {
+            return Ok(None);
+        };
+        if now < used || now - used >= REFRESH_GRACE {
+            return Ok(None);
+        }
+        let ours = repo::grant(&mut *conn, old.grant_id)
+            .await?
+            .is_some_and(|grant| grant.client_id == client.id);
+        if !ours {
+            return Ok(None);
+        }
+        let Some(next) = repo::successors(&mut *conn, old.id).await? else {
+            return Ok(None);
+        };
+        if next.access.used_at.is_some()
+            || next.refresh.used_at.is_some()
+            || now >= next.access.expires_at
+        {
+            return Ok(None);
+        }
+        let (access, refresh) = successor_secrets(secret, &next.seed)?;
+        if hash_secret(&access) != next.access_hash || hash_secret(&refresh) != next.refresh_hash {
+            return Ok(None);
+        }
+        Ok(Some(IssuedTokens {
+            access_token: Secret::new(access),
+            refresh_token: Secret::new(refresh),
+            expires_in: (next.access.expires_at - now).unsigned_abs(),
+            scopes: next.access.scopes,
+        }))
     }
 
     /// Takes an exchange from the grant's rate limit. A refresh token spent stays until it
@@ -307,18 +414,33 @@ impl OAuthService {
         Ok(grant)
     }
 
-    /// A new access token and refresh token of `grant`, with `scopes` and `access`.
+    /// A new access token and refresh token of `grant`, with `scopes` and `access`: for the
+    /// exchange of a refresh token, `rotated`, made from it and a seed kept with it, for the
+    /// same client to be given again within [`REFRESH_GRACE`].
     async fn issue(
         &self,
         conn: &mut PgConnection,
         grant: &Grant,
         scopes: Vec<Scope>,
         reach: &Access,
+        rotated: Option<&Rotation>,
     ) -> Result<IssuedTokens, OAuthError> {
         let now = self.now();
-        let access = new_secret(ACCESS_TOKEN_PREFIX);
-        let refresh = new_secret(REFRESH_TOKEN_PREFIX);
+        let (access, refresh, seed) = match rotated {
+            Some(rotation) => {
+                let mut seed = [0u8; SEED_BYTES];
+                rand::fill(&mut seed);
+                let (access, refresh) = successor_secrets(&rotation.secret, &seed)?;
+                (access, refresh, Some(seed))
+            }
+            None => (
+                new_secret(ACCESS_TOKEN_PREFIX),
+                new_secret(REFRESH_TOKEN_PREFIX),
+                None,
+            ),
+        };
         let access_ttl = self.access_ttl();
+        let mut ids = Vec::with_capacity(2);
         for (secret, kind, ttl) in [
             (&access, TokenKind::Access, access_ttl),
             (&refresh, TokenKind::Refresh, self.refresh_ttl()),
@@ -334,6 +456,13 @@ impl OAuthService {
                 used_at: None,
             };
             repo::insert_token(&mut *conn, &hash_secret(secret), &token).await?;
+            ids.push(token.id);
+        }
+        if let (Some(rotation), Some(seed), [access_id, refresh_id]) =
+            (rotated, seed, ids.as_slice())
+        {
+            repo::record_successors(&mut *conn, rotation.old, *access_id, *refresh_id, &seed)
+                .await?;
         }
         repo::touch_grant(&mut *conn, grant.id, now).await?;
         repo::touch_client(&mut *conn, grant.client_id, now).await?;
@@ -392,21 +521,32 @@ impl OAuthService {
     }
 }
 
-/// What an exchange gives tokens of: the grant, and their scopes and access.
+/// What an exchange gives tokens of: the grant, and their scopes and access; and for a
+/// refresh token's, the token exchanged.
 struct Issue {
     grant: Grant,
     scopes: Vec<Scope>,
     access: Access,
+    rotated: Option<Rotation>,
 }
 
-/// Why an exchange gave no tokens.
+/// A refresh token exchanged: its id and its secret, which the new tokens' secrets are made
+/// from.
+struct Rotation {
+    old: Uuid,
+    secret: String,
+}
+
+/// Why an exchange gave no new tokens.
 enum Outcome {
+    /// The refresh token was sent again within its grace: the tokens its exchange gave.
+    Again(IssuedTokens),
     /// The code or refresh token of the grant was used before.
     Reused(Uuid, &'static str),
     Refused(OAuthError),
 }
 
-use Outcome::{Refused, Reused};
+use Outcome::{Again, Refused, Reused};
 
 fn failed(error: sqlx::Error) -> Outcome {
     Refused(OAuthError::Database(error))

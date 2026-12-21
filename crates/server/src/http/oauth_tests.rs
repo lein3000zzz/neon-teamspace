@@ -1378,6 +1378,89 @@ async fn refresh_tokens_rotate_and_a_reused_one_revokes_the_whole_grant(pool: Pg
     assert_eq!(oauth_error(&after), "invalid_grant");
 }
 
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_refresh_token_sent_again_within_its_grace_gives_the_same_tokens(pool: PgPool) {
+    let time = ManualTime::new(OffsetDateTime::now_utc());
+    let state = public(pool, time.clock()).await;
+    let app = router(state.clone(), false);
+    let team = team(&state, &app).await;
+    let ws = &team.workspace;
+
+    // The answer was lost: the same client sends the same token again, and is given the
+    // tokens the first exchange gave, which work, as does the next refresh.
+    let first = connect(&app, &team.cy, ws, None, &["read", "write"]).await;
+    let rotated = refresh(&app, &first.client, &first.refresh, None).await;
+    let second = tokens(&first.client, &rotated);
+    time.advance(Duration::from_secs(20));
+    let again = refresh(&app, &first.client, &first.refresh, None).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    let same = tokens(&first.client, &again);
+    assert_eq!(same.access, second.access);
+    assert_eq!(same.refresh, second.refresh);
+    assert_eq!(again.body["scope"], rotated.body["scope"]);
+    assert_eq!(again.body["token_type"], rotated.body["token_type"]);
+    let expires_in = |answer: &Answer| answer.body["expires_in"].as_u64().expect("seconds");
+    assert_eq!(expires_in(&again), expires_in(&rotated) - 20);
+    assert_eq!(works(&app, &same, ws).await, StatusCode::OK);
+    // Once the client used them, it has its answer: the old token again is a copy's.
+    let copied = refresh(&app, &first.client, &first.refresh, None).await;
+    assert_eq!(oauth_error(&copied), "invalid_grant");
+    assert_eq!(works(&app, &second, ws).await, StatusCode::UNAUTHORIZED);
+
+    // Past the grace, the old token again ends the grant, as before.
+    let late = connect(&app, &team.cy, ws, None, &["read"]).await;
+    let late_second = tokens(
+        &late.client,
+        &refresh(&app, &late.client, &late.refresh, None).await,
+    );
+    time.advance(Duration::from_secs(30));
+    let past = refresh(&app, &late.client, &late.refresh, None).await;
+    assert_eq!(oauth_error(&past), "invalid_grant");
+    assert_eq!(
+        works(&app, &late_second, ws).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // So it does once the new refresh token was exchanged in turn.
+    let used = connect(&app, &team.cy, ws, None, &["read"]).await;
+    let used_second = tokens(
+        &used.client,
+        &refresh(&app, &used.client, &used.refresh, None).await,
+    );
+    let used_third = tokens(
+        &used.client,
+        &refresh(&app, &used.client, &used_second.refresh, None).await,
+    );
+    let stale = refresh(&app, &used.client, &used.refresh, None).await;
+    assert_eq!(oauth_error(&stale), "invalid_grant");
+    assert_eq!(works(&app, &used_third, ws).await, StatusCode::UNAUTHORIZED);
+
+    // And when another client sends it, however soon.
+    let theirs = connect(&app, &team.cy, ws, None, &["read"]).await;
+    let theirs_second = tokens(
+        &theirs.client,
+        &refresh(&app, &theirs.client, &theirs.refresh, None).await,
+    );
+    let other = register(&app, &[REDIRECT]).await;
+    let stolen = refresh(&app, &other, &theirs.refresh, None).await;
+    assert_eq!(oauth_error(&stolen), "invalid_grant");
+    assert_eq!(
+        works(&app, &theirs_second, ws).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The hourly cleanup forgets what the grace needed once it passed.
+    let kept = connect(&app, &team.cy, ws, None, &["read"]).await;
+    let kept_second = tokens(
+        &kept.client,
+        &refresh(&app, &kept.client, &kept.refresh, None).await,
+    );
+    time.advance(Duration::from_secs(31));
+    let report = state.oauth.cleanup().await.expect("cleaned");
+    assert_eq!(report.seeds, 1);
+    assert_eq!(works(&app, &kept_second, ws).await, StatusCode::OK);
+}
+
 /// A form of `count` parameters with distinct names and empty values.
 fn distinct_keys(count: usize) -> String {
     (0..count)
@@ -1863,6 +1946,7 @@ async fn the_cleanup_removes_what_expired_and_clients_nobody_connected(pool: PgP
             grants: 1,
             empty_grants: 0,
             clients: 0,
+            seeds: 0,
         }
     );
     assert_eq!(

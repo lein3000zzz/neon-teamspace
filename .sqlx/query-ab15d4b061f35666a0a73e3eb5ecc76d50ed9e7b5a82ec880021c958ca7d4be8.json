@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_tokens\n         SET successor_access = $2, successor_refresh = $3, successor_seed = $4\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab15d4b061f35666a0a73e3eb5ecc76d50ed9e7b5a82ec880021c958ca7d4be8"
+}

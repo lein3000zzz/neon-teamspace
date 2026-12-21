@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use futures_util::StreamExt as _;
+use neon_blocks::EDITOR_SCHEMA;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::net::TcpStream;
@@ -556,7 +557,7 @@ async fn open_pages_and_inboxes_hear_their_changes_live(pool: PgPool) {
 
     let mut editor = socket(
         server.addr,
-        &format!("/ws/pages/{page}?comments=true"),
+        &format!("/ws/pages/{page}?comments=true&schema={EDITOR_SCHEMA}"),
         t.ada.cookie(),
     )
     .await;
@@ -592,7 +593,8 @@ async fn open_pages_and_inboxes_hear_their_changes_live(pool: PgPool) {
 
     // A connection that did not ask hears nothing of comments, once it is set up as the
     // editor's was, so it would have heard.
-    let mut plain = socket(server.addr, &format!("/ws/pages/{page}"), t.dee.cookie()).await;
+    let path = format!("/ws/pages/{page}?schema={EDITOR_SCHEMA}");
+    let mut plain = socket(server.addr, &path, t.dee.cookie()).await;
     until(&mut plain, |frame| {
         matches!(frame, Frame::Binary(_)).then_some(())
     })

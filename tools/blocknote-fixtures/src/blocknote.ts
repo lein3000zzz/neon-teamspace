@@ -13,7 +13,9 @@ import { getDocument } from "@blocknote/server-util/dom";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
+  calloutBlockConfig,
   databaseBlockConfig,
+  embedBlockConfig,
   mentionInlineConfig,
 } from "../../../web/src/components/editor/custom-blocks.ts";
 
@@ -30,11 +32,21 @@ const dom = getDocument();
 /**
  * The editor's schema: BlockNote's default blocks and inline content, and the app's own from
  * the configs the web app's editor uses. This tool converts blocks and never draws them, so
- * each of the app's blocks and inline contents draws as an empty element here.
+ * each of the app's blocks and inline contents draws as an empty element here,
+ * a callout's text in it.
  */
 const schema = BlockNoteSchema.create().extend({
   blockSpecs: {
     [databaseBlockConfig.type]: createBlockSpec(databaseBlockConfig, {
+      render: () => ({ dom: dom.createElement("div") }),
+    })(),
+    [calloutBlockConfig.type]: createBlockSpec(calloutBlockConfig, {
+      render: () => {
+        const element = dom.createElement("div");
+        return { dom: element, contentDOM: element };
+      },
+    })(),
+    [embedBlockConfig.type]: createBlockSpec(embedBlockConfig, {
       render: () => ({ dom: dom.createElement("div") }),
     })(),
   },

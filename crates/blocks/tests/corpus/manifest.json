@@ -1,0 +1,52 @@
+{
+  "dialect": 2,
+  "cases": [
+    {
+      "name": "blocks",
+      "markdown": "blocks.md",
+      "about": "Every block type, with the nesting markdown keeps: lists in lists, toggles, quotes and callouts holding blocks."
+    },
+    {
+      "name": "inline",
+      "markdown": "inline.md",
+      "about": "Every style, link and mention, nested, with the HTML tags written where delimiters would not parse."
+    },
+    {
+      "name": "escapes",
+      "markdown": "escapes.md",
+      "about": "Text with every character the dialect gives a meaning, escaped only where it would read as syntax."
+    },
+    {
+      "name": "obsidian",
+      "markdown": "obsidian.md",
+      "about": "Obsidian's syntax as Obsidian writes it: tags, math, wikilinks, footnotes, block references, comments, task states, highlights and callouts come back unchanged."
+    },
+    {
+      "name": "callouts",
+      "markdown": "callouts.md",
+      "about": "Every callout kind, folded open and closed, with titles, text, children and callouts nested; a type Neon does not know stays a quote."
+    },
+    {
+      "name": "callout-aliases",
+      "input": "callout-aliases.input.md",
+      "markdown": "callout-aliases.md",
+      "about": "Obsidian's other names for callout kinds, in any case, written back by the kind's own name; a title's styles dropped."
+    },
+    {
+      "name": "embeds",
+      "markdown": "embeds.md",
+      "about": "Page embeds with their titles escaped, and wikilink embeds without a page, which stay text."
+    },
+    {
+      "name": "highlights",
+      "markdown": "highlights.md",
+      "about": "Where == opens and closes a highlight, and where it stays text."
+    },
+    {
+      "name": "normalised",
+      "input": "normalised.input.md",
+      "markdown": "normalised.md",
+      "about": "Markdown written another way comes back in the dialect's own form, once."
+    }
+  ]
+}

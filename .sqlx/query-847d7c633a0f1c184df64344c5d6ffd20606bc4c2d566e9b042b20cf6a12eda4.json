@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE client_refs SET status = $5, response = $6, running_until = NULL\n         WHERE user_id = $1 AND client_ref = $2 AND request = $3 AND running_until = $4\n           AND status IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Int2",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "847d7c633a0f1c184df64344c5d6ffd20606bc4c2d566e9b042b20cf6a12eda4"
+}

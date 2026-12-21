@@ -6,6 +6,11 @@
 //! authenticated as, their agents with them, or else the source it came from, an IPv4
 //! address or an IPv6 /64. Answers streamed as they are made, such as files and exports,
 //! hold little of themselves at once, and are not counted.
+//!
+//! A request that changes something and may answer large, as an edit of a page's content
+//! answers its markdown, takes its turn before it changes anything, through
+//! [`AnsweredFor::turn_ahead`]: refused then, it changed nothing, and is safe to send again.
+//! Its answer keeps the turn while it is large, and gives it back at once otherwise.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -72,6 +77,7 @@ impl Default for LargeAnswers {
 
 /// A large answer's place among its client's, given back as the answer is dropped: once
 /// sent, or once its connection is gone.
+#[derive(Debug)]
 struct Turn {
     running: Arc<Mutex<HashMap<String, usize>>>,
     client: String,
@@ -96,16 +102,69 @@ impl Drop for Turn {
     }
 }
 
-/// The person a request authenticated as, which authentication notes for the answer.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct AnsweredFor(Arc<OnceLock<Uuid>>);
+/// Whom a request's answer is for, which authentication notes: the person it authenticated
+/// as, or else the source it came from; and a turn the request took ahead of its work.
+#[derive(Debug, Clone)]
+pub(crate) struct AnsweredFor {
+    person: Arc<OnceLock<Uuid>>,
+    source: String,
+    answers: Arc<LargeAnswers>,
+    ahead: Arc<Mutex<Option<Turn>>>,
+}
 
 impl AnsweredFor {
+    fn new(answers: Arc<LargeAnswers>, source: String) -> Self {
+        Self {
+            person: Arc::default(),
+            source,
+            answers,
+            ahead: Arc::default(),
+        }
+    }
+
     /// Notes the person an authenticated request is theirs: an agent's owner, or the
     /// person themselves.
     pub(crate) fn note(&self, person: Uuid) {
-        let _ = self.0.set(person);
+        let _ = self.person.set(person);
     }
+
+    /// The client the answer is for, as the module docs say.
+    fn client(&self) -> String {
+        match self.person.get() {
+            Some(person) => format!("person:{person}"),
+            None => format!("source:{}", self.source),
+        }
+    }
+
+    /// Takes a turn of the client's for an answer that may be large, before the request
+    /// does its work, as the module docs describe: refused with `busy` while the client has
+    /// as many large answers on their way as they may. Call it once authenticated.
+    pub(crate) fn turn_ahead(&self) -> Result<(), ApiError> {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        if ahead.is_none() {
+            *ahead = Some(self.answers.turn(self.client()).ok_or_else(busy)?);
+        }
+        Ok(())
+    }
+
+    /// The turn taken ahead, if any.
+    fn taken(&self) -> Option<Turn> {
+        self.ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The refusal of a client with as many large answers on their way as they may.
+fn busy() -> ApiError {
+    warn!("too many large answers on their way to one client");
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "too many large answers are on their way to you: read them, then ask again",
+    )
+    .with_retry_after(BUSY_RETRY)
 }
 
 /// Counts each large answer against its client's, as the module docs describe.
@@ -119,43 +178,57 @@ pub(super) async fn hold_large_answers(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| addr.ip());
     let source = client_source(&web.client_ip(peer, request.headers()));
-    let answered_for = AnsweredFor::default();
+    let answered_for = AnsweredFor::new(Arc::clone(&answers), source);
     request.extensions_mut().insert(answered_for.clone());
     let response = next.run(request).await;
+    // A turn taken ahead goes back here when the answer is small.
+    let ahead = answered_for.taken();
     if response.body().size_hint().lower() < LARGE {
         return response;
     }
-    let client = match answered_for.0.get() {
-        Some(person) => format!("person:{person}"),
-        None => format!("source:{source}"),
-    };
-    let Some(turn) = answers.turn(client) else {
-        warn!("too many large answers on their way to one client");
-        return ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "busy",
-            "too many large answers are on their way to you: read them, then ask again",
-        )
-        .with_retry_after(BUSY_RETRY)
-        .into_response();
+    let turn = match ahead {
+        Some(turn) => turn,
+        None => match answers.turn(answered_for.client()) {
+            Some(turn) => turn,
+            None => return busy().into_response(),
+        },
     };
     response.map(|body| Body::new(body.map_err(move |error| turn.pass(error))))
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::Router;
-    use axum::middleware;
-    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::Method;
+    use axum::routing::{get, patch};
+    use axum::{Extension, Router, middleware};
     use tower::ServiceExt as _;
 
     use super::*;
 
     fn app(answers: Arc<LargeAnswers>) -> Router {
+        app_counting(answers, Arc::default())
+    }
+
+    /// The app, with `/change` and `/change-small`, which take their turn ahead, then count
+    /// in `made` the changes they make.
+    fn app_counting(answers: Arc<LargeAnswers>, made: Arc<AtomicUsize>) -> Router {
         let web = Arc::new(WebConfig::new(None, Vec::new()));
+        let change = |large: bool| {
+            let made = Arc::clone(&made);
+            move |Extension(answered_for): Extension<AnsweredFor>| async move {
+                answered_for.turn_ahead()?;
+                made.fetch_add(1, Ordering::SeqCst);
+                let size = if large { LARGE as usize } else { 1 };
+                Ok::<_, ApiError>(vec![b'x'; size])
+            }
+        };
         Router::new()
             .route("/large", get(|| async { vec![b'x'; LARGE as usize] }))
             .route("/small", get(|| async { "small" }))
+            .route("/change", patch(change(true)))
+            .route("/change-small", patch(change(false)))
             .layer(middleware::from_fn_with_state(
                 (answers, web),
                 hold_large_answers,
@@ -163,15 +236,56 @@ mod tests {
     }
 
     async fn ask(app: &Router, path: &str) -> Response {
+        send(app, Method::GET, path).await
+    }
+
+    async fn send(app: &Router, method: Method, path: &str) -> Response {
         app.clone()
             .oneshot(
                 Request::builder()
+                    .method(method)
                     .uri(path)
                     .body(Body::empty())
                     .expect("a request"),
             )
             .await
             .expect("answered")
+    }
+
+    #[tokio::test]
+    async fn a_change_that_may_answer_large_is_refused_before_it_is_made() {
+        let made = Arc::new(AtomicUsize::new(0));
+        let app = app_counting(Arc::new(LargeAnswers::new(2)), Arc::clone(&made));
+        let first = ask(&app, "/large").await;
+        let second = ask(&app, "/large").await;
+        assert_eq!(second.status(), StatusCode::OK);
+
+        // With the client's turns taken, the change is refused before it is made, so it is
+        // safe to send again.
+        let refused = send(&app, Method::PATCH, "/change").await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(refused.headers().contains_key("retry-after"));
+        assert_eq!(made.load(Ordering::SeqCst), 0);
+
+        // With one free, it is made, and its large answer keeps the turn until it is read.
+        drop(first);
+        let changed = send(&app, Method::PATCH, "/change").await;
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            ask(&app, "/large").await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let read = changed.into_body().collect().await.expect("read");
+        assert_eq!(read.to_bytes().len(), LARGE as usize);
+
+        // A small answer gives its turn back at once.
+        let small = send(&app, Method::PATCH, "/change-small").await;
+        assert_eq!(small.status(), StatusCode::OK);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+        let third = ask(&app, "/large").await;
+        assert_eq!(third.status(), StatusCode::OK);
+        drop((second, third, small));
     }
 
     #[tokio::test]

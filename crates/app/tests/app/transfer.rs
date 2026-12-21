@@ -1104,7 +1104,7 @@ async fn blocks_that_do_not_read_are_left_out_of_exports(pool: PgPool) {
             .and_then(XmlOut::into_xml_element)
             .expect("a block group");
         let container = group.push_back(txn, XmlElementPrelim::empty("blockContainer"));
-        container.push_back(txn, XmlElementPrelim::empty("callout"));
+        container.push_back(txn, XmlElementPrelim::empty("column"));
         neon_blocks::append(
             txn,
             fragment,
@@ -1686,4 +1686,57 @@ async fn page_refs(pool: &PgPool, page: Uuid) -> sqlx::Result<Vec<Uuid>> {
         .bind(page)
         .fetch_all(pool)
         .await
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn callouts_highlights_and_embeds_go_out_and_come_back(pool: PgPool) {
+    let t = team(pool).await;
+    t.roadmap().await;
+    let roadmap = t.id_of(t.general, "Roadmap").await;
+    // A page of Secret, which Dee is not in.
+    t.h.pages
+        .create_page(
+            &t.ada,
+            t.workspace,
+            Location::Teamspace(t.secret),
+            Placement::Last,
+            NewPage {
+                title: "Hidden".to_owned(),
+                ..NewPage::default()
+            },
+        )
+        .await
+        .expect("created");
+
+    // An import by Dee embeds the one page of a title Dee sees; the others stay text.
+    let note = "# Notes\n\n> [!warning]- Careful\n> With ==a highlight== and $\\{x\\}$.\n\n\
+                ![[Roadmap]]\n\n![[Hidden]]\n\n![[Nowhere|alias]]\n";
+    t.import(
+        &t.dee,
+        Location::Teamspace(t.general),
+        "Notes.md",
+        Bytes::from(note),
+    )
+    .await
+    .expect("imported");
+    let notes = t.id_of(t.general, "Notes").await;
+    let exported = String::from_utf8(t.export(notes, false).await.bytes).expect("text");
+    let expected = format!(
+        "# Notes\n\n> [!warning]- Careful\n> With ==a highlight== and $\\{{x\\}}$.\n\n\
+         ![[Roadmap]]{{page:{roadmap}}}\n\n![[Hidden]]\n\n![[Nowhere|alias]]\n"
+    );
+    assert_eq!(exported, expected);
+
+    // What it exports imports back as the same page, for Dee too.
+    t.import(
+        &t.dee,
+        Location::Under(notes),
+        "Notes.md",
+        Bytes::from(exported.replacen("# Notes", "# Notes again", 1)),
+    )
+    .await
+    .expect("imported");
+    let again = t.id_of(t.general, "Notes again").await;
+    let exported = String::from_utf8(t.export(again, false).await.bytes).expect("text");
+    assert_eq!(exported, expected.replacen("# Notes", "# Notes again", 1));
 }

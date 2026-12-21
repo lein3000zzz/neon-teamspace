@@ -8,6 +8,8 @@ const entry = (id: string, parent?: string): TreePage => ({
   title: id,
   child_count: 0,
   access: "edit",
+  updated_at: "2026-11-20T09:00:00Z",
+  content_seq: 0,
   ...(parent === undefined ? {} : { parent_id: parent }),
 });
 

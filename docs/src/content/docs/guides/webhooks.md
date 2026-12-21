@@ -153,7 +153,7 @@ The events of pages carry `version`, `id`, `type`, `occurred_at`, `workspace` an
 
 | Field | What it holds |
 |---|---|
-| `actor` | Who mentioned or replied: `id`, `kind` and `name`; null once their account is gone. |
+| `actor` | Who mentioned or replied: `id`, `kind` and `name`; null once their account is gone, and for a mention in a page's text whose writer the server cannot tell, as [Whom a mention tells](/docs/guides/comments-and-mentions/#whom-a-mention-tells) says. |
 | `page` | The page: `id`, `title` and `kind`, `page`, `database` or `row`, as they are when sent. |
 | `comment` | The comment that mentions or replies: `id`, `thread_id` and its `markdown` as it is when sent; null for a mention in the page's text. |
 

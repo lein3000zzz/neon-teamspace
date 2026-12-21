@@ -4,7 +4,9 @@
 
 use neon_domain::auth::{Email, Role, User, UserKind};
 use neon_domain::pages::{Page, PageKind, PageStyle, Space};
-use neon_domain::workspaces::{Teamspace, TeamspaceAccess, Workspace, WorkspaceRole};
+use neon_domain::workspaces::{
+    Teamspace, TeamspaceAccess, TeamspaceRole, Workspace, WorkspaceRole,
+};
 use neon_store::pages::{self, Siblings};
 use neon_store::{favorites, teamspaces, users, workspaces};
 use sqlx::PgPool;
@@ -372,5 +374,85 @@ async fn a_change_to_a_page_reaches_it_the_pages_under_it_and_those_gone(pool: P
     assert_eq!(
         pages::within(&pool, top.id, &[]).await.expect("read"),
         Vec::<Uuid>::new()
+    );
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_listing_from_a_transaction_gives_the_pages_it_or_a_later_one_changed(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let space = Space::Teamspace(f.one);
+    let mut ids = Vec::new();
+    for position in ["a0", "a1", "a2"] {
+        let made = page(f.workspace, space, None, position);
+        pages::insert(&pool, &made).await.expect("saved");
+        ids.push(made.id);
+    }
+    let all = pages::listing(&pool, f.workspace, None, None, false, 10)
+        .await
+        .expect("listed");
+    assert_eq!(all, ids.iter().map(|id| (*id, 0)).collect::<Vec<_>>());
+    let part = pages::listing(&pool, f.workspace, Some(ids[0]), None, false, 1)
+        .await
+        .expect("listed");
+    assert_eq!(part, [(ids[1], 0)]);
+
+    let since = pages::oldest_running(&pool).await.expect("read");
+    let mut renamed = pages::get(&pool, ids[1])
+        .await
+        .expect("read")
+        .expect("a page");
+    renamed.title = "Renamed".into();
+    assert!(pages::update(&pool, &renamed).await.expect("saved"));
+    let logged = neon_store::documents::append(
+        &pool,
+        ids[2],
+        &[neon_store::documents::NewUpdate {
+            update: b"update",
+            author_id: f.ada,
+            created_at: now(),
+        }],
+    )
+    .await
+    .expect("logged")
+    .expect("a number");
+    let changed = pages::listing(&pool, f.workspace, None, Some(since), false, 10)
+        .await
+        .expect("listed");
+    assert!(changed.contains(&(ids[1], 0)));
+    assert!(changed.contains(&(ids[2], logged)));
+    // The first page changed before, unless a transaction still ran then, of any database
+    // of the server, which a listing from its cursor takes in for all it may have made.
+    let (first,): (Option<i64>,) = sqlx::query_as("SELECT changed_xid FROM pages WHERE id = $1")
+        .bind(ids[0])
+        .fetch_one(&pool)
+        .await
+        .expect("read");
+    if first.is_some_and(|xid| xid < since) {
+        assert_eq!(changed.len(), 2, "{changed:?}");
+    }
+    assert!(pages::oldest_running(&pool).await.expect("read") >= since);
+
+    // What decides access reads the same until it changes.
+    let marks = pages::access_marks(&pool, f.workspace, f.ada)
+        .await
+        .expect("read");
+    assert_eq!(
+        pages::access_marks(&pool, f.workspace, f.ada)
+            .await
+            .expect("read"),
+        marks
+    );
+    let two = teamspaces::get(&pool, f.workspace, f.two)
+        .await
+        .expect("read")
+        .expect("a teamspace");
+    teamspaces::add_member(&pool, &two, f.ada, TeamspaceRole::Member, now())
+        .await
+        .expect("added");
+    assert_ne!(
+        pages::access_marks(&pool, f.workspace, f.ada)
+            .await
+            .expect("read"),
+        marks
     );
 }

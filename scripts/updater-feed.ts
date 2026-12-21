@@ -8,8 +8,13 @@
  * The release's desktop builds make those files when they have the updater's signing key:
  * Tauri's CLI signs each one, in a `.sig` file beside it. Each signature is checked here, as
  * the apps check it: by the key whose public half the apps carry, in tauri.conf.json, over the
- * file as attached, naming the apps' version, which the apps require. A release whose files no
- * app would take fails here, rather than in every app.
+ * file as attached, naming the version the feed announces, which the apps require. A release
+ * whose files no app would take fails here, rather than in every app.
+ *
+ * The apps are built as the tag's version, and the feed announces it: a release candidate's,
+ * such as 0.2.0-rc.1, which the updater ranks below 0.2.0, so that an app installed from a
+ * candidate is offered its release. The notes link the changelog's section of the release, the
+ * version the apps' crate states.
  *
  * A release built without the key, as a fork's is, has none of the files: nothing is written,
  * and the output says so. One with only some of them fails.
@@ -21,6 +26,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isReleaseTag } from "./version.ts";
 
 /** The repository the apps' releases come from, as the apps' updater names it. */
 export const REPOSITORY = "lein3000zzz/neon-teamspace";
@@ -47,9 +53,15 @@ export type Outcome = { feed: Feed } | { problems: string[] } | { none: true };
 export interface FeedOptions {
   /** The directory of the release's files. */
   dir: string;
-  /** The release's tag, such as v0.2.0 or v0.2.0-rc.1, which its files' names follow. */
+  /**
+   * The release's tag, such as v0.2.0 or v0.2.0-rc.1: the version the apps were built as, which
+   * their files' names and their signatures name, and the feed announces, with its `v`.
+   */
   tag: string;
-  /** The apps' version, which their signatures must name: the one the release rehearses. */
+  /**
+   * The version the apps' crate states: the release's, which the tag names, or of which the tag
+   * is a release candidate. The notes link its section of the changelog.
+   */
   version: string;
   /** The text of CHANGELOG.md, whose section of `version` the notes link. */
   changelog: string;
@@ -160,6 +172,13 @@ export function updaterFeed(options: FeedOptions): Outcome {
   if (found.every((each) => !each.sig) && macArchives.length === 0) {
     return { none: true };
   }
+  if (!isReleaseTag(options.tag, options.version)) {
+    return {
+      problems: [
+        `the tag ${options.tag} is neither v${options.version} nor a release candidate of it`,
+      ],
+    };
+  }
 
   const problems: string[] = [];
   const heading = section(options.changelog, options.version);
@@ -180,9 +199,9 @@ export function updaterFeed(options: FeedOptions): Outcome {
     const signature = readFileSync(`${each.path}.sig`, "utf8").trim();
     try {
       const signed = checkSignature(readFileSync(each.path), signature, options.pubkey);
-      if (signed !== options.version) {
+      if (signed !== release) {
         problems.push(
-          `${each.key}: ${each.name}'s signature names ${signed === null ? "no version" : `version ${signed}`}, not ${options.version}`,
+          `${each.key}: ${each.name}'s signature names ${signed === null ? "no version" : `version ${signed}`}, not ${release}`,
         );
         continue;
       }
@@ -200,7 +219,7 @@ export function updaterFeed(options: FeedOptions): Outcome {
   }
   return {
     feed: {
-      version: options.version,
+      version: release,
       notes: `What changed: https://github.com/${options.repository}/blob/${options.tag}/CHANGELOG.md#${anchor(heading)}`,
       pub_date: options.date.toISOString().replace(/\.\d{3}Z$/, "Z"),
       platforms,

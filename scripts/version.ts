@@ -169,14 +169,16 @@ function checkCompose(root: string, version: string): string[] {
 
 /**
  * The changelog's newest section must be the version's. A release's has its date; between
- * releases the section of the next one may say Unreleased.
+ * releases the section of the next one may say Unreleased: the version's own, once the
+ * version has moved to the next one, or before that a later version's, above the version's.
  */
 function checkChangelog(root: string, version: string, releasing: boolean): string[] {
   const file = "CHANGELOG.md";
   if (!existsSync(join(root, file))) {
     return [`${file}: is missing`];
   }
-  const first = CHANGELOG_SECTION.exec(readFileSync(join(root, file), "utf8"));
+  const text = readFileSync(join(root, file), "utf8");
+  const first = CHANGELOG_SECTION.exec(text);
   if (first === null) {
     return [`${file}: has no section`];
   }
@@ -184,6 +186,12 @@ function checkChangelog(root: string, version: string, releasing: boolean): stri
     return [`${file}: its newest section, "## ${first[3]}", is not "## ${version} - YYYY-MM-DD"`];
   }
   if (first[1] !== version) {
+    if (!releasing && first[2] === "Unreleased" && Bun.semver.order(first[1], version) > 0) {
+      const next = CHANGELOG_SECTION.exec(text.slice(first.index + first[0].length));
+      return next?.[1] === version
+        ? []
+        : [`${file}: the section after ${first[1]}'s, which is unreleased, is not ${version}'s`];
+    }
     return [`${file}: its newest section is ${first[1]}`];
   }
   return releasing && first[2] === "Unreleased"

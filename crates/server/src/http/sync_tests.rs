@@ -4,6 +4,8 @@
 //! the trash's purge closing or limiting connections, and the limits.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -12,7 +14,7 @@ use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neon_app::crypto::Envelope;
 use neon_app::sync::{Limits as SyncLimits, READ_ONLY};
-use neon_blocks::{Block, SequentialIds};
+use neon_blocks::{Block, EDITOR_SCHEMA, SequentialIds};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
@@ -115,13 +117,29 @@ async fn finish(state: &AppState, servers: impl IntoIterator<Item = Server>, pee
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Opens a page's WebSocket with `headers`, or answers the status the upgrade got instead.
+/// Opens a page's WebSocket with `headers`, as the web app's editor of this version does,
+/// or answers the status the upgrade got instead.
 async fn open(
     addr: SocketAddr,
     page: &str,
     headers: &[(&str, &str)],
 ) -> Result<Socket, StatusCode> {
-    let mut request = format!("ws://{addr}/ws/pages/{page}")
+    open_at(
+        addr,
+        &format!("/ws/pages/{page}?schema={EDITOR_SCHEMA}"),
+        headers,
+    )
+    .await
+}
+
+/// Opens the WebSocket at `path` with `headers`, or answers the status the upgrade got
+/// instead.
+async fn open_at(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<Socket, StatusCode> {
+    let mut request = format!("ws://{addr}{path}")
         .into_client_request()
         .expect("a request");
     for (name, value) in headers {
@@ -343,22 +361,20 @@ fn text_of(doc: &Doc) -> String {
         .plain_text()
 }
 
-/// The page's document as the database has it: its snapshot with the updates after it.
+/// The page's document as the database has it: its snapshot with the updates after it, read
+/// at one moment.
 async fn saved(pool: &PgPool, page: Uuid) -> Doc {
     let doc = Doc::new();
-    let snapshot = neon_store::documents::snapshot(pool, page)
-        .await
-        .expect("read");
-    let after = snapshot.as_ref().map_or(0, |snapshot| snapshot.last_seq);
-    let updates = neon_store::documents::updates_after(pool, page, after)
+    let saved = neon_store::documents::saved(pool, page)
         .await
         .expect("read");
     {
         let mut txn = doc.transact_mut();
-        for update in snapshot
+        for update in saved
+            .snapshot
             .map(|snapshot| snapshot.state)
             .into_iter()
-            .chain(updates.into_iter().map(|logged| logged.update))
+            .chain(saved.updates.into_iter().map(|logged| logged.update))
         {
             txn.apply_update(Update::decode_v1(&update).expect("decodes"))
                 .expect("applies");
@@ -367,10 +383,41 @@ async fn saved(pool: &PgPool, page: Uuid) -> Doc {
     doc
 }
 
-async fn logged_updates(pool: &PgPool, page: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM page_updates WHERE page_id = $1")
+/// The page's latest snapshot alone, without the updates logged after it; `None` before the
+/// first.
+async fn snapshot_of(pool: &PgPool, page: Uuid) -> Option<Doc> {
+    let snapshot = neon_store::documents::snapshot(pool, page)
+        .await
+        .expect("read")?;
+    let doc = Doc::new();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&snapshot.state).expect("decodes"))
+        .expect("applies");
+    Some(doc)
+}
+
+/// Whether the page's latest snapshot alone holds every change `written` counts. A snapshot
+/// is saved in one transaction with what it records on the page, its text among them, so
+/// once it holds a change they do too; the log after it tells nothing of them.
+async fn compacted(pool: &PgPool, page: Uuid, written: &StateVector) -> bool {
+    snapshot_of(pool, page)
+        .await
+        .is_some_and(|snapshot| snapshot.transact().state_vector() == *written)
+}
+
+/// The text search reads of the page.
+async fn search_text(pool: &PgPool, page: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT search_text FROM pages WHERE id = $1")
         .bind(page)
         .fetch_one(pool)
+        .await
+        .expect("read")
+}
+
+async fn logged_updates<'c>(executor: impl sqlx::PgExecutor<'c>, page: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM page_updates WHERE page_id = $1")
+        .bind(page)
+        .fetch_one(executor)
         .await
         .expect("counted")
 }
@@ -381,6 +428,135 @@ async fn has_snapshot(pool: &PgPool, page: Uuid) -> bool {
         .fetch_one(pool)
         .await
         .expect("read")
+}
+
+/// Whether a statement recording what a snapshot says of a page waits for a lock: on the
+/// page's row, which a test holds.
+async fn waits_for_a_page_row(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'
+                          AND query LIKE 'UPDATE pages%')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read")
+}
+
+type Held = std::sync::Mutex<Option<sqlx::Transaction<'static, sqlx::Postgres>>>;
+
+/// The next change to a page stopped at the two moments a slow server shows it at: while
+/// the log's table is held the change cannot be logged, so the log is empty though the
+/// change was made; while the page's row is held the snapshot that takes it in cannot
+/// record its text, so it is not saved though the change is logged.
+#[derive(Default)]
+struct Stall {
+    log: Held,
+    row: Held,
+}
+
+impl Stall {
+    /// Holds the log's table and the page's row, until each is let go.
+    async fn hold(&self, pool: &PgPool, page: Uuid) {
+        let mut log = pool.begin().await.expect("a transaction");
+        sqlx::query("LOCK TABLE page_updates IN SHARE MODE")
+            .execute(&mut *log)
+            .await
+            .expect("locked");
+        let mut row = pool.begin().await.expect("a transaction");
+        sqlx::query("SELECT 1 FROM pages WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(page)
+            .execute(&mut *row)
+            .await
+            .expect("locked");
+        *self.log.lock().expect("held") = Some(log);
+        *self.row.lock().expect("held") = Some(row);
+    }
+
+    /// Lets changes be logged, if they were held.
+    async fn let_log(&self) {
+        Self::let_go(&self.log).await;
+    }
+
+    /// Lets the snapshot record the page's text, if it was held.
+    async fn let_row(&self) {
+        Self::let_go(&self.row).await;
+    }
+
+    async fn let_go(held: &Held) {
+        let taken = held.lock().expect("held").take();
+        if let Some(transaction) = taken {
+            transaction.rollback().await.expect("let go");
+        }
+    }
+}
+
+/// A wait for a [`Stall`]ed change to be saved, its reads made through a pool of their own,
+/// [`watched`]: the third lets the change be logged first, and the fifth and each after it
+/// let the snapshot record it. A wait that reads the snapshot alone goes on until the
+/// snapshot holds the change. One whose reads are not of one moment ends too soon: one that
+/// finds the log empty in its second read, and the snapshot and the log after it holding
+/// every change in its next, ends while the snapshot still lacks the last.
+struct Waiting {
+    page: Uuid,
+    stall: Stall,
+    waiting: AtomicBool,
+    /// Those made while waiting.
+    reads: AtomicUsize,
+}
+
+impl Waiting {
+    fn new(page: Uuid) -> Self {
+        Self {
+            page,
+            stall: Stall::default(),
+            waiting: AtomicBool::new(false),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    fn start(&self) {
+        self.reads.store(0, Ordering::SeqCst);
+        self.waiting.store(true, Ordering::SeqCst);
+    }
+
+    fn stop(&self) {
+        self.waiting.store(false, Ordering::SeqCst);
+    }
+
+    /// Before a read on `conn`, while waiting.
+    async fn read(&self, conn: &mut sqlx::PgConnection) {
+        if !self.waiting.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.reads.fetch_add(1, Ordering::SeqCst) + 1 {
+            3 => {
+                self.stall.let_log().await;
+                while logged_updates(&mut *conn, self.page).await == 0 {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            }
+            5.. => self.stall.let_row().await,
+            _ => {}
+        }
+    }
+}
+
+/// A pool of one connection to `pool`'s database, whose every read `waiting` sees first.
+/// The connection is opened by the first read, which it does not see.
+async fn watched(pool: &PgPool, waiting: Arc<Waiting>) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |conn, _| {
+            let waiting = Arc::clone(&waiting);
+            Box::pin(async move {
+                waiting.read(conn).await;
+                Ok(true)
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("a pool")
 }
 
 /// Waits until `check` holds, polling.
@@ -611,6 +787,55 @@ async fn upgrades_need_the_origin_a_session_and_a_page_to_see(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_editor_older_than_the_servers_is_turned_away_before_the_document(pool: PgPool) {
+    let state = state_of(pool, quick()).await;
+    let app = router(state.clone(), false);
+    let room = room(&state, &app).await;
+    let addr = room.server.addr;
+    let cookie = [(COOKIE.as_str(), room.team.ada.cookie())];
+    let page = room.page.as_str();
+    let mut ada = Peer::join(addr, page, room.team.ada.cookie(), "ada").await;
+    ada.write("Plan").await;
+
+    // The web app's editor of a release before, which names no version, or an older one:
+    // closed at once, with nothing of the document sent first.
+    let older = EDITOR_SCHEMA - 1;
+    for query in [
+        String::new(),
+        "?comments=true".to_owned(),
+        format!("?comments=true&schema={older}"),
+    ] {
+        let path = format!("/ws/pages/{page}{query}");
+        let socket = open_at(addr, &path, &cookie).await.expect("upgraded");
+        let mut old = Peer::over(socket, "old");
+        assert_eq!(old.read().await, Event::Closed(Some(4426)), "{query}");
+        assert_eq!(old.text(), "", "{query}");
+    }
+    // Not upgraded, it is told to upgrade, as any request is.
+    let plain = room.team.ada.get(&format!("/ws/pages/{page}")).await;
+    assert_eq!(plain.code(), "upgrade_required");
+
+    // The editor of this version, or a later one, syncs.
+    for version in [EDITOR_SCHEMA, EDITOR_SCHEMA + 1] {
+        let path = format!("/ws/pages/{page}?schema={version}");
+        let socket = open_at(addr, &path, &cookie).await.expect("upgraded");
+        let mut current = Peer::over(socket, "current");
+        current.sync().await;
+        current.until_text("Plan").await;
+    }
+    // Other clients, on an API token, need name no version.
+    let token = room.team.ada.token(&["read"]).await;
+    let path = format!("/ws/pages/{page}");
+    let socket = open_at(addr, &path, &[("authorization", &token)])
+        .await
+        .expect("a token opens the page");
+    let mut reader = Peer::over(socket, "token");
+    reader.sync().await;
+    reader.until_text("Plan").await;
+    finish(&state, [room.server], vec![ada, reader]).await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn content_survives_a_restart(pool: PgPool) {
     // Every second logged update compacts, so the log holds updates after a snapshot.
     let limits = SyncLimits {
@@ -661,16 +886,19 @@ async fn content_survives_a_restart(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
-async fn compaction_keeps_the_content_identical(pool: PgPool) {
+async fn compaction_keeps_the_content_identical(database: PgPool) {
     // Every logged update compacts.
     let limits = SyncLimits {
         compact_updates: 1,
         ..quick()
     };
-    let state = state_of(pool.clone(), limits).await;
+    let state = state_of(database.clone(), limits).await;
     let app = router(state.clone(), false);
     let room = room(&state, &app).await;
     let page = uuid(&room.page);
+    // The test's own reads, which the wait below makes, go through `pool`.
+    let waiting = Arc::new(Waiting::new(page));
+    let pool = watched(&database, Arc::clone(&waiting)).await;
     let mut ada = Peer::join(room.server.addr, &room.page, room.team.ada.cookie(), "ada").await;
     let mut dee = Peer::join(room.server.addr, &room.page, room.team.dee.cookie(), "dee").await;
     ada.write("Kickoff").await;
@@ -687,22 +915,40 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
     };
     dee.send(&Message::Sync(SyncMessage::Update(deleted))).await;
     ada.until_text("Replaced").await;
-    for line in ["Second", "Third"] {
-        ada.write(line).await;
-        dee.until(line, |doc, _| text_of(doc).ends_with(line)).await;
-    }
-    // Updates are logged in short batches, so the log can be empty while the last change is
-    // still on its way: wait until the snapshot holds everything Ada wrote.
-    let written = ada.doc.transact().state_vector();
-    eventually("a snapshot to take every update in", || async {
-        has_snapshot(&pool, page).await
-            && logged_updates(&pool, page).await == 0
-            && saved(&pool, page).await.transact().state_vector() == written
+    ada.write("Second").await;
+    dee.until("Second", |doc, _| text_of(doc).ends_with("Second"))
+        .await;
+    let second = ada.doc.transact().state_vector();
+    eventually("a snapshot to take the second line in", || async {
+        compacted(&pool, page, &second).await
     })
     .await;
 
+    // The last change is stalled as on a slow server, and moves on only as the wait reads:
+    // see Waiting.
+    waiting.stall.hold(&database, page).await;
+    ada.write("Third").await;
+    dee.until("Third", |doc, _| text_of(doc).ends_with("Third"))
+        .await;
+    // Updates are logged in short batches, and a snapshot takes them in after: the log can be
+    // empty while the last change is still on its way, and hold it while the snapshot that
+    // takes it in is still being saved. Wait until the snapshot alone holds everything Ada
+    // wrote; then it took in every update logged.
+    let written = ada.doc.transact().state_vector();
+    waiting.start();
+    eventually("a snapshot to take every update in", || async {
+        compacted(&pool, page, &written).await
+    })
+    .await;
+    waiting.stop();
+    assert_eq!(
+        logged_updates(&pool, page).await,
+        0,
+        "the wait ended before the snapshot took the last change in"
+    );
+
     // The snapshot is the document, to the last deletion: nothing is missing either way.
-    let snapshot = saved(&pool, page).await;
+    let snapshot = snapshot_of(&pool, page).await.expect("a snapshot");
     assert_eq!(text_of(&snapshot), "Replaced\nSecond\nThird");
     assert_eq!(
         neon_blocks::read_doc(&snapshot).expect("blocks"),
@@ -737,6 +983,67 @@ async fn compaction_keeps_the_content_identical(pool: PgPool) {
         .map(uuid);
     assert_eq!(editor, ada_id);
     finish(&state, [room.server], vec![ada, dee]).await;
+    pool.close().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_s_text_moves_on_with_its_snapshot_not_its_log(pool: PgPool) {
+    // Every logged update compacts.
+    let limits = SyncLimits {
+        compact_updates: 1,
+        ..quick()
+    };
+    let state = state_of(pool.clone(), limits).await;
+    let app = router(state.clone(), false);
+    let room = room(&state, &app).await;
+    let page = uuid(&room.page);
+    let mut ada = Peer::join(room.server.addr, &room.page, room.team.ada.cookie(), "ada").await;
+    ada.write("First").await;
+    let first = ada.doc.transact().state_vector();
+    eventually("the first snapshot", || async {
+        compacted(&pool, page, &first).await
+    })
+    .await;
+    assert_eq!(
+        search_text(&pool, page).await.as_deref(),
+        Some("First"),
+        "the snapshot took the change in before the page's text did"
+    );
+
+    // The next change, stalled: first it is not logged, then not saved.
+    let stall = Stall::default();
+    stall.hold(&pool, page).await;
+    ada.write("Second").await;
+    let written = ada.doc.transact().state_vector();
+    assert!(has_snapshot(&pool, page).await);
+    assert_eq!(logged_updates(&pool, page).await, 0);
+    stall.let_log().await;
+    eventually("the snapshot to wait for the page's row", || async {
+        waits_for_a_page_row(&pool).await
+    })
+    .await;
+    // The snapshot and the log after it hold every change, but the snapshot alone does not
+    // yet, nor the text it records: a look at the two together is no sign that it was saved.
+    assert!(
+        !compacted(&pool, page, &written).await,
+        "the snapshot took the change in before the page's text did"
+    );
+    assert_eq!(saved(&pool, page).await.transact().state_vector(), written);
+    assert_eq!(logged_updates(&pool, page).await, 1);
+    assert_eq!(search_text(&pool, page).await.as_deref(), Some("First"));
+
+    // Saved, the snapshot holds the change, and the text with it.
+    stall.let_row().await;
+    eventually("the snapshot to take the change in", || async {
+        compacted(&pool, page, &written).await
+    })
+    .await;
+    assert_eq!(
+        search_text(&pool, page).await.as_deref(),
+        Some("First\nSecond")
+    );
+    assert_eq!(logged_updates(&pool, page).await, 0);
+    finish(&state, [room.server], vec![ada]).await;
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]

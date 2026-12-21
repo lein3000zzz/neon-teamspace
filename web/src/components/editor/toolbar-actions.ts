@@ -64,6 +64,26 @@ export function toggleMark(editor: Editor, mark: Mark) {
   editor.toggleStyles({ [mark]: true } as unknown as Styles<StyleSchema>);
 }
 
+/** The background colour of highlighted text, which markdown writes as `==text==`. */
+export const HIGHLIGHT_COLOR = "yellow";
+
+/** Whether the selection, or the text typed next, is highlighted. */
+export function highlighted(editor: Editor): boolean {
+  return (
+    (editor.getActiveStyles() as Record<string, unknown>)["backgroundColor"] === HIGHLIGHT_COLOR
+  );
+}
+
+/** Highlights the selection, or takes its highlight off when it has one. */
+export function toggleHighlight(editor: Editor) {
+  const style = { backgroundColor: HIGHLIGHT_COLOR } as unknown as Styles<StyleSchema>;
+  if (highlighted(editor)) {
+    editor.removeStyles(style);
+  } else {
+    editor.addStyles(style);
+  }
+}
+
 /** The blocks the selection covers, or the one the caret is in. */
 export function currentBlocks(editor: Editor): AnyBlock[] {
   return editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];

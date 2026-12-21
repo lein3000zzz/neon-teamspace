@@ -146,6 +146,30 @@ where
     })
 }
 
+/// The SHA-256 of a file's bytes, `body`, read to its end as a file written is and kept
+/// nowhere: given up on once it sends nothing for `idle`, and `None` once past `max` bytes.
+pub(super) async fn digest<S, E>(
+    mut body: S,
+    max: u64,
+    idle: Duration,
+) -> Result<Option<[u8; 32]>, AttachmentError>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin + Send,
+    E: std::fmt::Display,
+{
+    let mut hash = Sha256::new();
+    let mut size: u64 = 0;
+    while let Some(chunk) = next(&mut body, idle).await? {
+        let chunk = chunk.map_err(|error| AttachmentError::Body(error.to_string()))?;
+        size = size.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if size > max {
+            return Ok(None);
+        }
+        hash.update(&chunk);
+    }
+    Ok(Some(hash.finalize().into()))
+}
+
 /// What is counted of a file as it is written.
 struct Counted {
     max: u64,

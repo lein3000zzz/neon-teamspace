@@ -88,6 +88,28 @@ pub async fn latest_content(
     .await
 }
 
+/// Whether any version of a page holds a block, at any depth, with one of `ids`.
+pub async fn holds_any_block(
+    executor: impl PgExecutor<'_>,
+    page_id: Uuid,
+    ids: &[String],
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM page_versions v
+               CROSS JOIN LATERAL jsonb_path_query(v.content, 'lax $.**.id') AS found(id)
+               WHERE v.page_id = $1
+                 AND jsonb_typeof(found.id) = 'string'
+                 AND found.id #>> '{}' IN (SELECT unnest($2::text[]))
+           ) AS "held!""#,
+        page_id,
+        ids,
+    )
+    .fetch_one(executor)
+    .await
+}
+
 /// A page's versions, latest first, after the one made at `after`, if given; at most
 /// `limit`.
 pub async fn list(

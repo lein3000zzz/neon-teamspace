@@ -1,8 +1,9 @@
 ---
-title: Neon Teamspace
+title: Documentation
 description: A self-hosted team workspace with block-based pages, databases and boards, edited together in real time, and agents as teammates over MCP.
 template: splash
 hero:
+  title: Neon Teamspace
   tagline: A self-hosted team workspace. Block-based pages, databases and boards, edited together in real time, with agents working beside people over MCP.
   actions:
     - text: Read the introduction
@@ -13,7 +14,7 @@ hero:
       variant: secondary
 ---
 
-:::note[0.2.2, the latest release]
+:::note[0.2.5, the latest release]
 Accounts, workspaces and teamspaces, pages edited together in real time with their history,
 databases with their boards, comments, mentions and the inbox, search, agents over MCP and
 the API, OAuth for their clients, webhooks both ways and attachments work, in the API and
@@ -21,9 +22,19 @@ the web app, with the Docker images that serve them. 0.2.0 added the desktop and
 [apps](/docs/guides/apps/), editing on phones and tablets, and updates from the admin
 settings. 0.2.1 reworked the [admin settings](/docs/admin/settings/), sent the test mail to
 any address, and reached outside the stack through an
-[HTTP proxy](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies). 0.2.2 lets an
+[HTTP proxy](/docs/self-hosting/configuration/#outgoing-traffic-and-proxies). 0.2.2 let an
 OAuth or MCP connection work in several workspaces, in all of them, or with
-[full access](/docs/guides/oauth/#access-levels). The
+[full access](/docs/guides/oauth/#access-levels). 0.2.3 added Obsidian's callouts,
+highlights and embedded pages to the editor and to [Neon markdown](/docs/reference/markdown/),
+and what a client needs to keep a copy of a workspace in sync: a
+[listing of what changed](/docs/guides/pages/#listing-every-page), requests safe to
+[send again](/docs/guides/pages/#sending-a-request-again), and
+[merging a copy](/docs/guides/agents-over-mcp/#merging-a-copy) of a page. 0.2.4 stopped the
+[install](/docs/self-hosting/install/) commands at a failed download, and built a release
+candidate's [apps](/docs/guides/apps/) as the candidate's version, so they are offered its
+release. 0.2.5 keeps current the search text, the files and the
+[mentions](/docs/guides/comments-and-mentions/#whom-a-mention-tells) of a page that holds a
+block the server does not read, such as one a newer editor added. The
 [changelog](https://github.com/lein3000zzz/neon-teamspace/blob/main/CHANGELOG.md) lists what
 each release brings. Pages say what exists today and mark the rest of the design as
 **Planned**.

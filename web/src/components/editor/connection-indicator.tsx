@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { HueDot } from "@/components/nodes/hue-dot";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { reloadPage } from "@/lib/reload";
 import { strings } from "@/lib/strings";
 import type { Connection } from "./connection-state";
 import { collaboratorLabel } from "./cursor";
@@ -62,7 +63,10 @@ type ConnectionClosedProps = {
   onReconnect: () => void;
 };
 
-/** Why the server ended the page's live connection for good, and the way to start again. */
+/**
+ * Why the server ended the page's live connection for good, and the way to
+ * start again: reconnecting, or loading the page again for a newer editor.
+ */
 export function ConnectionClosed({ connection, onReconnect }: ConnectionClosedProps) {
   if (connection.status !== "closed" || connection.closedBy === null) {
     return null;
@@ -71,9 +75,15 @@ export function ConnectionClosed({ connection, onReconnect }: ConnectionClosedPr
     <Alert tone="error" live="assertive">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-foreground">{copy.closed[connection.closedBy]}</p>
-        <Button variant="outline" size="sm" onClick={onReconnect}>
-          {copy.reconnect}
-        </Button>
+        {connection.closedBy === "outdated" ? (
+          <Button variant="outline" size="sm" onClick={reloadPage}>
+            {copy.reload}
+          </Button>
+        ) : (
+          <Button variant="outline" size="sm" onClick={onReconnect}>
+            {copy.reconnect}
+          </Button>
+        )}
       </div>
     </Alert>
   );

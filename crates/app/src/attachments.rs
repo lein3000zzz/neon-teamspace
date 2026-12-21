@@ -98,6 +98,23 @@ pub fn shown_files(document: &neon_blocks::Document) -> Vec<Uuid> {
         .collect()
 }
 
+/// The ids of the files a document that does not read whole may show, in order and once
+/// each: those [`shown_files`] finds in the blocks that read, and every file path among
+/// `named`, the strings it holds in attributes, those of the blocks that do not read
+/// included. So a file shown by a block of a type this server does not know, or under one,
+/// stays shown while the block is there.
+pub(crate) fn shown_or_named_files(
+    document: &neon_blocks::Document,
+    named: &[String],
+) -> Vec<Uuid> {
+    shown_files(document)
+        .into_iter()
+        .chain(named.iter().map(String::as_str).filter_map(file_id))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Where the blobs are: one store, as tests have it, or the one the settings name now,
 /// made again whenever they change.
 enum Blobs {
@@ -269,6 +286,30 @@ impl std::fmt::Debug for UploadTicket {
 }
 
 impl UploadTicket {
+    /// The most bytes the file may have.
+    pub fn max(&self) -> u64 {
+        self.max
+    }
+}
+
+/// An upload sent again with a `client_ref` that holds the first one's answer, let in: its
+/// file is read only to be compared with the one the first kept. It says the most bytes the
+/// file may have, and holds its place among the uploads running until it is dropped, as an
+/// upload does.
+pub struct RepeatTicket {
+    max: u64,
+    _slot: UploadSlot,
+}
+
+impl std::fmt::Debug for RepeatTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepeatTicket")
+            .field("max", &self.max)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepeatTicket {
     /// The most bytes the file may have.
     pub fn max(&self) -> u64 {
         self.max
@@ -467,6 +508,52 @@ impl AttachmentService {
                 kind,
                 max,
             })
+        })
+        .await
+    }
+
+    /// Lets in an upload sent again with a `client_ref` that holds the first one's answer,
+    /// before its body is read, as an upload is let in: the caller has uploads left,
+    /// declares no more than the largest file, and fewer uploads run than may, theirs and
+    /// all. The workspace's storage is not asked, as nothing of it is kept; whether the
+    /// caller still edits the page is the key's claim to check.
+    pub async fn admit_repeat(
+        &self,
+        principal: &Principal,
+        declared: Option<u64>,
+        overhead: u64,
+    ) -> Result<RepeatTicket, AttachmentError> {
+        self.observe("admit_repeat", async {
+            self.limit(principal).await?;
+            let max = self.max_file_bytes();
+            if declared.is_some_and(|declared| declared > max.saturating_add(overhead)) {
+                return Err(AttachmentError::TooLarge { max });
+            }
+            Ok(RepeatTicket {
+                _slot: self.upload_slot(principal.user.person_id())?,
+                max,
+            })
+        })
+        .await
+    }
+
+    /// Reads the file of an upload sent again, let in as `ticket`, to its end, as an upload
+    /// reads its own, and keeps nothing of it: given up on once it sends nothing for
+    /// [`UPLOAD_IDLE`]. Answers its SHA-256, or `None` for one past the largest file, which
+    /// no upload kept.
+    pub async fn digest_repeat<S, E>(
+        &self,
+        ticket: RepeatTicket,
+        body: S,
+    ) -> Result<Option<[u8; 32]>, AttachmentError>
+    where
+        S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin + Send,
+        E: std::fmt::Display,
+    {
+        self.observe("digest_repeat", async {
+            let digest = upload::digest(body, ticket.max, self.upload_idle()).await;
+            drop(ticket);
+            digest
         })
         .await
     }
@@ -793,5 +880,23 @@ mod tests {
             "a link of the text shows its file"
         );
         assert!(shown_files(&Document::default()).is_empty());
+    }
+
+    #[test]
+    fn a_document_that_does_not_read_whole_shows_the_files_it_names_too() {
+        let a = Uuid::from_u128(0x0193_a5b2_0000_7000_8000_0000_0000_00f1);
+        let b = Uuid::from_u128(0x0193_a5b2_0000_7000_8000_0000_0000_00f2);
+        let read = neon_blocks::markdown::from_markdown(&format!(
+            "A [report]({}).\n",
+            neon_domain::attachments::path(b)
+        ));
+        let named = [
+            neon_domain::attachments::path(a),
+            neon_domain::attachments::path(b),
+            format!("{}{{{a}}}", neon_domain::attachments::PATH),
+            "default".to_owned(),
+        ];
+        assert_eq!(shown_or_named_files(&read, &named), [a, b]);
+        assert_eq!(shown_or_named_files(&read, &[]), [b]);
     }
 }

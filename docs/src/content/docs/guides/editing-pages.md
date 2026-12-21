@@ -115,7 +115,8 @@ paragraphs, headings, lists, to-dos, toggles, quotes, code, tables and more. Typ
 menu of blocks, or the usual markdown shortcuts, such as `#` and a space for a heading or
 `-` and a space for a list. **Database**, in that menu, makes a database inside the page, with
 its views shown where it was typed; see [Inside a
-page](/docs/guides/databases-and-boards/#inside-a-page). A colon that starts a word, followed
+page](/docs/guides/databases-and-boards/#inside-a-page). **Callout** and **Embedded page**
+are below; see [Callouts](#callouts) and [Embedded pages](#embedded-pages). A colon that starts a word, followed
 by a letter, opens a menu of emoji to narrow by name, such as `:rocket`; a colon inside a word
 or a number, as in `15:00` or `https://`, opens nothing. Select text for its formatting
 toolbar. The handle beside a block drags it or opens its menu. On a touch screen, a toolbar
@@ -125,6 +126,43 @@ Everyone with the page open edits the same document at once. Each change reaches
 others as it is made, and each person's cursor shows to the others in that person's own
 colour, with their name while they type. The people with the page open show as dots beside
 the connection's state.
+
+### Callouts
+
+**Callout**, in the `/` menu, puts in a box that stands out from the text around it, as
+Obsidian's callouts do. A callout has one of 13 kinds, each with its own icon and colour in
+every palette, light and dark: Note, Abstract, Info, To do, Tip, Success, Question, Warning,
+Failure, Danger, Bug, Example and Quote.
+
+- Its icon opens a menu of the kinds, and of how it folds: **Always open**, **Folds, open at
+  first** or **Folds, closed at first**. A callout that folds has an arrow after its title
+  that shows and hides its content. Whether it is open is yours alone; how it starts holds
+  for everyone.
+- Its title is typed in place, after the icon. Enter or leaving the field keeps it, and
+  Escape puts it back. Without a title, the callout shows its kind's name.
+- Enter in its text starts a block inside it, and Enter in an empty block inside it takes that
+  block out, after the callout.
+
+In markdown, a callout is Obsidian's: `> [!warning]- Title`, then its text and the blocks
+inside it, each line after `> `. [Neon markdown](/docs/reference/markdown/#callouts) has the
+details.
+
+### Highlights
+
+**Highlight**, in the formatting toolbar, gives the text selected a yellow background, or
+takes it off, as the text colour menu's yellow background does. In markdown, highlighted text
+is `==highlighted==`, as Obsidian writes it.
+
+### Embedded pages
+
+**Embedded page**, in the `/` menu, shows another page in this one, as a card: its icon, its
+title and the start of its text. Type in the card's field to find a page by its title, and
+pick one. A click on the card opens the page. Each reader sees the page as it is now, and a
+page they may not see shows as **No access**, whatever the card showed someone else.
+
+In markdown, an embedded page is `![[Title]]{page:<id>}`. A line `![[Title]]` alone, as
+Obsidian embeds a note, embeds the page of that title when it comes through the API, MCP or
+an import; see [Neon markdown](/docs/reference/markdown/#page-embeds).
 
 ### The live connection
 
@@ -226,7 +264,7 @@ there in phone and tablet browsers and in the apps alike. Its buttons, from the 
 | Button | What it does |
 |---|---|
 | **Block type** | Names the type of the block the cursor is in, and turns it, or every block selected, into text, a heading of level 1 to 3, a bulleted, numbered or to-do list, a quote or code. |
-| **Bold**, **Italic**, **Strikethrough**, **Code** | Formats the text selected, or what you type next. Each shows pressed while it is on. |
+| **Bold**, **Italic**, **Strikethrough**, **Code**, **Highlight** | Formats the text selected, or what you type next. Each shows pressed while it is on. |
 | **Link** | With text selected, asks for an address and links it; in a link, changes its address or, with **Remove link**, takes it away. An address without `https://` gets it. |
 | **Indent**, **Outdent** | Nests the block under the one before it, or takes it back out. |
 | **Insert** | **Mention** opens the menu `@` opens, **Image** and **File** pick one on the device and upload it into a new block, **Divider** adds a line, and **Other blocks** opens the menu `/` opens. |

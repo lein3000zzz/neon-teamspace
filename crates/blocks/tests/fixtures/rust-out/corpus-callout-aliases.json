@@ -1,0 +1,291 @@
+[
+  {
+    "id": "block-1",
+    "type": "callout",
+    "props": {
+      "kind": "note",
+      "title": "",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "GitHub's alerts are callouts too.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-2",
+    "type": "callout",
+    "props": {
+      "kind": "abstract",
+      "title": "summary",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-3",
+    "type": "callout",
+    "props": {
+      "kind": "abstract",
+      "title": "tldr",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-4",
+    "type": "callout",
+    "props": {
+      "kind": "tip",
+      "title": "hint",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-5",
+    "type": "callout",
+    "props": {
+      "kind": "tip",
+      "title": "important",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-6",
+    "type": "callout",
+    "props": {
+      "kind": "success",
+      "title": "check",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-7",
+    "type": "callout",
+    "props": {
+      "kind": "success",
+      "title": "done",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-8",
+    "type": "callout",
+    "props": {
+      "kind": "question",
+      "title": "help",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-9",
+    "type": "callout",
+    "props": {
+      "kind": "question",
+      "title": "faq",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-10",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "caution",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-11",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "attention",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-12",
+    "type": "callout",
+    "props": {
+      "kind": "failure",
+      "title": "fail",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-13",
+    "type": "callout",
+    "props": {
+      "kind": "failure",
+      "title": "missing",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-14",
+    "type": "callout",
+    "props": {
+      "kind": "danger",
+      "title": "error",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-15",
+    "type": "callout",
+    "props": {
+      "kind": "quote",
+      "title": "cite",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-16",
+    "type": "callout",
+    "props": {
+      "kind": "warning",
+      "title": "Mixed case, folded",
+      "fold": "open"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "block-17",
+    "type": "callout",
+    "props": {
+      "kind": "note",
+      "title": "Styled title",
+      "fold": "none"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+      }
+    ],
+    "children": []
+  }
+]
