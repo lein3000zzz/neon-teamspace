@@ -103,10 +103,19 @@ first.
   change to the page, the server saves its document and tells everyone it now mentions who
   it did not before. A mention that stays tells nobody again however the page changes; one
   removed and written again later tells again: its webhook event each time, and the inbox
-  once more unless its last notification there is still unread.
+  once more unless its last notification there is still unread. A page holding a block the
+  server does not read is the exception, as below.
 - **In a new page's text**, as the API or MCP makes a page with content, it tells them as the
   page is made. Text an [import](/docs/guides/import-export/) brings tells nobody, then or
   later: it was written elsewhere, before.
+
+A page may hold a block the server does not read, such as one a newer version of the editor
+wrote. A mention in such a block tells nobody until the block reads, and then once. Someone
+mentioned before stays mentioned while a mention on the page may still name them, so a block
+that stops reading for a while tells nobody twice: a mention the server does not read names
+whom its target does, whatever its kind. While the page holds a mention whose target the
+server cannot read, which could name anyone, everyone mentioned before stays mentioned, so a
+mention removed and written again meanwhile tells nobody again.
 
 A mention in a page's text is from whoever wrote it, whoever changed the page after them:
 the server knows whose change added each part of the document since it was last saved, and

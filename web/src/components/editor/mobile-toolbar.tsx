@@ -17,6 +17,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Highlighter,
   Image,
   IndentDecrease,
   IndentIncrease,
@@ -65,6 +66,7 @@ import {
   currentBlocks,
   duplicate,
   fileBlockOf,
+  highlighted,
   historyState,
   insertBlock,
   insertUpload,
@@ -79,6 +81,7 @@ import {
   selectsText,
   selectTapped,
   setCaption,
+  toggleHighlight,
   toggleMark,
   turnable,
   turnInto,
@@ -126,6 +129,7 @@ function snapshot(editor: Editor) {
       Mark,
       boolean
     >,
+    highlight: highlighted(editor),
     type: first === undefined ? null : blockTypeOf(first),
     turnable: turnable(blocks),
     nest: editor.canNestBlock(),
@@ -623,6 +627,12 @@ export function MobileToolbar({ editor }: { editor: Editor }) {
               onClick={() => toggleMark(editor, mark)}
             />
           ))}
+          <Tool
+            icon={Highlighter}
+            label={copy.marks.highlight}
+            pressed={state.highlight}
+            onClick={() => toggleHighlight(editor)}
+          />
           <Tool
             icon={Link}
             label={copy.link}

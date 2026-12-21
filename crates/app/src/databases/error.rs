@@ -1,7 +1,7 @@
 use neon_domain::databases::filter::InvalidFilter;
 use neon_domain::databases::{InvalidUniqueId, InvalidValue, InvalidView, SchemaError};
 
-use super::Holder;
+use super::{Conflict, Holder};
 use crate::pages::PageError;
 
 /// Who holds a row, as a claim refused tells it: names, else ids.
@@ -17,6 +17,19 @@ fn holders(holders: &[Holder]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The properties a change found changed, by name, without their values.
+fn changed(conflicts: &[Conflict]) -> String {
+    let names: Vec<String> = conflicts
+        .iter()
+        .map(|conflict| format!("{:?}", conflict.property.name))
+        .collect();
+    match names.as_slice() {
+        [one] => format!("{one} changed"),
+        [rest @ .., last] => format!("{} and {last} changed", rest.join(", ")),
+        [] => "nothing changed".to_owned(),
+    }
 }
 
 /// Why a database use case refused, or failed.
@@ -55,6 +68,14 @@ pub enum DatabaseError {
     /// A row someone claimed already: whom its person property names.
     #[error("already claimed by {}: a claim takes a row nobody holds", holders(.0))]
     AlreadyClaimed(Vec<Holder>),
+    /// A change to a row's values that found properties at other values than it expected,
+    /// and changed nothing: those properties, with their values now.
+    #[error(
+        "{} since it was read, and nothing was changed: read the row again, or send \
+         partial: true to change the other properties",
+        changed(.0)
+    )]
+    PropertyConflict(Vec<Conflict>),
     /// A refusal or failure of the pages the database and its rows are.
     #[error(transparent)]
     Page(#[from] PageError),
@@ -78,6 +99,7 @@ impl DatabaseError {
             Self::LossyChange { .. } => "lossy_change",
             Self::TooMany(_) => "limit_reached",
             Self::AlreadyClaimed(_) => "already_claimed",
+            Self::PropertyConflict(_) => "property_conflict",
             Self::Page(error) => error.code(),
             Self::Database(_) | Self::Internal(_) => "internal",
         }
@@ -176,5 +198,37 @@ mod tests {
             DatabaseError::TooMany("views".into()).code(),
             "limit_reached"
         );
+    }
+
+    #[test]
+    fn a_conflict_names_the_properties_and_never_their_values() {
+        let conflict = |name: &str, value: &str| Conflict {
+            property: neon_domain::databases::Property {
+                id: uuid::Uuid::now_v7(),
+                name: name.to_owned(),
+                ty: neon_domain::databases::PropertyType::Text,
+            },
+            value: Some(serde_json::json!(value)),
+            etag: "etag".to_owned(),
+        };
+        let one = DatabaseError::PropertyConflict(vec![conflict("Notes", "secret plan")]);
+        assert_eq!(one.code(), "property_conflict");
+        assert!(one.is_expected());
+        assert_eq!(
+            one.to_string(),
+            "\"Notes\" changed since it was read, and nothing was changed: read the row again, \
+             or send partial: true to change the other properties"
+        );
+        let three = DatabaseError::PropertyConflict(vec![
+            conflict("Notes", "secret plan"),
+            conflict("Due", "secret day"),
+            conflict("Link", "secret link"),
+        ]);
+        let message = three.to_string();
+        assert!(
+            message.starts_with("\"Notes\", \"Due\" and \"Link\" changed since"),
+            "{message}"
+        );
+        assert!(!message.contains("secret"), "{message}");
     }
 }

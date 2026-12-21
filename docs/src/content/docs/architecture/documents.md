@@ -75,7 +75,7 @@ has, and its reader returns an error for an element it does not know rather than
 ### Block types
 
 The editor's schema is BlockNote's default blocks, as of the version
-`tools/blocknote-fixtures` pins, and one block of the app's own. These are the defaults:
+`tools/blocknote-fixtures` pins, and three blocks of the app's own. These are the defaults:
 
 | Type | Props | Content |
 |---|---|---|
@@ -95,24 +95,43 @@ The editor's schema is BlockNote's default blocks, as of the version
 Colours are names such as `red` or `blue`, and `default` for none. Alignment is `left`,
 `center`, `right` or `justify`.
 
-The app's own block is a database shown in the page:
+The app's own blocks are a database shown in the page, a callout and another page embedded:
 
 | Type | Props | Content |
 |---|---|---|
 | `database` | `databaseId`, empty for a block not given a database yet; `viewId`, the view it shows the database in, `undefined` when it names none | none |
+| `callout` | `kind`, one of Obsidian's 13 kinds, `note` by default; `title`, empty when it shows its kind's name; `fold`, `none`, `open` or `closed` | text, and its children inside it |
+| `embed` | `pageId`, empty for a block not given a page yet; `title`, the page's title when it was embedded | none |
 
 ```text
 blockContainer id="block-4"
   database databaseId="0193a5b2-0000-7000-8000-0000000000d1" viewId=undefined
+blockContainer id="block-5"
+  callout kind="warning" title="Mind the gap" fold="closed"
+    XmlText "The callout's text"
+  blockGroup                      (the blocks inside it)
+blockContainer id="block-6"
+  embed pageId="0193a5b2-0000-7000-8000-0000000000a1" title="Roadmap"
 ```
 
-Its config, the type's name, its props with their defaults and its content, is defined once,
-in `web/src/components/editor/custom-blocks.ts`. The web app's editor makes its block from it
-and draws it as the database's views, inside the page, as
-[the web app](/docs/architecture/web/#databases) describes. The module imports
-nothing, so `tools/blocknote-fixtures` imports it too, by its path, and tests the crate against
-an editor with the same schema. A page opened in an editor without the block would lose it,
-as y-prosemirror deletes what the schema lacks.
+Their configs, each type's name, its props with their defaults and its content, are defined
+once, in `web/src/components/editor/custom-blocks.ts`. The web app's editor makes its blocks
+from them and draws them: the database as its views, inside the page, as
+[the web app](/docs/architecture/web/#databases) describes; the callout as a box in its kind's
+colours, its children inside it; and the embed as a card of the page it names, read with the
+reader's own access. The module imports nothing, so `tools/blocknote-fixtures` imports it
+too, by its path, and tests the crate against an editor with the same schema. A page opened
+in an editor without one of these blocks would lose it, as y-prosemirror deletes what the
+schema lacks. So the module also numbers the schema, `EDITOR_SCHEMA`, as `neon-blocks` does,
+one more whenever a block type or a prop is added, and the web app names it when it opens a
+page: the server turns away the web app's editor of an older release, which then loads the
+page again, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
+
+BlockNote does not hold a prop to the values its schema lists: pasted HTML or another client
+can give a callout any `kind` or `fold`. The editor and the server both read another of
+Obsidian's names for a kind, in any case, as that kind, any other `kind` as `note`, and a
+`fold` that is none of the three as `none`, so such a callout shows, exports and is searched as
+that, with its children.
 
 ## The model
 
@@ -186,7 +205,10 @@ and `file-links` samples test them with such paths.
 
 Markdown is how content comes in and goes out: imported files, exported pages, and what
 agents read and write. The crate writes GitHub-flavoured markdown, and reads it with
-pulldown-cmark with GitHub's tables, strikethrough and task lists.
+pulldown-cmark with GitHub's tables, strikethrough and task lists, and its math and wikilinks,
+which it keeps as written. It is Neon's dialect, version 2, which [Neon
+markdown](/docs/reference/markdown/) describes for clients; the crate's `MARKDOWN_DIALECT`
+holds the version.
 
 | Block or style | Markdown |
 |---|---|
@@ -204,15 +226,36 @@ pulldown-cmark with GitHub's tables, strikethrough and task lists.
 | image | `![name](url "caption")` on a line of its own |
 | video, audio, file | `:::video [name](url "caption")`, `:::audio ...`, `:::file ...` |
 | database | `:::database <databaseId>`, or `:::database <databaseId> view=<viewId>` when the block names a view |
+| callout | `> [!kind]`, `+` or `-` when it folds, and its title; its text, then its children after a line of `>` alone |
+| embed | `![[Title]]{page:<pageId>}` on a line of its own |
 | bold, italic, strikethrough | `**bold**`, `*italic*`, `~~strike~~` |
+| highlight, a `yellow` background | `==highlight==` |
 | underline | `<u>underline</u>` |
 | inline code | `` `code` `` |
 | link | `[text](url)` |
 | mention | `@[Ada Lovelace](user:<id>)`, `@[Roadmap](page:<id>)` |
 
-Children nest under list items, by indentation, and under toggles. Where CommonMark would not
-read a style's delimiters as meant, as in `a**(b)**c`, the writer uses `<strong>`, `<em>` or
-`<del>` instead. It checks each line by parsing it. A table column whose cells share a centre
+This markdown has a version, which `GET /api/v1/whoami` and the MCP `whoami` tool give as
+`markdown_dialect`, now 2. It grows by one whenever the same markdown comes to mean other
+blocks, or the same blocks come to be written otherwise, so a client that keeps pages as
+markdown knows when its copies were read by other rules than the server's now. Version 2
+added callouts, highlights and embeds, and keeps math and wikilinks as written.
+
+Children nest under list items, by indentation, under toggles, and in callouts. Where
+CommonMark would not read a style's delimiters as meant, as in `a**(b)**c`, the writer uses
+`<strong>`, `<em>` or `<del>` instead, and `<mark>` for a highlight. It checks each line by
+parsing it.
+
+Math, `$…$` and `$$…$$`, and wikilinks, `[[…]]`, read as the text they are written with,
+backslashes and all, and are written back as they are. Math over several lines, as display
+math with `$$` on lines of its own, holds line breaks, which the writer ends its lines with
+alone, without `\`, where the lines read back as the same math. Elsewhere the writer escapes `[`, `]`,
+`$`, `==`, and `#` at a line's start only where they would read as syntax: it writes a line
+with them as they are, reads the line back, and escapes them when it does not read as the same
+content. So Obsidian's tags, footnotes, block references, comments and task states come back
+unchanged. A paragraph that is `![[Title]]` alone is text to the crate; the server, which
+knows the pages, makes it an embed of the one page of that title its writer sees, through
+`neon_blocks::embeds`. A table column whose cells share a centre
 or right alignment gets that alignment, and reading a table gives its cells their column's.
 
 ### The extension
@@ -295,11 +338,15 @@ that.
 Markdown cannot hold everything a page can. Writing drops:
 
 - block ids;
-- text and background colours, of blocks and of text;
+- text and background colours, of blocks and of text, but for a highlight's `yellow`
+  background;
 - text alignment, but for a table column's;
 - empty paragraphs;
-- the nesting of children under blocks other than list items, toggles and quotes, and under a
-  quote whose first child is a paragraph, which are written after their parent at its level;
+- the nesting of children under blocks other than list items, toggles, quotes and callouts,
+  and under a quote whose first child is a paragraph, which are written after their parent at
+  its level;
+- the styles of a callout's title, which is plain text, links and mentions in it reading as
+  their text, and the other name its kind was written with, such as `tldr`;
 - a link without text, which the editor cannot hold either;
 - the words of a code block's language after its first, as in `c sharp`, since the info
   string's first word is the language;
@@ -307,8 +354,8 @@ Markdown cannot hold everything a page can. Writing drops:
   row, which comes back with its first row as the header;
 - images' and videos' preview widths, and whether a file shows a preview;
 - a numbered list item that restarts at 1 right after another numbered list;
-- whitespace at the edges of bold, italic and strikethrough text, which moves outside the
-  style.
+- whitespace at the edges of bold, italic, strikethrough and highlighted text, which moves
+  outside the style.
 
 Everything else comes back as it was; a carriage return in text is written `&#13;`, so it
 stays one. Reading what was written and writing it again gives the same markdown, so a page
@@ -355,7 +402,8 @@ The crate also edits a page's Yjs document in place, for the server's tools. Its
   order, stays, with its id, colours and whatever is typed in it. Blocks compare as markdown
   shows them: the children of a paragraph and the other blocks markdown cannot nest under
   compare one by one after it, and stay while it does. So the body read with its ids and
-  sent back unchanged changes nothing;
+  sent back unchanged changes nothing. The server reads `![[Title]]` alone before the crate
+  edits, so through it such a paragraph may become an embed once its title names a page;
 - restoring a version of the page, which makes the page hold exactly the version's blocks,
   ids, props and nesting included. Each level is matched with the version's by the blocks'
   ids, a longest common sequence of them, and blocks without ids by what they hold. A block
@@ -398,9 +446,15 @@ flowchart LR
   markdown sample and expect what BlockNote's parser made of it, and write each document and
   read it back.
 - The tests also write `rust-out/`: the update the crate writes for each document, its blocks
-  as JSON, and its markdown. The fixtures tool loads each update in BlockNote, checks the
-  ProseMirror document against the schema, expects the blocks in the JSON, and compares the
-  update's structure with the one BlockNote writes for the same blocks.
+  as JSON, and its markdown, and the update and blocks of what each case of the markdown
+  round-trip corpus, `crates/blocks/tests/corpus`, reads as. The fixtures tool loads each
+  update in BlockNote, checks the ProseMirror document against the schema, expects the blocks
+  in the JSON, and compares the update's structure with the one BlockNote writes for the same
+  blocks.
+- The corpus is plain markdown with a manifest, which a client of the dialect can copy: each
+  case reads and writes back byte for byte, its other forms come back in the dialect's, and
+  together they hold every block type and style. [Neon markdown](/docs/reference/markdown/#the-corpus)
+  describes it.
 
 `make blocks-check` runs both directions and fails when any fixture is stale, and `make
 check` includes it. After a change to the corpus, the crate, the app's block configs or the

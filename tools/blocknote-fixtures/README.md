@@ -9,6 +9,10 @@ Its editor has the web app's schema: BlockNote's default blocks, and the app's o
 the configs in `../../web/src/components/editor/custom-blocks.ts`. That module imports nothing,
 so this project imports it by its path and needs none of the web app's packages.
 
+`rust-out/` holds, beside the crate's updates for BlockNote's fixtures, its updates for the
+markdown round-trip corpus in `crates/blocks/tests/corpus`, named `corpus-<case>`, so BlockNote
+checks those too.
+
 The BlockNote packages are pinned to exact versions, and the web app's editor takes the same
 ones. A new BlockNote version changes the fixtures, so its update runs `make blocks-fixtures`
 and commits the result.

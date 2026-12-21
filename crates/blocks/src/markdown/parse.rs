@@ -3,6 +3,7 @@
 //! paragraphs, and the tree becomes the document's blocks.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::iter::Peekable;
 use std::ops::Range;
 
@@ -11,12 +12,14 @@ use pulldown_cmark::{
 };
 
 use super::write::{ID_CLOSE, ID_OPEN};
-use crate::inline::{Marks, Piece, to_inline, to_pieces};
+use crate::embeds::TitleEmbeds;
+use crate::inline::{Marks, Piece, plain_text, to_inline, to_pieces};
 use crate::model::{
-    AudioProps, Block, BlockKind, CheckListItemProps, CodeBlockProps, DEFAULT_LANGUAGE,
-    DatabaseProps, Document, FileProps, HeadingProps, ImageProps, Inline, Mention, MentionKind,
-    NoProps, NumberedListItemProps, QuoteProps, TableCell, TableCellProps, TableContent,
-    TableProps, TableRow, TextAlignment, TextProps,
+    AudioProps, Block, BlockKind, CalloutFold, CalloutKind, CalloutProps, CheckListItemProps,
+    CodeBlockProps, DEFAULT_LANGUAGE, DatabaseProps, Document, EmbedProps, FileProps,
+    HIGHLIGHT_COLOR, HeadingProps, ImageProps, Inline, Mention, MentionKind, NoProps,
+    NumberedListItemProps, QuoteProps, TableCell, TableCellProps, TableContent, TableProps,
+    TableRow, TextAlignment, TextProps,
 };
 
 /// The most levels blocks nest in a document read from markdown: a top-level block is at
@@ -36,14 +39,32 @@ pub struct TooDeep;
 /// reads as [`to_markdown`](super::to_markdown)'s does, but for a line naming a block that
 /// has no lines of its own: an empty paragraph, which it stays.
 pub fn from_markdown(markdown: &str) -> Document {
-    read(markdown).0
+    read(markdown).document
 }
 
 /// As [`from_markdown`], refusing markdown whose blocks nest deeper than [`MAX_DEPTH`]
 /// levels rather than reading them at the last.
 pub fn try_from_markdown(markdown: &str) -> Result<Document, TooDeep> {
+    try_from_markdown_with_embeds(markdown).map(|(document, _)| document)
+}
+
+/// As [`from_markdown`], with the paragraphs among the blocks that embed a page by title
+/// alone, as [`TitleEmbeds`] says, for a reader that knows the pages to find.
+pub fn from_markdown_with_embeds(markdown: &str) -> (Document, TitleEmbeds) {
+    let read = read(markdown);
+    (read.document, read.embeds)
+}
+
+/// As [`try_from_markdown`], with the paragraphs among the blocks that embed a page by title
+/// alone, as [`TitleEmbeds`] says.
+pub fn try_from_markdown_with_embeds(markdown: &str) -> Result<(Document, TitleEmbeds), TooDeep> {
     match read(markdown) {
-        (document, Nesting { lifted: false }) => Ok(document),
+        Read {
+            document,
+            nesting: Nesting { lifted: false },
+            embeds,
+            ..
+        } => Ok((document, embeds)),
         _ => Err(TooDeep),
     }
 }
@@ -62,7 +83,7 @@ pub fn inline_from_markdown(markdown: &str) -> Vec<Inline> {
         if line.is_empty() {
             continue;
         }
-        let (document, _) = read(&inline_line(line));
+        let document = read(&inline_line(line)).document;
         for (at, content) in document
             .walk()
             .filter_map(|block| block.kind.inline_content())
@@ -90,7 +111,35 @@ fn inline_line(line: &str) -> String {
         backslashes = if c == '\\' { backslashes + 1 } else { 0 };
         escaped.push(c);
     }
-    let line = escaped;
+    paragraph_line(escaped)
+}
+
+/// The inline content one line of markdown reads as when it is a paragraph of its own, or,
+/// unless `starts_block`, when nothing it starts with would start a block, as in a heading or
+/// a table cell; `None` when it reads as anything else.
+pub(super) fn read_line(line: &str, starts_block: bool) -> Option<Vec<Inline>> {
+    let line = if starts_block {
+        line.to_owned()
+    } else {
+        paragraph_line(line.to_owned())
+    };
+    let document = read(&line).document;
+    match document.blocks.as_slice() {
+        [] => Some(Vec::new()),
+        [
+            Block {
+                kind: BlockKind::Paragraph { content, .. },
+                children,
+                ..
+            },
+        ] if children.is_empty() => Some(content.clone()),
+        _ => None,
+    }
+}
+
+/// A line escaped where markdown would read it as the start of a block, so it reads as a
+/// paragraph.
+fn paragraph_line(line: String) -> String {
     let second = line.chars().nth(1);
     let thematic = |marker: char| {
         line.chars().filter(|c| *c == marker).count() >= 3
@@ -120,13 +169,114 @@ fn inline_line(line: &str) -> String {
     line
 }
 
-fn read(markdown: &str) -> (Document, Nesting) {
+/// As [`try_from_markdown`], each block named by the line before it that
+/// [`to_markdown_with_ids`](super::to_markdown_with_ids) writes keeping the id it names.
+///
+/// Every block of such markdown has its line, so the lines name the blocks in document order,
+/// parents before their children: blocks get their ids only when the lines and the blocks
+/// pair so, one line to each block, the lines naming empty paragraphs to those, and each
+/// other line right before the first line of its block, as markdown writes it but for
+/// indentation, quote and list markers. None does otherwise, as when lines were added, left
+/// out or moved, or the markdown is written another way. An id named twice names the first of
+/// its blocks.
+pub fn try_from_markdown_with_ids(markdown: &str) -> Result<Document, TooDeep> {
+    try_from_markdown_with_ids_and_embeds(markdown).map(|(document, _)| document)
+}
+
+/// As [`try_from_markdown_with_ids`], with the paragraphs among the blocks that embed a page
+/// by title alone, as [`TitleEmbeds`] says.
+pub fn try_from_markdown_with_ids_and_embeds(
+    markdown: &str,
+) -> Result<(Document, TitleEmbeds), TooDeep> {
+    let Read {
+        mut document,
+        nesting,
+        embeds,
+        lines,
+    } = read(markdown);
+    if nesting.lifted {
+        return Err(TooDeep);
+    }
+    name_blocks(&mut document, &lines);
+    Ok((document, embeds))
+}
+
+/// Gives the blocks the ids of the lines naming them, when each line pairs with a block in
+/// document order: see [`try_from_markdown_with_ids`].
+fn name_blocks(document: &mut Document, lines: &[IdLine]) {
+    fn fill(blocks: &mut [Block], ids: &mut impl Iterator<Item = Option<String>>) {
+        for block in blocks {
+            block.id = ids.next().flatten();
+            fill(&mut block.children, ids);
+        }
+    }
+    if document.walk().count() != lines.len() {
+        return;
+    }
+    let paired = document.walk().zip(lines).all(|(block, line)| {
+        let empty = block.children.is_empty()
+            && matches!(&block.kind, BlockKind::Paragraph { content, .. } if content.is_empty());
+        if empty || line.empty {
+            return empty == line.empty;
+        }
+        let written = super::to_markdown(&Document::new(vec![Block::new(block.kind.clone())]));
+        let first = written.lines().next().unwrap_or_default();
+        bare_line(first) == bare_line(&line.next)
+    });
+    if !paired {
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut ids = lines.iter().map(|line| {
+        let id = decode_id(&line.id);
+        seen.insert(id.clone()).then_some(id)
+    });
+    fill(&mut document.blocks, &mut ids);
+}
+
+/// What markdown reads as: its blocks, whether any were lifted out of a parent nested too
+/// deep, the paragraphs among them that embed a page by title alone, and the lines in it that
+/// name blocks.
+struct Read {
+    document: Document,
+    nesting: Nesting,
+    embeds: TitleEmbeds,
+    lines: Vec<IdLine>,
+}
+
+fn read(markdown: &str) -> Read {
     let (markdown, escaped) = bound_markers(markdown);
-    let markdown = without_ids(&markdown);
+    let lines = id_lines(&markdown);
+    let kept = without_ids(&markdown, &lines);
     let mut nesting = Nesting { lifted: escaped };
-    let blocks = parse(&markdown, &mut nesting);
-    let document = Document::new(convert(blocks, 1, &mut nesting));
-    (document, nesting)
+    let blocks = parse(&kept, &mut nesting);
+    let mut blocks = convert(blocks, 1, &mut nesting);
+    let mut paths = Vec::new();
+    take_embed_marks(&mut blocks, &mut Vec::new(), &mut paths);
+    Read {
+        document: Document::new(blocks),
+        nesting,
+        embeds: TitleEmbeds::new(paths),
+        lines,
+    }
+}
+
+/// What a paragraph that embeds a page by title alone is marked with while the blocks are
+/// read: an id no block read from markdown otherwise has, as none has an id.
+const EMBED_MARK: &str = "\0embed";
+
+/// Takes the marks [`EMBED_MARK`] off the blocks and those under them, adding where each was,
+/// by its index at each level from the top, to `paths`; `at` is where `blocks` are.
+fn take_embed_marks(blocks: &mut [Block], at: &mut Vec<usize>, paths: &mut Vec<Vec<usize>>) {
+    for (index, block) in blocks.iter_mut().enumerate() {
+        at.push(index);
+        if block.id.as_deref() == Some(EMBED_MARK) {
+            block.id = None;
+            paths.push(at.clone());
+        }
+        take_embed_marks(&mut block.children, at, paths);
+        at.pop();
+    }
 }
 
 /// Whether a read lifted blocks out of a parent nested too deep to hold them.
@@ -211,24 +361,51 @@ fn is_rule(text: &str) -> bool {
     matches!(first, '-' | '*' | '_') && marks.clone().all(|c| c == first) && marks.count() >= 2
 }
 
-/// The markdown without the lines that name a block: each an HTML block of its own, so none
-/// in code is taken, and gone with its line, so blocks around it read as if it never was.
-/// One that names an empty paragraph stays, to be read as one.
-fn without_ids(markdown: &str) -> Cow<'_, str> {
+/// A line naming a block: where it is, the id as written, whether the block it names is an
+/// empty paragraph, which has no other line, and the line after it.
+#[derive(Debug)]
+struct IdLine {
+    /// The whole line, its line break included.
+    range: Range<usize>,
+    id: String,
+    empty: bool,
+    next: String,
+}
+
+/// A line without its indentation, its quote markers, a list marker after them and the
+/// whitespace at its end: what of a block's first line stays wherever it is written.
+fn bare_line(line: &str) -> &str {
+    let line = line.trim_start_matches(['>', ' ', '\t']).trim_end();
+    let marker = match line.as_bytes() {
+        [b'-' | b'*' | b'+', b' ', ..] => Some(2),
+        bytes => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            match bytes.get(digits..digits + 2) {
+                Some([b'.' | b')', b' ']) if (1..=9).contains(&digits) => Some(digits + 2),
+                _ => None,
+            }
+        }
+    };
+    marker.map_or(line, |at| line[at..].trim_start())
+}
+
+/// The lines that name a block, in order: each an HTML block of its own, so none in code is
+/// taken.
+fn id_lines(markdown: &str) -> Vec<IdLine> {
     if !markdown.contains(ID_OPEN) {
-        return Cow::Borrowed(markdown);
+        return Vec::new();
     }
     let events: Vec<(Event<'_>, Range<usize>)> = Parser::new_ext(markdown, options())
         .into_offset_iter()
         .collect();
-    let mut cuts: Vec<Range<usize>> = Vec::new();
+    let mut lines = Vec::new();
     for (index, (event, range)) in events.iter().enumerate() {
         let Event::Html(html) = event else {
             continue;
         };
-        if !names_block(html) {
+        let Some(id) = named_id(html) else {
             continue;
-        }
+        };
         let start = markdown[..range.start].rfind('\n').map_or(0, |at| at + 1);
         // What comes before it on its line: indentation, or the markers of a quote.
         if !markdown[start..range.start]
@@ -244,11 +421,26 @@ fn without_ids(markdown: &str) -> Cow<'_, str> {
                 .find('\n')
                 .map_or(markdown.len(), |at| range.end + at + 1)
         };
-        if names_empty_paragraph(markdown, end, &events[index + 1..]) {
-            continue;
-        }
-        cuts.push(start..end);
+        let next = markdown[end..].split('\n').next().unwrap_or_default();
+        lines.push(IdLine {
+            range: start..end,
+            id: id.to_owned(),
+            empty: names_empty_paragraph(markdown, end, &events[index + 1..]),
+            next: next.to_owned(),
+        });
     }
+    lines
+}
+
+/// The markdown without the lines that name a block, `lines`: each gone with its line, so
+/// blocks around it read as if it never was. One that names an empty paragraph stays, to be
+/// read as one.
+fn without_ids<'a>(markdown: &'a str, lines: &[IdLine]) -> Cow<'a, str> {
+    let cuts: Vec<Range<usize>> = lines
+        .iter()
+        .filter(|line| !line.empty)
+        .map(|line| line.range.clone())
+        .collect();
     if cuts.is_empty() {
         return Cow::Borrowed(markdown);
     }
@@ -290,11 +482,16 @@ fn names_empty_paragraph(markdown: &str, end: usize, after: &[(Event<'_>, Range<
 
 /// Whether an HTML block's line is one naming a block: `<!-- block <id> -->`, the id one word.
 fn names_block(html: &str) -> bool {
+    named_id(html).is_some()
+}
+
+/// The id an HTML block's line naming a block names, as written.
+fn named_id(html: &str) -> Option<&str> {
     html.trim()
         .strip_prefix(ID_OPEN)
         .and_then(|rest| rest.strip_suffix(ID_CLOSE))
         .map(str::trim_end)
-        .is_some_and(|id| {
+        .filter(|id| {
             !id.is_empty()
                 && id.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'%')
@@ -302,9 +499,14 @@ fn names_block(html: &str) -> bool {
         })
 }
 
-/// The parser's options: CommonMark with GitHub's tables, strikethrough and task lists.
+/// The parser's options: CommonMark with GitHub's tables, strikethrough and task lists, and
+/// math and Obsidian's wikilinks, which are kept as they are written.
 pub(super) fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS
 }
 
 fn parse<'a>(markdown: &'a str, nesting: &mut Nesting) -> Vec<Md<'a>> {
@@ -358,6 +560,22 @@ enum Joint {
     Hard,
 }
 
+impl Part {
+    /// The piece of inline content a part other than an image is: a `==` that delimits no
+    /// highlight is its text, and so is an embed of a wikilink.
+    fn into_piece(self) -> Option<Piece> {
+        match self {
+            Part::Piece(piece) => Some(piece),
+            Part::Highlight { marks, .. } => Some(Piece::Text {
+                text: "==".to_owned(),
+                marks,
+            }),
+            Part::Embed { text, marks } => Some(Piece::Text { text, marks }),
+            Part::Image { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Part {
     Piece(Piece),
@@ -365,6 +583,20 @@ enum Part {
         url: String,
         alt: String,
         title: String,
+    },
+    /// `==`, which may open or close a highlight: whether it can open, before something
+    /// other than whitespace, and close, after something other than whitespace, and the
+    /// marks around it, which it has as text when it does neither.
+    Highlight {
+        opens: bool,
+        closes: bool,
+        marks: Marks,
+    },
+    /// An embed of a wikilink, `![[…]]`, as it is written, which is text; alone in its
+    /// paragraph and unstyled, it may embed the page its title names.
+    Embed {
+        text: String,
+        marks: Marks,
     },
 }
 
@@ -517,6 +749,7 @@ struct Open {
     italic: u32,
     underline: u32,
     strike: u32,
+    highlight: u32,
     links: Vec<String>,
 }
 
@@ -527,12 +760,15 @@ impl Open {
         marks.styles.italic = self.italic > 0;
         marks.styles.underline = self.underline > 0;
         marks.styles.strike = self.strike > 0;
+        if self.highlight > 0 {
+            marks.styles.background_color = Some(HIGHLIGHT_COLOR.to_owned());
+        }
         marks.link = self.links.last().cloned();
         marks
     }
 
     /// Opens or closes a style for an inline HTML tag of one, and tells whether the tag was
-    /// one: the writer's `<u>`, `<strong>`, `<em>` and `<del>`, and their synonyms.
+    /// one: the writer's `<u>`, `<strong>`, `<em>`, `<del>` and `<mark>`, and their synonyms.
     fn html(&mut self, tag: &str) -> bool {
         let tag = tag.trim().to_ascii_lowercase();
         let (closing, name) = match tag.strip_prefix("</") {
@@ -547,6 +783,7 @@ impl Open {
             "em" | "i" => &mut self.italic,
             "u" | "ins" => &mut self.underline,
             "del" | "s" | "strike" => &mut self.strike,
+            "mark" => &mut self.highlight,
             _ => return false,
         };
         if closing {
@@ -625,11 +862,32 @@ fn parse_lines<'a>(events: &mut Events<'a>, source: &'a str) -> Vec<Line<'a>> {
             None => range.clone(),
         });
         match event {
-            Event::Text(text) => parts.push(text_part(&text, marks)),
-            Event::Code(code) | Event::InlineMath(code) | Event::DisplayMath(code) => {
+            Event::Text(text) => push_text(&mut parts, &text, range, source, marks),
+            Event::Code(code) => {
                 let mut marks = Marks::default();
                 marks.styles.code = true;
                 parts.push(text_part(&code, marks));
+            }
+            // Math is kept as it is written, its delimiters included.
+            Event::InlineMath(math) => parts.push(text_part(&format!("${math}$"), marks)),
+            Event::DisplayMath(math) => parts.push(text_part(&format!("$${math}$$"), marks)),
+            // So is a wikilink, `[[…]]`, or an embed, `![[…]]`.
+            Event::Start(Tag::Link {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => {
+                skip_to_end(events);
+                parts.push(text_part(&verbatim(&source[range]), marks));
+            }
+            Event::Start(Tag::Image {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => {
+                skip_to_end(events);
+                parts.push(Part::Embed {
+                    text: verbatim(&source[range]),
+                    marks,
+                });
             }
             Event::InlineHtml(html) => {
                 if is_break_tag(&html) {
@@ -682,6 +940,8 @@ fn parse_lines<'a>(events: &mut Events<'a>, source: &'a str) -> Vec<Line<'a>> {
                 for (event, _) in events.by_ref() {
                     match event {
                         Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                        Event::InlineMath(math) => alt.push_str(&format!("${math}$")),
+                        Event::DisplayMath(math) => alt.push_str(&format!("$${math}$$")),
                         Event::Start(_) => depth += 1,
                         Event::End(TagEnd::Image) if depth == 0 => break,
                         Event::End(_) => depth -= 1,
@@ -701,6 +961,129 @@ fn parse_lines<'a>(events: &mut Events<'a>, source: &'a str) -> Vec<Line<'a>> {
         finish(&mut parts, &mut span, joint, task, &mut lines);
     }
     lines
+}
+
+/// Markdown kept as it is written, on one line: the line breaks in it, with the whitespace
+/// around them, are a space.
+fn verbatim(markdown: &str) -> String {
+    if !markdown.contains('\n') {
+        return markdown.to_owned();
+    }
+    markdown
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Skips the events up to the end of the link or image just started, its own included.
+fn skip_to_end(events: &mut Events<'_>) {
+    let mut depth = 0;
+    for (event, _) in events.by_ref() {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) if depth == 0 => break,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+}
+
+/// A text's parts: its text, and each `==` in it that could open or close a highlight. A
+/// `==` counts when it is two `=` no other `=` but an escaped one is next to, unescaped; a
+/// text with escapes or character references is split around them, so each is told by
+/// whether its source, at `range`, is the text itself and has a backslash before it.
+fn push_text(parts: &mut Vec<Part>, text: &str, range: Range<usize>, source: &str, marks: Marks) {
+    if !text.contains("==") || source.get(range.clone()) != Some(text) {
+        parts.push(text_part(text, marks));
+        return;
+    }
+    let escaped_first = source[..range.start].ends_with('\\');
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'=' {
+            at += 1;
+            continue;
+        }
+        let mut start = at;
+        while at < bytes.len() && bytes[at] == b'=' {
+            at += 1;
+        }
+        if start == 0 && escaped_first {
+            start = 1;
+        }
+        if at - start != 2 {
+            continue;
+        }
+        let before = source[..range.start + start].chars().next_back();
+        let after = source[range.start + at..].chars().next();
+        let opens = after.is_some_and(|c| !c.is_whitespace());
+        let closes = before.is_some_and(|c| !c.is_whitespace());
+        if !(opens || closes) {
+            continue;
+        }
+        if start > from {
+            parts.push(text_part(&text[from..start], marks.clone()));
+        }
+        parts.push(Part::Highlight {
+            opens,
+            closes,
+            marks: marks.clone(),
+        });
+        from = at;
+    }
+    if from < text.len() {
+        parts.push(text_part(&text[from..], marks));
+    }
+}
+
+/// The parts with each `==` that closes a highlight paired with the nearest before it that
+/// opens one, the parts between them highlighted, and the `==` that pair with none as text.
+fn highlight(parts: Vec<Part>) -> Vec<Part> {
+    if !parts
+        .iter()
+        .any(|part| matches!(part, Part::Highlight { .. }))
+    {
+        return parts;
+    }
+    let mut partner: Vec<Option<usize>> = vec![None; parts.len()];
+    let mut openers: Vec<usize> = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let Part::Highlight { opens, closes, .. } = part else {
+            continue;
+        };
+        if *closes && let Some(opener) = openers.pop() {
+            partner[opener] = Some(index);
+            partner[index] = Some(opener);
+        } else if *opens {
+            openers.push(index);
+        }
+    }
+    let mut depth = 0usize;
+    let mut out = Vec::with_capacity(parts.len());
+    for (index, part) in parts.into_iter().enumerate() {
+        match (part, partner[index]) {
+            (Part::Highlight { .. }, Some(other)) if other > index => depth += 1,
+            (Part::Highlight { .. }, Some(_)) => depth = depth.saturating_sub(1),
+            (Part::Highlight { mut marks, .. }, None) => {
+                if depth > 0 {
+                    marks.styles.background_color = Some(HIGHLIGHT_COLOR.to_owned());
+                }
+                out.push(text_part("==", marks));
+            }
+            (Part::Piece(Piece::Text { text, mut marks }) | Part::Embed { text, mut marks }, _)
+                if depth > 0 =>
+            {
+                marks.styles.background_color = Some(HIGHLIGHT_COLOR.to_owned());
+                out.push(Part::Piece(Piece::Text { text, marks }));
+            }
+            (part, _) => out.push(part),
+        }
+    }
+    out
 }
 
 /// What a link's target names when it is a mention's: `user:<id>` or `page:<id>`.
@@ -740,6 +1123,8 @@ fn link_text(events: &mut Events<'_>) -> String {
     for (event, _) in events.by_ref() {
         match event {
             Event::Text(part) | Event::Code(part) => text.push_str(&part),
+            Event::InlineMath(math) => text.push_str(&format!("${math}$")),
+            Event::DisplayMath(math) => text.push_str(&format!("$${math}$$")),
             Event::SoftBreak | Event::HardBreak => text.push(' '),
             Event::Start(_) => depth += 1,
             Event::End(TagEnd::Link) if depth == 0 => break,
@@ -875,7 +1260,17 @@ fn convert(blocks: Vec<Md<'_>>, depth: usize, nesting: &mut Nesting) -> Vec<Bloc
                 for segment in segments(lines) {
                     match segment {
                         Segment::Text(lines) => {
-                            for block in paragraph(join(lines)) {
+                            let parts = join(lines);
+                            // Written alone in its paragraph, unstyled, an embed of a wikilink
+                            // may embed a page; escaped, or with more, it is text.
+                            let embeds = matches!(
+                                parts.as_slice(),
+                                [Part::Embed { marks, .. }] if *marks == Marks::default()
+                            );
+                            for mut block in paragraph(parts) {
+                                if embeds {
+                                    block.id = Some(EMBED_MARK.to_owned());
+                                }
                                 builder.push(block);
                             }
                         }
@@ -908,9 +1303,14 @@ fn convert(blocks: Vec<Md<'_>>, depth: usize, nesting: &mut Nesting) -> Vec<Bloc
                     builder.push_nested(item);
                 }
             }
-            Md::Quote(inner) => {
-                let quote = quote(convert(inner, below(&builder), nesting));
-                builder.push_nested(quote);
+            Md::Quote(mut inner) => {
+                let block = match callout_header(&mut inner) {
+                    Some((props, has_text)) => {
+                        callout(props, has_text, convert(inner, below(&builder), nesting))
+                    }
+                    None => quote(convert(inner, below(&builder), nesting)),
+                };
+                builder.push_nested(block);
             }
             Md::Code { language, code } => builder.push(Block::new(BlockKind::CodeBlock {
                 props: CodeBlockProps { language },
@@ -947,6 +1347,7 @@ fn segments(lines: Vec<Line<'_>>) -> Vec<Segment<'_>> {
             } else {
                 media(source)
                     .or_else(|| database(source))
+                    .or_else(|| embed(source))
                     .map(Segment::Block)
             };
         match extension {
@@ -1044,6 +1445,33 @@ fn database(source: &str) -> Option<Block> {
             view_id,
         },
     }))
+}
+
+/// An embed from a line `![[Title]]{page:<id>}`: a backslash in the title escapes the
+/// character after it, and the id is encoded as a database's.
+fn embed(source: &str) -> Option<Block> {
+    let rest = source.strip_prefix("![[")?;
+    let mut title = String::new();
+    let mut chars = rest.char_indices();
+    let end = loop {
+        match chars.next()? {
+            (_, '\\') => title.push(chars.next()?.1),
+            (at, ']') if rest[at..].starts_with("]]") => break at + 2,
+            (_, c) => title.push(c),
+        }
+    };
+    let id = rest[end..].strip_prefix("{page:")?.strip_suffix('}')?;
+    let encoded = id.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'%')
+    });
+    encoded.then(|| {
+        Block::new(BlockKind::Embed {
+            props: EmbedProps {
+                page_id: decode_id(id),
+                title,
+            },
+        })
+    })
 }
 
 /// An id as the writer encodes it: each `%` and two hex digits stand for a byte, and anything
@@ -1145,7 +1573,7 @@ fn join(lines: Vec<Line<'_>>) -> Vec<Part> {
         }
         parts.extend(line.parts);
     }
-    parts
+    highlight(parts)
 }
 
 /// A paragraph's text, split where its images are: the text between them, and the images as
@@ -1169,11 +1597,11 @@ fn paragraph(parts: Vec<Part>) -> Vec<Block> {
     };
     for part in parts {
         match part {
-            Part::Piece(piece) => text.push(piece),
             Part::Image { url, alt, title } => {
                 flush(&mut text, &mut blocks);
                 blocks.push(image(url, alt, title));
             }
+            other => text.extend(other.into_piece()),
         }
     }
     flush(&mut text, &mut blocks);
@@ -1208,8 +1636,8 @@ fn split_images(parts: Vec<Part>) -> (Vec<Piece>, Vec<Block>) {
     let mut images = Vec::new();
     for part in parts {
         match part {
-            Part::Piece(piece) => text.push(piece),
             Part::Image { url, alt, title } => images.push(image(url, alt, title)),
+            other => text.extend(other.into_piece()),
         }
     }
     (text, images)
@@ -1266,6 +1694,76 @@ fn list_item(
     Block::new(kind).with_children(converted.collect())
 }
 
+/// The props of the callout a quote's first line opens, as Obsidian writes one: `[!type]`,
+/// then `+` or `-` when it folds open or closed, then its title, read as plain text. The type
+/// is one of the kinds or another name Obsidian gives one, in any case. The line is taken out
+/// of the quote's blocks; says too whether the rest of its paragraph is left, which is the
+/// callout's text.
+fn callout_header(inner: &mut Vec<Md<'_>>) -> Option<(CalloutProps, bool)> {
+    let Some(Md::Paragraph(lines)) = inner.first_mut() else {
+        return None;
+    };
+    let source = lines.first()?.source.trim();
+    let rest = source.strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let name = &rest[..close];
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let kind = CalloutKind::from_type(name)?;
+    let mut after = &rest[close + 1..];
+    let fold = match after.chars().next() {
+        Some('+') => CalloutFold::Open,
+        Some('-') => CalloutFold::Closed,
+        _ => CalloutFold::None,
+    };
+    if fold != CalloutFold::None {
+        after = &after[1..];
+    }
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let title = callout_title(after);
+    lines.remove(0);
+    let has_text = match lines.first_mut() {
+        Some(line) => {
+            line.joint = Joint::First;
+            true
+        }
+        None => {
+            inner.remove(0);
+            false
+        }
+    };
+    let props = CalloutProps { kind, title, fold };
+    Some((props, has_text))
+}
+
+/// The title the rest of a callout's first line gives it, after its type and fold: the plain
+/// text of what is left once whitespace around it is cut.
+pub(super) fn callout_title(rest: &str) -> String {
+    plain_text(&inline_from_markdown(rest.trim()))
+}
+
+/// A callout of the blocks after its first line: when `has_text`, the first is its text,
+/// when it is a paragraph, and the others are its children.
+fn callout(props: CalloutProps, has_text: bool, blocks: Vec<Block>) -> Block {
+    let mut blocks = blocks.into_iter().peekable();
+    let content = match blocks.next_if(|block| {
+        has_text && matches!(block.kind, BlockKind::Paragraph { .. }) && block.children.is_empty()
+    }) {
+        Some(Block {
+            kind: BlockKind::Paragraph { content, .. },
+            ..
+        }) => content,
+        _ => Vec::new(),
+    };
+    Block::new(BlockKind::Callout { props, content }).with_children(blocks.collect())
+}
+
 /// A quote: its leading paragraphs, joined by line breaks, are its text, and what follows
 /// them its children.
 fn quote(blocks: Vec<Block>) -> Block {
@@ -1299,12 +1797,12 @@ fn table(alignments: &[Alignment], rows: Vec<Vec<Vec<Line<'_>>>>) -> Block {
                 .into_iter()
                 .enumerate()
                 .map(|(column, lines)| {
-                    let pieces = join(lines).into_iter().map(|part| match part {
-                        Part::Piece(piece) => piece,
-                        Part::Image { alt, .. } => Piece::Text {
+                    let pieces = join(lines).into_iter().filter_map(|part| match part {
+                        Part::Image { alt, .. } => Some(Piece::Text {
                             text: alt,
                             marks: Marks::default(),
-                        },
+                        }),
+                        other => other.into_piece(),
                     });
                     TableCell {
                         content: to_inline(pieces),

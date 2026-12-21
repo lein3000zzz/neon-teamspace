@@ -250,6 +250,8 @@ impl DatabaseService {
             repo::insert_property(&mut *tx, database_id, &property, &key)
                 .await
                 .map_err(name_taken)?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -299,6 +301,8 @@ impl DatabaseService {
                 property.name = opened.schema.check_rename(property_id, name)?;
             }
             let mut lost = 0;
+            // The rows whose values the change rewrites.
+            let mut rewritten = Vec::new();
             if let Some(spec) = &change.spec {
                 opened.schema.check_retype(property_id, spec.kind)?;
                 if spec.kind != current.kind() && change.options.is_some() {
@@ -328,7 +332,7 @@ impl DatabaseService {
                 }
                 lost = conversion.lost;
                 property.ty = conversion.ty;
-                write_values(&mut tx, property_id, conversion.values).await?;
+                rewritten = write_values(&mut tx, property_id, conversion.values).await?;
             }
             if let Some(specs) = change.options {
                 let kind = property.kind();
@@ -338,7 +342,8 @@ impl DatabaseService {
                     *current = options;
                 }
                 if !removed.is_empty() {
-                    clear_options(&mut tx, database_id, &property, &removed).await?;
+                    let cleared = clear_options(&mut tx, database_id, &property, &removed).await?;
+                    rewritten.extend(cleared);
                 }
             }
             repo::update_property(&mut *tx, &property)
@@ -349,6 +354,10 @@ impl DatabaseService {
                 *slot = property.clone();
             }
             let refit = refit_views(&mut tx, database_id, &schema).await?;
+            rewritten.sort_unstable();
+            rewritten.dedup();
+            self.touch_schema(&mut tx, principal, database_id, &rewritten)
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -391,6 +400,8 @@ impl DatabaseService {
                 .clone();
             let key = place(&mut tx, &opened, Some(property_id), placement).await?;
             repo::set_property_positions(&mut *tx, &[property_id], &[key]).await?;
+            self.touch_schema(&mut tx, principal, database_id, &[])
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
@@ -425,18 +436,20 @@ impl DatabaseService {
             Self::check(&opened.context, Action::EditPage)?;
             opened.schema.check_delete(property_id)?;
             repo::delete_property(&mut *tx, property_id).await?;
-            let rows = repo::remove_cells_of(&mut *tx, database_id, property_id).await?;
+            let cleared = repo::remove_cells_of(&mut *tx, database_id, property_id).await?;
             let mut schema = opened.schema.clone();
             schema
                 .properties
                 .retain(|property| property.id != property_id);
             let refit = refit_views(&mut tx, database_id, &schema).await?;
+            self.touch_schema(&mut tx, principal, database_id, &cleared)
+                .await?;
             tx.commit().await?;
             info!(
                 user_id = %principal.user.id,
                 database_id = %database_id,
                 property_id = %property_id,
-                rows,
+                rows = cleared.len(),
                 views = refit,
                 "database property deleted"
             );
@@ -518,21 +531,22 @@ pub(crate) async fn stored_values(
 
 /// Writes the new value of a property on each row; `None` removes it. Refuses values that
 /// would make a row larger than [`MAX_ROW_BYTES`](neon_domain::databases::MAX_ROW_BYTES),
-/// which the transaction then undoes.
+/// which the transaction then undoes. Answers the rows written.
 pub(crate) async fn write_values(
     conn: &mut PgConnection,
     property_id: Uuid,
     values: Vec<(Uuid, Option<Value>)>,
-) -> Result<(), DatabaseError> {
+) -> Result<Vec<Uuid>, DatabaseError> {
     if values.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let (rows, values): (Vec<Uuid>, Vec<Json>) = values
         .into_iter()
         .map(|(row, value)| (row, value.map_or(Json::Null, |value| value.to_json())))
         .unzip();
     let largest = repo::set_cells_of(&mut *conn, property_id, &rows, &values).await?;
-    check_size(largest)
+    check_size(largest)?;
+    Ok(rows)
 }
 
 /// The display names of a workspace's members, by id.
@@ -547,13 +561,13 @@ pub(crate) async fn member_names(
 }
 
 /// Clears deleted options from the rows: a select's or status's value, or the options of a
-/// multi-select's.
+/// multi-select's. Answers the rows cleared.
 async fn clear_options(
     conn: &mut PgConnection,
     database_id: Uuid,
     property: &Property,
     removed: &[Uuid],
-) -> Result<(), DatabaseError> {
+) -> Result<Vec<Uuid>, DatabaseError> {
     // Read as ids: the options removed are no longer the property's.
     let mut changed = Vec::new();
     for (row, json) in repo::cells_of(&mut *conn, database_id, property.id).await? {

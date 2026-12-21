@@ -12,6 +12,452 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.5 - 2026-12-21
+
+A fix to how the server saves a page whose document holds a block it does not read, such as
+one of a type a newer editor added. Such a page kept the search text, the files and the
+mentions of the last save that read it whole, so search missed what was written since, a
+mention written since told nobody, and the hourly cleanup could delete a file the page still
+showed. They now follow the blocks that read, without telling anyone twice of a mention whose
+block stops reading for a while. The first save of such a page after the upgrade tells, late,
+of the mentions saved in it meanwhile. The release adds no migration, and for an instance on
+0.2.4 or 0.2.3 the upgrade is one click, after which nobody needs to reload. An instance on
+0.2.2 is offered 0.2.5 directly: that click also makes 0.2.3's move, with its three
+migrations, so going back to 0.2.2 takes the backup taken before, and everyone with a page
+open reloads it afterwards.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning, no answer lost
+or gained a field, and there is no new migration. What behaves differently is what **Fixed**
+describes, and only on a page whose document holds a block the server does not read, which
+the editor of this version does not write. No instance needs to do anything for it, but where
+such pages exist, two things may show:
+
+- Such a page's search text leaves out the block that does not read and the blocks under
+  it, as `neon search reindex` already stored it. 0.2.4 kept the text of the last save that
+  read the page whole, older but with those blocks as that save had them, so a search for
+  words that only they held then no longer finds the page until the block reads. (#101)
+- The first save of such a page after the upgrade tells everyone mentioned in its blocks
+  that read since it last read whole, late, as **Upgrading from 0.2.4** says. A program that
+  acts on `page.mentioned`, such as an agent, then gets events of mentions written before
+  the upgrade, dated that save and with a null `actor`. (#101)
+
+### Upgrading from 0.2.4
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.5 in
+**Admin > Settings**; nothing else is needed. The Compose file of 0.2.5 differs from 0.2.4's
+only in the release its images default to, and the example files are the same, so neither
+`deployments/.env` nor `deployments/server.env` needs a new variable, and there is no new
+setting. Without the updater, the panel's commands do the same by hand: set `NEON_VERSION`
+to `0.2.5` in `deployments/.env`, then pull and run `up -d --wait`. Either way, keep
+`NEON_VERSION` set afterwards: while it is blank, the Compose file kept from 0.2.4, or from
+an older release, runs that release's images. Unpacking the 0.2.5 Compose archive, which
+gives the file 0.2.5's default, is optional. Then check that `GET /api/v1/meta` says 0.2.5.
+
+The server and the web app edit pages as 0.2.4's do, so pages open during the update
+reconnect once the server is back, and nobody needs to reload. As 0.2.5 adds no migration, a
+0.2.4 server runs on the database as 0.2.5 leaves it: going back to 0.2.4 takes no restore,
+only `NEON_VERSION` set back to `0.2.4`, then pull and `up -d --wait`.
+
+Where pages hold a block the server does not read, the first save of each after the upgrade,
+as when someone next changes it, records its text, files and mentions as **Fixed** describes.
+It tells everyone mentioned in its blocks that read since it last read whole, who may see the
+page, late: an inbox notification and a `page.mentioned` event dated that save, from nobody
+named for a mention saved before the upgrade, and from then on they follow the page's
+comments. A file taken out of such a page since it last read whole no longer counts as shown
+by it, and goes as any file taken out of a page does: once no version the history keeps shows
+it either, the hourly cleanup deletes it after `attachments.orphan_grace`. The server still
+warns as it saves such a page, now with how many blocks did not read, and the hourly cleanup
+warns too as it reads one open or with changes waiting to be saved.
+
+An instance on 0.2.3 is offered 0.2.5 directly, and its updater installs it as it would
+0.2.4. That one click also makes 0.2.4's move, which asks nothing more. 0.2.4 adds no
+migration either, so going back to 0.2.3 takes no restore, only `NEON_VERSION` set back to
+`0.2.3`, then pull and `up -d --wait`. The Compose file of 0.2.5 differs from 0.2.3's only in
+the release its images default to, and the example files are the same. The server and the
+web app of 0.2.5 edit pages as 0.2.3's do, so nobody needs to reload. Keep `NEON_VERSION` set
+afterwards there too, as the 0.2.3 Compose file runs the 0.2.3 images while it is blank. The
+update also brings 0.2.4's fixes, such as mail through a server that lists its extensions in
+lower case, which 0.2.3 refused to send through.
+
+An instance on 0.2.2 is offered 0.2.5 directly as well. That one click also makes the move
+0.2.3's **Upgrading from 0.2.2** describes, and needs the same: read 0.2.3's **Breaking
+changes** first, take a backup, and ask people to stop typing before the update and to
+reload Neon after it, as the server turns away 0.2.2's web app when it opens a page. Once
+0.2.3's three migrations have run, a 0.2.2 server refuses the database, so going back to
+0.2.2 takes the backup taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since. The update also brings 0.2.3's security fix:
+in 0.2.2, anyone signed in, any API or OAuth token and anyone holding an incoming webhook's
+address can make the server abort, so upgrade soon. An instance on 0.2.1 or 0.2.0 is offered
+0.2.5 directly too, and the migrations of 0.2.2 and 0.2.3 then run as well. Read the
+**Breaking changes** of 0.2.2 and 0.2.3 first, and from 0.2.0 also 0.2.1's.
+
+### Fixed
+
+- A page whose document holds a block the server does not read, such as one of a type a
+  newer editor added, kept the search text of the last save that read it whole: each save
+  left `search_text` as it was, so search missed what was written since.
+  `neon search reindex` refreshed that text only while the page had changes waiting to be
+  saved, and `neon search reindex --all` stored it as it was then, which later saves kept.
+  Such a page's text is now saved as `neon search reindex` reads it: that of the blocks
+  that read, without the one that does not and the blocks under it, and the server's
+  warning says so. Pages the editor of this version writes read whole, and were never
+  affected. (#101)
+- Such a page likewise recorded no mention, so nobody mentioned in it since was told, and a
+  new mention did not save the page early once it settled. Its mentions are now those of
+  the blocks that read, and a mention in the blocks left out tells nobody until it reads.
+  Whoever was mentioned before stays recorded while a mention in the page may name them, as
+  one the server does not read still does by its target, whatever its kind, so nobody is
+  told twice of a mention whose block stops reading for a while. A mention whose target the
+  server cannot read could name anyone: while the page holds one, everyone mentioned before
+  stays recorded, and a mention removed and written again meanwhile tells nobody again.
+  After the upgrade, the first save of a page that has not read whole for a while tells
+  everyone mentioned in its blocks that read since then, late, and for a mention saved
+  before, without saying who wrote it. (#101)
+- The files such a page shows likewise stayed those of the last save that read it whole. A
+  file added since in a block that reads counted as shown only while the page was open, had
+  changes waiting to be saved, or a kept version showed it, and one added in a block the
+  server does not read, or under one, not even then, after which the hourly cleanup could
+  delete it; a file removed since was not cleaned up while the block stayed. A save, and the
+  cleanup's read of a page open or with changes waiting, now count those of the blocks that
+  read and every file the blocks left out name, so a file shown in a block the server does
+  not read is kept too. (#101)
+
+## 0.2.4 - 2026-12-12
+
+Fixes to how a release is installed and shipped. The commands that download a release's
+Compose archive stop at a failed download, the archive gets build provenance as the apps'
+files do, and a release candidate's apps are built as the candidate's version, so that an
+app installed from one is offered its release. The release also moves lettre, the mail
+library, past five advisories, none of which puts Neon's mail at risk, and with it Neon reads a
+mail server's extensions in any case. It adds no migration, and for an instance on 0.2.3 the
+upgrade is one click. An instance on 0.2.2 is offered 0.2.4 directly: that click also makes
+0.2.3's move, with its three migrations, so going back to 0.2.2 takes the backup taken
+before, and everyone with a page open reloads it afterwards.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning, no answer lost
+or gained a field, and there is no new migration. One thing behaves differently, and only in
+a release candidate's apps, so no instance needs to do anything for it:
+
+- A release candidate's apps are built as the candidate's own version, as **Changed** says.
+  An app installed from `0.2.4-rc.1`, say, reports `0.2.4-rc.1`, where a candidate's apps
+  reported the version of the release the candidate rehearses, and a candidate's `.deb` and
+  `.rpm` give their package `0.2.4~rc.1` rather than `0.2.4`. The files' names carried the
+  candidate's version before as well, and a release's own apps are built as they were. (#97)
+
+### Upgrading from 0.2.3
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.4 in
+**Admin > Settings**; nothing else is needed. The Compose file of 0.2.4 differs from 0.2.3's
+only in the release its images default to, and the example files are the same, so neither
+`deployments/.env` nor `deployments/server.env` needs a new variable, and there is no new
+setting. Without the updater, the panel's commands do the same by hand: set `NEON_VERSION`
+to `0.2.4` in `deployments/.env`, then pull and run `up -d --wait`. Either way, keep
+`NEON_VERSION` set afterwards: while it is blank, the Compose file kept from 0.2.3, or from
+an older release, runs that release's images. Unpacking the 0.2.4 Compose archive, which
+gives the file 0.2.4's default, is optional. Then check that `GET /api/v1/meta` says 0.2.4.
+
+The server and the web app edit pages as 0.2.3's do, so pages open during the update
+reconnect once the server is back, and nobody needs to reload. As 0.2.4 adds no migration, a
+0.2.3 server runs on the database as 0.2.4 leaves it: going back to 0.2.3 takes no restore,
+only `NEON_VERSION` set back to `0.2.3`, then pull and `up -d --wait`.
+
+An instance on 0.2.2 is offered 0.2.4 directly, and its updater installs it as it would
+0.2.3. That one click also makes the move 0.2.3's **Upgrading from 0.2.2** describes, and
+needs the same: read 0.2.3's **Breaking changes** first, take a backup, and ask people to
+stop typing before the update and to reload Neon after it, as the server turns away 0.2.2's
+web app when it opens a page. The new server applies 0.2.3's three migrations as it starts,
+`page_changes`, `client_refs` and `oauth_refresh_grace`, which together take well under a
+second. Once they have run, a 0.2.2 server refuses the database, so going back to 0.2.2
+takes the backup taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since. Keep `NEON_VERSION` set afterwards: while it
+is blank, the 0.2.2 Compose file runs the 0.2.2 images, and a 0.2.2 server does not start on
+the migrated database. The update also brings 0.2.3's security fix: in 0.2.2, anyone signed
+in, any API or OAuth token and anyone holding an incoming webhook's address can make the
+server abort, so upgrade soon.
+
+An instance on 0.2.1 or 0.2.0 is offered 0.2.4 directly as well, and the migrations of 0.2.2
+and 0.2.3 then run too. Read the **Breaking changes** of 0.2.2 and 0.2.3 first, and from
+0.2.0 also 0.2.1's.
+
+### Changed
+
+- A release candidate's apps are built as the candidate's own version, such as `0.2.4-rc.1`,
+  which they report and their files' names carry, where they reported the version of the
+  release the candidate rehearses. The apps rank a candidate below its release, so an app
+  installed from a candidate is offered that release once it is out, as an app of an older
+  release is. A candidate's `.deb` and `.rpm` give their package the version `0.2.4~rc.1`,
+  which the system's package manager ranks below `0.2.4` too. (#97)
+- lettre moves from 0.11.24 to 0.11.26 in the server, and with it email-encoding from 0.4.3
+  to 0.4.4, for RUSTSEC-2026-0665 to RUSTSEC-2026-0669, none of which puts Neon's mail at risk.
+  Under RUSTSEC-2026-0668, a CR or LF in a custom header's name could send its value under
+  another header, or end the headers there; Neon's custom headers, `Auto-Submitted`,
+  `List-Unsubscribe` and `List-Unsubscribe-Post`, have constant names. Under
+  RUSTSEC-2026-0669, a line break in an SMTP command's argument ended the command, and the
+  mail server read what followed as commands of its own; Neon greets the mail server with an
+  address literal made from the connection's own IP address, such as `EHLO [172.18.0.3]`,
+  sends no `VRFY`, `EXPN` or `HELP`, and passes no `MAIL FROM` or `RCPT TO` parameter of its
+  own. RUSTSEC-2026-0665 is in the file transport, which the server's build leaves out, and
+  RUSTSEC-2026-0667 in builds for WebAssembly, which the server never is. Under
+  RUSTSEC-2026-0666, turning a body's line endings into CRLF took time that grows with the
+  square of its lines; in Neon's mail, names, titles and comment excerpts are on one line,
+  and the only text from someone other than an admin that keeps its line breaks is a request
+  to join's note, of at most 500 characters, which takes no noticeable time. (#98)
+- Dependency updates: serde moves from 1.0.229 to 1.0.230, as 1.0.229 was yanked, in the
+  server and the updater (#98) and in the apps (#99).
+
+### Fixed
+
+- The command that downloads a release's Compose archive, in the README, the install page and
+  the upgrade steps, piped curl into tar. On macOS, tar took a failed download for an empty
+  archive and exited 0, so the next step failed with `No such file`. The command now saves
+  the archive, unpacks it only once the download succeeded and removes it after, and a failed
+  download stops the commands that follow it at curl's error. The install page starts the
+  stack in commands of their own, to run once `deployments/.env` has the database's password.
+  An upgrade whose download fails leaves the stack on the release it runs. (#97)
+- The Compose archive a release attaches had no build provenance, as the release workflow
+  added it to the release's files after it attested them. It is now attested with the apps'
+  files, so `gh attestation verify` checks it as it checks them. (#97)
+- The browser's tab read `Neon Teamspace | Neon Teamspace` on the docs' home page, on the docs
+  site and on an instance's `/docs`. It now reads `Documentation | Neon Teamspace`. (#97)
+- A mail server that lists its extensions in lower case in its answer to EHLO, such as
+  `starttls` or `auth plain`, is now understood, as lettre 0.11.26 reads them in any case.
+  With `mail.tls` at `starttls`, its default, 0.2.3 refused to send through such a server,
+  saying it does not offer STARTTLS, and with `mail.username` set it did not sign in, saying
+  the server offers no sign-in or none that Neon signs in by. (#98)
+
+## 0.2.3 - 2026-12-08
+
+Obsidian's callouts, highlights and embedded pages, in the editor and in the markdown the
+API, MCP, imports and exports speak. Beside them comes what a program needs to keep a copy
+of a workspace in step, such as an Obsidian plugin that mirrors workspaces into a vault: a
+listing of the pages changed since it last looked, requests it can send again safely, a
+merge of a page's edited copy, and row values changed only while they are as it read them.
+The release also moves serde_json past three advisories, one of which let anyone signed in,
+any API or OAuth token and anyone holding an incoming webhook's address make the server
+abort, so upgrade soon. It adds three migrations, so going back to 0.2.2 takes the backup
+taken before. For most instances on 0.2.2, the upgrade is one click, after which everyone
+with a page open reloads it.
+
+### Breaking changes
+
+No route, setting or environment variable went away, and no answer lost a field; the fields
+answers gain are listed under **Added**. Pages are stored as before, and the upgrade
+rewrites none. Five things behave differently. The first needs a word to the instance's
+people before upgrading, and the next two a look wherever programs read or write pages as
+markdown:
+
+- The server turns away the web app of an older release when it opens a page, before it
+  sends anything of the page, as an editor that lacks this release's callout and embed
+  blocks would delete them from the page for everyone. A browser tab, or a desktop or mobile
+  app, still running 0.2.2's web app can no longer open or save a page once the server runs
+  0.2.3. The page says `The connection to this page ended with an error`, and **Reconnect**
+  ends the same way, until the tab is reloaded. What someone typed in such a page while the
+  server restarted, which 0.2.2 keeps and sends once the server is back, is never saved, and
+  the reload drops it. So ask people to stop typing before the update and to reload after
+  it. In the desktop apps, **View > Reload** does it; on a phone or tablet, closing the app
+  and opening it again does. From 0.2.3 on, the web app loads the page again by itself when
+  this happens. A program that opens a page's live document with an API or OAuth token is
+  not turned away: if its editor lacks the `callout` and `embed` blocks, which
+  [Page documents](https://neon.lein3000.dev/docs/architecture/documents/#block-types) lists,
+  it deletes them too, as y-prosemirror deletes what its schema lacks. (#93)
+- The markdown the API, MCP and imports read is now
+  [Neon markdown](https://neon.lein3000.dev/docs/reference/markdown/) version 2. Most of it
+  reads as before, but not all. Text between `==` pairs, such as `==this==`, or in `<mark>`,
+  reads as highlighted, and a quote whose first line opens with `[!note]`, or another of
+  Obsidian's callout kinds, as a callout. Math, `$…$` and `$$…$$`, and wikilinks, `[[…]]`,
+  are kept exactly as written, where 0.2.2 took the backslash escapes out of them and read
+  `*` and `_` in them as styles. A paragraph that is `![[Title]]` alone, in an edit, a new
+  page or an import, embeds the one page of that title out of the trash that its writer
+  sees, and stays text when there is none or several; escaped, `!\[\[Title\]\]`, it stays
+  text. A page's markdown read earlier and sent back whole with `replace_body` turns such
+  text into an embed too. (#93)
+- What the API, MCP and exports write changes as well. Callouts, highlighted text, which
+  0.2.2 wrote without its yellow background, and embedded pages come out in Obsidian's
+  syntax, which a reader of plain GitHub-flavoured markdown shows as a quote that starts
+  with `[!kind]`, as `==text==` and as `![[Title]]{page:<id>}`. `[`, `]`, `#`, `=` and `$`
+  are escaped only where they would read as syntax. A page's `revision` is a hash of its
+  markdown, so it may change once after the upgrade without anyone editing the page, and an
+  edit sent with a `base` read from 0.2.2 then gets `409 edit_conflict` and needs a new
+  read. A program that keeps markdown it read from 0.2.2 should read the pages again before
+  it sends any back. `GET /api/v1/whoami` and MCP's `whoami` now answer `markdown_dialect`,
+  which is 2. (#93)
+- An edit of a page's markdown, `PATCH /api/v1/pages/{id}/markdown` and MCP's `edit_page`,
+  now also answers with the whole page's markdown, so its answer is as large as a read of
+  the page, and an agent takes the page into its context with each edit. Over REST, a
+  caller with 8 answers of 256 KiB or more on their way unread gets `503 busy` with
+  `Retry-After` for an edit, before it is made. (#93)
+- A spent OAuth refresh token sent again no longer always ends its grant. Within 30 seconds
+  of its exchange, the same client sending it again, while neither token that exchange gave
+  was used, gets those two tokens again, for a client whose answer was lost on the way. That
+  is a trade-off. In those 30 seconds, someone who copied the spent refresh token and sends
+  it as the same client gets the tokens the client got, and the grant is not ended then,
+  where 0.2.2 ended it at once. Once either new token is used, after the 30 seconds, or from
+  another client, a second use ends the grant as before. No setting turns the grace off. The
+  server keeps no copy of the tokens it gives again: it makes them from the spent refresh
+  token and a random seed kept beside its hash, which makes nothing without that token, and
+  the hourly cleanup forgets the seed once the 30 seconds passed.
+  [Sending a refresh again](https://neon.lein3000.dev/docs/guides/oauth/#sending-a-refresh-again)
+  has the rest. (#93)
+
+### Upgrading from 0.2.2
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.3 in
+**Admin > Settings**, and have everyone with Neon open reload it afterwards, as **Breaking
+changes** says. The Compose file of 0.2.3 differs from 0.2.2's only in the release its
+images default to, and the example files are the same, so neither `deployments/.env` nor
+`deployments/server.env` needs a new variable, and there is no new setting. Without the
+updater, the panel's commands do the same by hand: set `NEON_VERSION` to `0.2.3` in
+`deployments/.env`, then pull and run `up -d --wait`. Either way, keep `NEON_VERSION` set
+afterwards. While it is blank, the 0.2.2 Compose file runs the 0.2.2 images, and a 0.2.2
+server does not start on the migrated database. Unpacking the 0.2.3 Compose archive, which
+gives the file 0.2.3's default, is optional. Then check that `GET /api/v1/meta` says 0.2.3.
+
+The new server applies three migrations as it starts, before it takes requests.
+`page_changes` adds a column to `pages`, `database_rows` and `page_updates`, empty in the
+rows already there, with the triggers and the default that fill it in for every change from
+then on. `client_refs` adds a table. `oauth_refresh_grace` adds three empty columns to
+`oauth_tokens`, with a check on them. None of them rewrites a table: they change the tables'
+definitions, and the check reads `oauth_tokens` once, so together they take well under a
+second however much the instance holds. Once they have run, a 0.2.2 server refuses the
+database, naming the migration it does not know. Going back to 0.2.2 then takes the backup
+taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since.
+
+An instance on 0.2.1 or 0.2.0 is offered 0.2.3 directly, and its updater installs it as it
+installs 0.2.2, whose migration then runs too. Read 0.2.2's **Breaking changes** first, on
+full access and the connected apps' list, and from 0.2.0 also 0.2.1's, on the proxy
+variables and the mail greeting.
+
+### Added
+
+- **Callout**, in the `/` menu, puts in a box like Obsidian's callouts. It has one of 13
+  kinds, such as Note, Tip, Warning and Bug, each with its own icon and colours in every
+  palette, light and dark. Its title is typed in place, and without one it shows its kind's
+  name. It may fold, open or closed at first, and its icon opens a menu of the kinds and of
+  how it folds. Blocks go inside it. In markdown it is Obsidian's `> [!kind]`, then `+` or
+  `-` when it folds, and its title, and Obsidian's other names for the kinds, such as `tldr`
+  or `caution`, read as the kind they name.
+  [Callouts](https://neon.lein3000.dev/docs/guides/editing-pages/#callouts) has the rest.
+  (#93)
+- **Highlight**, in the formatting toolbar and the toolbar above the on-screen keyboard,
+  gives the selected text a yellow background, as the text colour menu's yellow background
+  does, or takes it off. Markdown writes it `==text==`, and reads `==text==` and `<mark>` as
+  it. (#93)
+- **Embedded page**, in the `/` menu, shows another page in this one as a card: its icon,
+  its title and the start of its text. Typing in the card finds a page by its title, and a
+  click on it opens the page. Each reader sees the page as it is now, and one they may not
+  see shows as **No access**. Markdown writes it `![[Title]]{page:<id>}`, which reads back as
+  the same embed. A paragraph that is `![[Title]]` alone, as Obsidian embeds a note, embeds
+  the page of that title when it comes in through the API, MCP or an import, as **Breaking
+  changes** says, and one write looks up at most 100 titles.
+  [Embedded pages](https://neon.lein3000.dev/docs/guides/editing-pages/#embedded-pages) has
+  the rest. (#93)
+- [Neon markdown](https://neon.lein3000.dev/docs/reference/markdown/), a new reference page,
+  describes the markdown for those who read or write it from outside: every block and
+  style, callouts, highlights and embeds, what stays as written, such as math, wikilinks,
+  footnotes, tags, block references, comments and Dataview, how it escapes, and what
+  markdown loses. `crates/blocks/tests/corpus` in the repository is its round-trip corpus,
+  which a client that converts the markdown itself can check its reader and writer against.
+  `markdown_dialect`, in `GET /api/v1/whoami` and MCP's `whoami`, grows whenever some
+  markdown comes to read as other blocks. (#93)
+- `GET /api/v1/workspaces/{id}/pages` lists every page and database of a workspace the
+  caller sees, flat: those in the trash too, for those who could edit them, and rows with
+  `rows=true`. Each comes with its place, `title`, `icon`, `access`, `updated_at`,
+  `trashed_at` and `content_seq`, the number of its content's latest change, which grows
+  whenever the content changes. A listing comes in parts of up to 1000 pages, and its
+  `cursor`, passed later as `changed_since`, lists only the pages changed since. When what
+  the caller may see changed in between, such as a share or a role, the listing holds every
+  page and says `complete: true`. MCP has the same as the new tool `list_pages`. The page
+  trees, over REST and in MCP's `get_page_tree`, give each page its `updated_at` and
+  `content_seq` too.
+  [Listing every page](https://neon.lein3000.dev/docs/guides/pages/#listing-every-page) has
+  the rest. (#93)
+- Making a page, `POST /api/v1/workspaces/{id}/pages`, adding a row,
+  `POST /api/v1/databases/{id}/rows`, uploading a file, `POST /api/v1/pages/{id}/files`, and
+  editing a page's markdown take a `client_ref`, a key of the client's own of 1 to 64
+  printable ASCII characters. The same request sent again with it within a day is not made
+  again, and gets the first answer with `Idempotent-Replayed: true`. Another request with
+  the same key gets `409 client_ref_reused`, and one sent while the first still runs
+  `409 client_ref_in_progress` with `Retry-After`. The keys and their answers, an edit's
+  without the page's markdown, are kept in the new `client_refs` table, and the hourly
+  cleanup deletes them after their day.
+  [Sending a request again](https://neon.lein3000.dev/docs/guides/pages/#sending-a-request-again)
+  has the rest. (#93)
+- An edit of a page's markdown answers the page's `markdown` with block ids as the edit left
+  it, others' changes included, and `markdown_revision`, which the next edit can name as its
+  `base` without a read in between. (#93)
+- A new edit operation, `merge`, takes a copy of a page edited elsewhere, with the markdown
+  it was made from as its `base`, and makes the copy's changes to the page as it is now,
+  block by block. It is never refused for what others changed meanwhile. An edited block
+  keeps its id, its colours and, while its type stays the same, the comments on its text.
+  Where the copy and the page changed a block apart, the merge keeps both, the copy's
+  version right after the page's, and the caller starts a comment thread on the block that
+  asks someone to keep one; the answer lists each such conflict with its thread. A `base`
+  that cannot come from the page gets `409 base_unrelated`. `merge` is an edit's only
+  operation, over REST and in MCP's `edit_page`.
+  [Merging a copy](https://neon.lein3000.dev/docs/guides/agents-over-mcp/#merging-a-copy) has
+  the rest. (#93)
+- Each property of a row has an etag, a short hash of its value as the caller sees it.
+  `GET /api/v1/rows/{id}` and the answers to adding, changing, moving and claiming a row give
+  them as `etags`, a row's markdown and MCP's `read_page` give each property its `etag`, and
+  a query with `"etags": true`, over REST or in MCP's `query_database`, gives every row's.
+  `PATCH /api/v1/rows/{id}`, `PATCH /api/v1/databases/{id}/rows/{unique_id}` and MCP's
+  `update_row` take `expect`, the etag each property should be at. If one changed meanwhile,
+  nothing changes, and the answer is `409 property_conflict` with each such property's value
+  and etag now in `conflicts`. With `"partial": true`, the other values change, and the
+  answer lists those left alone. The answer to a change always has `conflicts`.
+  [Values someone changed meanwhile](https://neon.lein3000.dev/docs/guides/databases/#values-someone-changed-meanwhile)
+  has the rest. (#93)
+- A row also answers `updated_at`, when it last changed through itself or its page,
+  `content_updated_at`, when its body did, and `content_seq`, the number of its body's latest
+  change, as the listing gives it. The database feed's `row_created` and `row_restored`
+  carry them too. (#93)
+
+### Changed
+
+- Changing a database's properties or views now counts as a change to the database: its
+  `updated_at` and last editor move, and it comes up in **Recently changed**. A property
+  change that rewrites rows' values, a new type, options removed or the property deleted,
+  also moves the `updated_at` and last editor of each row it rewrote, which their
+  **Last edited time** and **Last edited by** properties show. (#93)
+- Dependency updates: `pin-project-lite` moves from 0.2.18 to 0.2.19 in the server and the
+  apps, and `sha2` from 0.11.2 to 0.11.3 in the apps, as both earlier versions were yanked.
+  (#94)
+
+### Fixed
+
+- A security fix. serde_json moves from 1.0.154 to 1.0.157, in the server and the apps, for
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Under RUSTSEC-2026-0650, JSON
+  built around serde_json's private raw-value key got past its nesting limit of 128 and
+  overflowed the stack of the thread that read it into a JSON value. The server's build has
+  the `raw_value` feature this needs, and the server reads parts of request bodies that way,
+  such as a row's values and a database query's filter, before it checks what the caller
+  may do. So in 0.2.2, anyone signed in could make the server abort with one request well
+  within the size limit, and Docker started it again until the next such request. That is
+  every account, and with open registration anyone who signs up. Any API or OAuth token, an
+  agent's included, could do it too with the read scope alone, and so could anyone holding an
+  incoming webhook's address, with its signing secret when it has one. RUSTSEC-2026-0649, a
+  raw value read from a map holding more than one JSON value, and RUSTSEC-2026-0659, an
+  error message that is not UTF-8 from a map with `bool` keys, concern uses the server's own
+  code does not make. (#94)
+- Obsidian's syntax in a page came back from exports, the API and MCP with backslashes that
+  kept Obsidian from reading it: before each `[` and `]`, so wikilinks, footnotes and task
+  states such as `- [/]` read as text, and before a `#` or `=` that starts a line, so a tag
+  there did too. Math lost the backslash escapes in it as it came in, read `*` and `_` in it
+  as styles, and went out with each backslash doubled. Each now comes back as it was
+  written, but math that came in under 0.2.2 stays as 0.2.2 kept it. (#93)
+- An edit made through the API or MCP answered before it was saved, as it waited up to a
+  quarter of a second to be logged with others' typing, so a server that crashed or was
+  killed in that time lost an edit its caller had been told was made. An edit is now logged
+  before it answers, as appended blocks already were. (#93)
+
 ## 0.2.2 - 2026-11-29
 
 Access levels for apps that act as you over OAuth and MCP. Such an app can work in the

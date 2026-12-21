@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.5"
 edition = "2024"
 rust-version = "1.100"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -42,7 +42,7 @@ imagesize = { version = "0.15.0", default-features = false, features = ["png", "
 ipnet = "2.12.2"
 # SMTP over rustls on ring with the bundled webpki roots, as sqlx: no OpenSSL, and TLS works
 # in minimal images. No connection pool, as the settings are read again for every mail.
-lettre = { version = "0.11.24", default-features = false, features = [
+lettre = { version = "0.11.26", default-features = false, features = [
     "builder",
     "smtp-transport",
     "tokio1-rustls",

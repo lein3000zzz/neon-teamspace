@@ -11,7 +11,14 @@
 //! that may remove blocks, replacing a range or the body, names the revision it was made
 //! from, and is refused once the page is at another: made from a stale read, it would remove
 //! what someone added or changed since. An edit made on the revision it names tells the one
-//! it leaves, so the next can be based on it without reading again. Reads and edits are RED metrics of
+//! it leaves, so the next can be based on it without reading again.
+//!
+//! A merge is an edit of its own: a copy of the page, made from markdown read once and
+//! edited elsewhere, merged into the page as it is now, whatever changed since (see
+//! [`neon_blocks::edit::Merge`]). It needs no revision and is never refused as stale; it
+//! tells the markdown it leaves and its revision, on which the copy's next merge is based. A
+//! base none of whose blocks is in the page, and that shares no text with it, is refused as
+//! unrelated, unless the page's history holds one of its blocks. Reads and edits are RED metrics of
 //! [`SUBSYSTEM`](super::SUBSYSTEM), in spans `sync read` and `sync edit`; neither logs a
 //! page's content.
 
@@ -21,7 +28,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neon_blocks::Document;
-use neon_blocks::edit::{Applied, Edit, EditError};
+use neon_blocks::edit::{Applied, Edit, EditError, Merge};
+use neon_blocks::embeds::TitleEmbeds;
 use neon_blocks::markdown::to_markdown_with_ids;
 use neon_domain::auth::Principal;
 use neon_domain::pages::{PageAccess, PageKind};
@@ -34,11 +42,15 @@ use yrs::sync::{Message, SyncMessage};
 
 use super::document::{Command, Made, Unedited};
 use super::{CloseReason, JOIN_ATTEMPTS, LoadError, SyncService, protocol};
-use crate::pages::{ImportedContent, PageError, PageView};
+use crate::pages::{Embedding, ImportedContent, Location, PageError, PageView};
 use crate::ratelimit::Bucket;
 
 /// The most parts one edit has.
 pub const MAX_EDITS: usize = 50;
+
+/// The most of a merge's base's block ids looked for in the page's history, when none is in
+/// the page: one found is enough.
+const MAX_RELATED_IDS: usize = 1_000;
 
 /// Why a page's content cannot be read or edited as asked.
 ///
@@ -67,6 +79,13 @@ pub enum ContentError {
          was changed"
     )]
     Conflict,
+    /// A merge's base is not the page's: none of its blocks is in the page or its history,
+    /// and it shares no text with the page.
+    #[error(
+        "the merge's base is not this page's: none of its blocks is in the page or its history, \
+         and it shares no text with the page; nothing was changed"
+    )]
+    Unrelated,
     #[error("a database has no body of its own: read and change its rows instead")]
     Database,
     #[error("the page would grow larger than {} bytes, the most a page holds", .0)]
@@ -94,6 +113,7 @@ impl ContentError {
             Self::Refused { .. } => "edit_refused",
             Self::NoBase => "base_required",
             Self::Conflict => "edit_conflict",
+            Self::Unrelated => "base_unrelated",
             Self::TooLarge(_) | Self::TooManyNodes(_) => "document_too_large",
             Self::RateLimited { .. } => "rate_limited",
             Self::Unavailable(_) => "unavailable",
@@ -120,14 +140,19 @@ pub(crate) fn too_many_nodes(max: usize) -> String {
 }
 
 /// What an edit did: the page as it is now, and what each part did, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Edited {
     pub page: PageView,
     pub applied: Vec<Applied>,
     /// The page's revision once the edit was made, when it was made on the revision it was
     /// based on: then the page holds that revision's blocks and this edit's, and nobody
-    /// else's since.
+    /// else's since. For a merge, always: the revision of `document`.
     pub revision: Option<String>,
+    /// The page's blocks once the edit was made, before any other change, others' changes
+    /// it merged with included: what reading the page then would have shown, whose
+    /// [`revision`] the next edit may be based on. After a merge, what the copy merged now
+    /// holds.
+    pub document: Document,
 }
 
 /// The revision of a page's blocks as reading shows them: 22 characters of base64url, the
@@ -184,11 +209,36 @@ impl SyncService {
         edits: Vec<Edit>,
         base: Option<String>,
     ) -> Result<Edited, ContentError> {
+        let edits = edits
+            .into_iter()
+            .map(|edit| (edit, TitleEmbeds::default()))
+            .collect();
+        self.edit_with_embeds(principal, page_id, edits, base).await
+    }
+
+    /// As [`edit`](Self::edit), each edit read from markdown with the paragraphs of its
+    /// blocks that embed a page by title alone, `![[Title]]`: each embeds the page of that
+    /// title the principal sees, the titles of all the edits looked up together, at most
+    /// [`MAX_EMBED_TITLES`](crate::pages::MAX_EMBED_TITLES) of them. See
+    /// [`PageService::resolve_embeds`](crate::pages::PageService::resolve_embeds).
+    pub async fn edit_with_embeds(
+        &self,
+        principal: &Principal,
+        page_id: Uuid,
+        edits: Vec<(Edit, TitleEmbeds)>,
+        base: Option<String>,
+    ) -> Result<Edited, ContentError> {
+        let (mut edits, embeds): (Vec<Edit>, Vec<TitleEmbeds>) = edits.into_iter().unzip();
         self.observe("edit", async {
             if edits.is_empty() || edits.len() > MAX_EDITS {
                 return Err(ContentError::InvalidInput(format!(
                     "an edit has 1 to {MAX_EDITS} parts"
                 )));
+            }
+            if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::Merge(_))) {
+                return Err(ContentError::InvalidInput(
+                    "a merge is an edit's only operation".to_owned(),
+                ));
             }
             if base.is_none() && edits.iter().any(Edit::removes) {
                 return Err(ContentError::NoBase);
@@ -198,16 +248,34 @@ impl SyncService {
                 .within_nodes(nodes)
                 .map_err(ContentError::TooManyNodes)?;
             let view = self.editable(principal, page_id).await?;
-            let parts: Vec<&'static str> = edits.iter().map(Edit::name).collect();
-            let made = self
-                .apply(
-                    page_id,
-                    view.page.workspace_id,
-                    principal.user.id,
-                    edits,
-                    base,
-                )
+            let mut writes: Vec<Embedding<'_>> = edits
+                .iter_mut()
+                .zip(&embeds)
+                .filter(|(_, embeds)| !embeds.is_empty())
+                .filter_map(|(edit, embeds)| Some((edit.blocks_mut()?.as_mut_slice(), embeds)))
+                .collect();
+            self.inner
+                .pages
+                .resolve_embeds(principal, view.page.workspace_id, &mut writes)
                 .await?;
+            drop(writes);
+            let parts: Vec<&'static str> = edits.iter().map(Edit::name).collect();
+            let workspace_id = view.page.workspace_id;
+            let author = principal.user.id;
+            let made = match self
+                .apply(page_id, workspace_id, author, edits.clone(), base.clone())
+                .await
+            {
+                Err(ContentError::Refused {
+                    error: EditError::Unrelated,
+                    ..
+                }) => {
+                    let edits = self.related(page_id, edits).await?;
+                    self.apply(page_id, workspace_id, author, edits, base)
+                        .await?
+                }
+                made => made?,
+            };
             info!(
                 user_id = %principal.user.id,
                 page_id = %page_id,
@@ -218,9 +286,42 @@ impl SyncService {
                 page: view,
                 applied: made.applied,
                 revision: made.revision,
+                document: made.document,
             })
         })
         .await
+    }
+
+    /// A merge whose base none of the page's blocks holds, known to be the page's after all
+    /// when one of the base's blocks is in its history; else refused as unrelated.
+    async fn related(
+        &self,
+        page_id: Uuid,
+        mut edits: Vec<Edit>,
+    ) -> Result<Vec<Edit>, ContentError> {
+        fn ids_of(blocks: &[neon_blocks::Block], ids: &mut Vec<String>) {
+            for block in blocks {
+                if ids.len() >= MAX_RELATED_IDS {
+                    return;
+                }
+                ids.extend(block.id.clone());
+                ids_of(&block.children, ids);
+            }
+        }
+        let [Edit::Merge(Merge { base, related, .. })] = edits.as_mut_slice() else {
+            return Err(ContentError::Unrelated);
+        };
+        let mut ids = Vec::new();
+        ids_of(base, &mut ids);
+        if ids.is_empty()
+            || !neon_store::versions::holds_any_block(&self.inner.pool, page_id, &ids)
+                .await
+                .map_err(PageError::from)?
+        {
+            return Err(ContentError::Unrelated);
+        }
+        *related = true;
+        Ok(edits)
     }
 
     /// Makes a page hold the blocks of a version of it again, `from` naming that version and
@@ -262,6 +363,7 @@ impl SyncService {
                 page: view,
                 applied: made.applied,
                 revision: made.revision,
+                document: made.document,
             })
         })
         .await
@@ -347,6 +449,42 @@ impl SyncService {
             });
         }
         Err(ContentError::Unavailable(CloseReason::ServerError))
+    }
+
+    /// The first snapshot of a page the principal makes at `location` in the workspace,
+    /// holding `document`, as [`first_snapshot`](Self::first_snapshot) makes it: read from
+    /// markdown, each paragraph `embeds` names embeds the page of its title the principal
+    /// sees, as an edit's does. That is looked up only once the blocks are within the most
+    /// written at once, and only when the principal may make a page there: otherwise making
+    /// it is refused anyway, as it would be without them.
+    pub async fn new_page_content(
+        &self,
+        principal: &Principal,
+        workspace_id: Uuid,
+        location: Location,
+        mut document: Document,
+        embeds: &TitleEmbeds,
+    ) -> Result<Option<ImportedContent>, ContentError> {
+        self.inner
+            .within_nodes(document.nodes())
+            .map_err(ContentError::TooManyNodes)?;
+        if !embeds.is_empty()
+            && self
+                .inner
+                .pages
+                .may_create(principal, workspace_id, location)
+                .await?
+        {
+            self.inner
+                .pages
+                .resolve_embeds(
+                    principal,
+                    workspace_id,
+                    &mut [(document.blocks.as_mut_slice(), embeds)],
+                )
+                .await?;
+        }
+        self.first_snapshot(&document).await
     }
 
     /// The first snapshot of a new page's document, holding `document`: `None` for no

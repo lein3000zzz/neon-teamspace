@@ -573,21 +573,22 @@ pub async fn set_cells_of(
     .await
 }
 
-/// Removes the cells of a property from every row of a database.
+/// Removes the cells of a property from every row of a database, and answers the rows that
+/// had one.
 pub async fn remove_cells_of(
     executor: impl PgExecutor<'_>,
     database_id: Uuid,
     property_id: Uuid,
-) -> sqlx::Result<u64> {
+) -> sqlx::Result<Vec<Uuid>> {
     let key = property_id.to_string();
-    let result = sqlx::query!(
-        "UPDATE database_rows SET cells = cells - $2 WHERE database_id = $1 AND cells ? $2",
+    sqlx::query_scalar!(
+        "UPDATE database_rows SET cells = cells - $2 WHERE database_id = $1 AND cells ? $2
+         RETURNING page_id",
         database_id,
         key,
     )
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected())
+    .fetch_all(executor)
+    .await
 }
 
 /// Which of `ids` are members of the workspace, with what each is.
@@ -686,6 +687,26 @@ pub async fn touch_row(
     .execute(executor)
     .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Records a change to each of `page_ids` that is not their title, icon, cover or style: a
+/// database's properties or views, or the values a change to a property rewrote on its rows.
+/// Answers how many there were.
+pub async fn touch_pages(
+    executor: impl PgExecutor<'_>,
+    page_ids: &[Uuid],
+    by: Uuid,
+    at: OffsetDateTime,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query!(
+        "UPDATE pages SET last_edited_by = $2, updated_at = $3 WHERE id = ANY($1)",
+        page_ids,
+        by,
+        at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// Moves a row among its database's rows.

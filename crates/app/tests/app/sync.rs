@@ -1,7 +1,8 @@
 //! Live documents, through their connections without a socket: clients that fall behind,
 //! awareness, unloading, the size limit, batched logging, a page deleted under its
 //! document, the limits on sync requests, awareness and connections, updates out of
-//! order, and the metrics.
+//! order, what a snapshot records of a page holding a block the server does not read, and
+//! the metrics.
 
 use crate::support;
 
@@ -12,13 +13,14 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics_util::MetricKind;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use neon_app::pages::{Location, NewPage, PageError};
+use neon_app::pages::{Location, MAX_EMBED_TITLES, NewPage, PageError};
 use neon_app::ratelimit::{Bucket, Limited, MemoryLimiter, RateLimiter};
 use neon_app::sync::{
     CloseReason, Connection, ContentError, Ending, Limits, Next, SyncService, access_feed,
 };
 use neon_blocks::edit::{Edit, EditError};
-use neon_blocks::markdown::from_markdown;
+use neon_blocks::embeds::TitleEmbeds;
+use neon_blocks::markdown::{from_markdown, from_markdown_with_embeds};
 use neon_blocks::{Block, SequentialIds};
 use neon_domain::auth::{Principal, Scope};
 use neon_domain::pages::{PageAccess, Placement};
@@ -214,11 +216,16 @@ impl Client {
 
     /// A paragraph added, as the update that adds it.
     fn paragraph(&mut self, text: &str) -> Message {
+        self.blocks(&[Block::paragraph(text)])
+    }
+
+    /// Blocks added after the last, as the update that adds them.
+    fn blocks(&mut self, blocks: &[Block]) -> Message {
         let mut txn = self.doc.transact_mut();
         neon_blocks::append(
             &mut txn,
             &self.fragment,
-            &[Block::paragraph(text)],
+            blocks,
             &mut self.ids,
             neon_blocks::Deadline::NONE,
         )
@@ -1026,6 +1033,251 @@ async fn an_edit_opens_the_document_nobody_has_open_and_it_is_saved(pool: PgPool
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_is_logged_before_it_answers(pool: PgPool) {
+    let t = team(pool.clone()).await;
+    // A long pause before logging: an edit logs at once all the same, so what its caller
+    // hears was made, or keeps as made with a client_ref, outlives the server stopping.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        ..quick()
+    });
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("typed by Dee").await.expect("taken");
+    sync.edit(&t.ada, t.page, append("Kept"), None)
+        .await
+        .expect("edited");
+    let logged = rows(&pool, t.page).await;
+    assert_eq!(
+        logged.iter().map(|(author, _)| *author).collect::<Vec<_>>(),
+        [Some(t.dee.user.id), Some(t.ada.user.id)]
+    );
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_snapshot_of_changes_never_logged_still_moves_the_content_seq_on(pool: PgPool) {
+    let t = team(pool).await;
+    let before = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    // Nothing typed is logged before the server stops, which saves the document as a
+    // snapshot.
+    let sync = t.sync(Limits {
+        persist_delay: Duration::from_secs(3600),
+        idle_unload: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada").await;
+    ada.write("Saved as the server stops").await.expect("taken");
+    // Read after it, so the document has taken it in.
+    let typed = text_of(&sync, &t.dee, t.page).await;
+    assert!(typed.contains("Saved as the server stops"), "{typed}");
+    sync.shutdown().await;
+    drop(ada);
+    let saved = neon_store::documents::saved(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(saved.updates.is_empty(), "nothing was logged");
+    let snapshot = saved.snapshot.expect("a snapshot");
+    let after = neon_store::documents::content_seq(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    assert!(after > before, "{after} > {before}");
+    assert_eq!(after, snapshot.last_seq);
+
+    // The next server reads the document whole, and logs past it.
+    let other = t.sync(quick());
+    assert_eq!(text_of(&other, &t.dee, t.page).await, typed);
+    other
+        .edit(&t.ada, t.page, append("Then more"), None)
+        .await
+        .expect("edited");
+    eventually("the edit logged", || async {
+        neon_store::documents::content_seq(&t.h.pool, t.page)
+            .await
+            .is_ok_and(|seq| seq > after)
+    })
+    .await;
+    other.shutdown().await;
+}
+
+/// What a page's last snapshot recorded of it: the text search reads, the files it shows
+/// and whom it mentions.
+async fn recorded(pool: &PgPool, page: Uuid) -> (Option<String>, Vec<Uuid>, Vec<Uuid>) {
+    let text: Option<String> = sqlx::query_scalar("SELECT search_text FROM pages WHERE id = $1")
+        .bind(page)
+        .fetch_one(pool)
+        .await
+        .expect("read");
+    let ids = |query: &'static str| async move {
+        sqlx::query_scalar::<_, Uuid>(query)
+            .bind(page)
+            .fetch_all(pool)
+            .await
+            .expect("read")
+    };
+    let files = ids("SELECT file_id FROM page_file_refs WHERE page_id = $1 ORDER BY file_id").await;
+    let mentioned =
+        ids("SELECT user_id FROM page_mentions WHERE page_id = $1 ORDER BY user_id").await;
+    (text, files, mentioned)
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_block_this_server_does_not_know_leaves_the_rest_of_the_page_recorded(pool: PgPool) {
+    use neon_app::search::SearchService;
+    use neon_domain::attachments::path;
+    use yrs::{Text as _, Xml as _, XmlElementPrelim};
+
+    let t = team(pool.clone()).await;
+    let mut files: [Uuid; 4] = std::array::from_fn(|_| Uuid::now_v7());
+    files.sort();
+    let [dropped, linked, named, under] = files;
+
+    // Saved once while this server reads it all: a line, and one linking to a file.
+    let sync = t.sync(quick());
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada").await;
+    let first =
+        ada.blocks(&from_markdown(&format!("First\n\nSee [the plan]({})", path(dropped))).blocks);
+    ada.send(&first).await.expect("taken");
+    assert_eq!(text_of(&sync, &t.ada, t.page).await, "First\nSee the plan");
+    sync.shutdown().await;
+    assert_eq!(
+        recorded(&pool, t.page).await,
+        (
+            Some("First\nSee the plan".to_owned()),
+            vec![dropped],
+            vec![]
+        )
+    );
+
+    // A newer editor adds a block of a type this server does not know, which names a file
+    // in its props and holds a block showing another. Then the first line grows, the link
+    // goes, and a new line mentions Dee and links to a third file.
+    let sync = t.sync(quick());
+    let mut ada = Client::open(&sync, &t.ada, t.page, "ada-2").await;
+    let newer = {
+        let mut txn = ada.doc.transact_mut();
+        let Some(XmlOut::Element(group)) = ada.fragment.first_child() else {
+            panic!("a document");
+        };
+        let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        container.insert_attribute(&mut txn, "id", "newer");
+        let block = container.push_back(&mut txn, XmlElementPrelim::empty("futureBlock"));
+        block.insert_attribute(&mut txn, "src", path(named));
+        let children = container.push_back(&mut txn, XmlElementPrelim::empty("blockGroup"));
+        let child = children.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        child.insert_attribute(&mut txn, "id", "under");
+        let image = child.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "url", path(under));
+        Message::Sync(SyncMessage::Update(txn.encode_update_v1()))
+    };
+    ada.send(&newer).await.expect("taken");
+    let edited = {
+        let mut txn = ada.doc.transact_mut();
+        let Some(XmlOut::Element(group)) = ada.fragment.first_child() else {
+            panic!("a document");
+        };
+        let Some(XmlOut::Element(first)) = group.get(&txn, 0) else {
+            panic!("a first block");
+        };
+        let Some(XmlOut::Element(content)) = first.first_child() else {
+            panic!("its content");
+        };
+        let Some(XmlOut::Text(run)) = content.first_child() else {
+            panic!("its text");
+        };
+        let end = run.len(&txn);
+        run.insert(&mut txn, end, " and more");
+        group.remove_range(&mut txn, 1, 1);
+        Message::Sync(SyncMessage::Update(txn.encode_update_v1()))
+    };
+    ada.send(&edited).await.expect("taken");
+    let ask = ada.blocks(
+        &from_markdown(&format!(
+            "Ask @[Dee](user:{}) about [the report]({})",
+            t.dee.user.id,
+            path(linked)
+        ))
+        .blocks,
+    );
+    ada.send(&ask).await.expect("taken");
+    assert!(
+        neon_blocks::read_doc(&ada.doc).is_err(),
+        "the page does not read strictly"
+    );
+    let shown = "First and more\nAsk @Dee about the report";
+    assert_eq!(text_of(&sync, &t.ada, t.page).await, shown);
+    sync.shutdown().await;
+
+    // Its snapshot records the text, the files and the mentions of the blocks that read, as
+    // a lenient read gives them, and the files the rest names, which may show them still.
+    assert_eq!(
+        recorded(&pool, t.page).await,
+        (
+            Some(shown.to_owned()),
+            vec![linked, named, under],
+            vec![t.dee.user.id]
+        )
+    );
+    // Reindexing reads the page as its snapshot recorded it: there is nothing to store.
+    let search = SearchService::builder(pool.clone()).build();
+    assert_eq!(search.reindex(true).await.expect("reindexed"), 0);
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn an_edit_answers_the_blocks_it_left_as_reading_them_then_gives_them(pool: PgPool) {
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let edited = sync
+        .edit(&t.ada, t.page, append("Fix the redirect"), None)
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.dee, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(edited.revision, None, "made off any base");
+    let added = &edited.applied[0].added[0];
+    assert!(
+        edited
+            .document
+            .blocks
+            .iter()
+            .any(|block| block.id.as_ref() == Some(added))
+    );
+
+    // Typing the server heard of before the edit is in its answer too.
+    let mut dee = Client::open(&sync, &t.dee, t.page, "dee").await;
+    dee.write("Typed meanwhile").await.expect("sent");
+    eventually("the typing reached the document", || async {
+        text_of(&sync, &t.ada, t.page)
+            .await
+            .contains("Typed meanwhile")
+    })
+    .await;
+    let base = neon_app::sync::revision(&sync.read(&t.ada, t.page).await.expect("read").1);
+    let edited = sync
+        .edit(
+            &t.ada,
+            t.page,
+            vec![replace("redirect", "login")],
+            Some(base),
+        )
+        .await
+        .expect("edited");
+    let (_, read) = sync.read(&t.ada, t.page).await.expect("read");
+    assert_eq!(edited.document, read);
+    assert_eq!(
+        edited.revision.as_deref(),
+        Some(neon_app::sync::revision(&read).as_str())
+    );
+    assert_eq!(
+        edited.document.plain_text(),
+        "Fix the login\nTyped meanwhile"
+    );
+    drop(dee);
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn an_edit_of_several_parts_makes_all_or_none(pool: PgPool) {
     let t = team(pool).await;
     let sync = t.sync(quick());
@@ -1634,5 +1886,228 @@ async fn an_append_to_a_page_deleted_as_it_is_logged_is_not_found(pool: PgPool) 
         matches!(appended, Err(neon_app::pages::PageError::NotFound(_))),
         "{appended:?}"
     );
+    sync.shutdown().await;
+}
+
+/// An edit appending the blocks of `markdown`, with the paragraphs among them that embed a
+/// page by title alone.
+fn append_embedding(markdown: &str) -> Vec<(Edit, TitleEmbeds)> {
+    let (document, embeds) = from_markdown_with_embeds(markdown);
+    vec![(
+        Edit::Append {
+            blocks: document.blocks,
+        },
+        embeds,
+    )]
+}
+
+/// The workspace of the team's page.
+async fn workspace_of(t: &Team) -> Uuid {
+    t.h.pages
+        .page(&t.ada, t.page)
+        .await
+        .expect("read")
+        .page
+        .workspace_id
+}
+
+/// Ada's page of `title` at `location`.
+async fn titled(t: &Team, location: Location, title: &str) -> Uuid {
+    t.h.pages
+        .create_page(
+            &t.ada,
+            workspace_of(t).await,
+            location,
+            Placement::Last,
+            NewPage {
+                title: title.to_owned(),
+                ..NewPage::default()
+            },
+        )
+        .await
+        .expect("created")
+        .page
+        .id
+}
+
+fn embed_of(page: Uuid, title: &str) -> neon_blocks::BlockKind {
+    neon_blocks::BlockKind::Embed {
+        props: neon_blocks::EmbedProps {
+            page_id: page.to_string(),
+            title: title.to_owned(),
+        },
+    }
+}
+
+fn kinds(document: &neon_blocks::Document) -> Vec<neon_blocks::BlockKind> {
+    document
+        .blocks
+        .iter()
+        .map(|block| block.kind.clone())
+        .collect()
+}
+
+/// How many times pages were looked up by the titles embeds name.
+fn title_lookups(metrics: &mut Metrics) -> u64 {
+    metrics.counted(
+        "neon_pages_operations_total",
+        &[("operation", "embedded_pages")],
+    )
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_page_embedded_by_title_alone_is_the_one_page_of_that_title_its_writer_sees(
+    pool: PgPool,
+) {
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let roadmap = titled(&t, Location::Under(t.page), "Roadmap").await;
+    titled(&t, Location::Under(t.page), "Twice").await;
+    titled(&t, Location::Under(t.page), "twice").await;
+    // Ada's own private page, which Dee may not see.
+    titled(&t, Location::Private, "Secret").await;
+
+    sync.edit_with_embeds(
+        &t.dee,
+        t.page,
+        append_embedding(
+            "![[Roadmap]]\n\n![[ROADMAP|the plan]]\n\n![[Twice]]\n\n![[Secret]]\n\n\
+             ![[Nowhere]]\n\nText ![[Roadmap]]\n\n!\\[\\[Roadmap\\]\\]\n",
+        ),
+        None,
+    )
+    .await
+    .expect("edited");
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    let embed = embed_of(roadmap, "Roadmap");
+    let text = |text: &str| Block::paragraph(text).kind;
+    assert_eq!(
+        kinds(&document),
+        [
+            embed.clone(),
+            embed,
+            text("![[Twice]]"),
+            text("![[Secret]]"),
+            text("![[Nowhere]]"),
+            text("Text ![[Roadmap]]"),
+            // Escaped, it is the text it reads as.
+            text("![[Roadmap]]"),
+        ]
+    );
+
+    // Blocks given as they are, rather than read from markdown, embed nothing.
+    sync.edit(&t.dee, t.page, append("![[Roadmap]]"), None)
+        .await
+        .expect("edited");
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    assert_eq!(
+        document.blocks.last().map(|block| block.kind.clone()),
+        Some(text("![[Roadmap]]"))
+    );
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn the_titles_of_all_an_edits_parts_are_looked_up_together_up_to_the_most(pool: PgPool) {
+    let recorder = DebuggingRecorder::new();
+    let mut metrics = Metrics::new(recorder.snapshotter());
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let mut pages = Vec::new();
+    for n in 0..=MAX_EMBED_TITLES {
+        pages.push(titled(&t, Location::Under(t.page), &format!("Page {n}")).await);
+    }
+    let first: Vec<String> = (0..MAX_EMBED_TITLES)
+        .map(|n| format!("![[Page {n}]]"))
+        .collect();
+    let mut edits = append_embedding(&first.join("\n\n"));
+    // The title past the most stays text; one looked up already, in another case, does not.
+    edits.extend(append_embedding(&format!(
+        "![[Page {MAX_EMBED_TITLES}]]\n\n![[PAGE 0]]"
+    )));
+    let before = title_lookups(&mut metrics);
+    sync.edit_with_embeds(&t.dee, t.page, edits, None)
+        .await
+        .expect("edited");
+    assert_eq!(title_lookups(&mut metrics) - before, 1);
+
+    let (_, document) = sync.read(&t.dee, t.page).await.expect("read");
+    let mut expected: Vec<_> = (0..MAX_EMBED_TITLES)
+        .map(|n| embed_of(pages[n], &format!("Page {n}")))
+        .collect();
+    expected.push(Block::paragraph(format!("![[Page {MAX_EMBED_TITLES}]]")).kind);
+    expected.push(embed_of(pages[0], "Page 0"));
+    assert_eq!(kinds(&document), expected);
+    sync.shutdown().await;
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_new_page_looks_titles_up_only_for_one_who_may_make_it(pool: PgPool) {
+    let recorder = DebuggingRecorder::new();
+    let mut metrics = Metrics::new(recorder.snapshotter());
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let t = team(pool).await;
+    let sync = t.sync(quick());
+    let workspace = workspace_of(&t).await;
+    let roadmap = titled(&t, Location::Under(t.page), "Roadmap").await;
+    let outsider = t.h.person("out@example.com").await;
+    let (document, embeds) = from_markdown_with_embeds("![[Roadmap]]\n");
+    let make = |who: &Principal, content| {
+        let pages = &t.h.pages;
+        let who = who.clone();
+        async move {
+            pages
+                .create_page(
+                    &who,
+                    workspace,
+                    Location::Under(t.page),
+                    Placement::Last,
+                    NewPage {
+                        title: "New".to_owned(),
+                        content,
+                        ..NewPage::default()
+                    },
+                )
+                .await
+        }
+    };
+
+    // Someone outside the workspace: nothing is looked up, and making the page is refused
+    // as it is without the embed.
+    let before = title_lookups(&mut metrics);
+    let content = sync
+        .new_page_content(
+            &outsider,
+            workspace,
+            Location::Under(t.page),
+            document.clone(),
+            &embeds,
+        )
+        .await
+        .expect("content");
+    assert_eq!(title_lookups(&mut metrics), before);
+    let kept = content.as_ref().map(|content| kinds(&content.document));
+    assert_eq!(kept, Some(vec![Block::paragraph("![[Roadmap]]").kind]));
+    let refused = make(&outsider, content).await.expect_err("refused");
+    let plain = make(&outsider, None).await.expect_err("refused");
+    assert_eq!(refused.to_string(), plain.to_string());
+    assert!(matches!(refused, PageError::NotFound(_)), "{refused:?}");
+
+    // A member who may make it there: the embed names the page.
+    let content = sync
+        .new_page_content(
+            &t.dee,
+            workspace,
+            Location::Under(t.page),
+            document,
+            &embeds,
+        )
+        .await
+        .expect("content");
+    assert_eq!(title_lookups(&mut metrics), before + 1);
+    let made = content.as_ref().map(|content| kinds(&content.document));
+    assert_eq!(made, Some(vec![embed_of(roadmap, "Roadmap")]));
+    make(&t.dee, content).await.expect("made");
     sync.shutdown().await;
 }

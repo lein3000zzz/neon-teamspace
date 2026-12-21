@@ -22,7 +22,7 @@ use super::{
 };
 use crate::databases::events::{self, RowChange};
 use crate::history::record;
-use crate::notifications::mentions::{self, Mentions};
+use crate::notifications::mentions::{self, Kept, Mentions};
 use crate::notifications::notify::Notifier;
 use crate::standing::Standing;
 
@@ -131,6 +131,7 @@ impl PageService {
                 let mentions = Mentions {
                     page_id: page.id,
                     mentioned: &mentioned,
+                    kept: &Kept::Nobody,
                     document: &content.document,
                     at: now,
                 };
@@ -153,6 +154,35 @@ impl PageService {
             })
         })
         .await
+    }
+
+    /// Whether the principal may add a page at `location` in the workspace now, as
+    /// [`create_page`](Self::create_page) checks it, for work done for a page before it is
+    /// made that a refusal makes needless. A refusal is `false`, for `create_page` to give in
+    /// its own words; only a failure is an error.
+    pub async fn may_create(
+        &self,
+        principal: &Principal,
+        workspace_id: Uuid,
+        location: Location,
+    ) -> Result<bool, PageError> {
+        let mut conn = self.pool().acquire().await?;
+        let checked = async {
+            let standing = in_workspace(&mut conn, principal, workspace_id).await?;
+            let target = self
+                .target(&mut conn, principal, workspace_id, &standing, location)
+                .await?;
+            if target.depth >= MAX_DEPTH {
+                return Err(PageError::TooDeep);
+            }
+            Ok(())
+        }
+        .await;
+        match checked {
+            Ok(()) => Ok(true),
+            Err(error) if error.is_expected() => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// A page, with what the caller may do with it. One in the trash shows only to those

@@ -224,6 +224,21 @@ pub enum BlockKind {
         #[serde(default)]
         props: DatabaseProps,
     },
+    /// A callout: a box of one of Obsidian's kinds, with an optional title, which may fold
+    /// away. Its content is its text, and its children are inside it. Not one of BlockNote's:
+    /// the web app's editor adds it.
+    Callout {
+        #[serde(default)]
+        props: CalloutProps,
+        #[serde(default)]
+        content: Vec<Inline>,
+    },
+    /// Another page shown in this one, as a card. Not one of BlockNote's: the web app's
+    /// editor adds it.
+    Embed {
+        #[serde(default)]
+        props: EmbedProps,
+    },
 }
 
 impl BlockKind {
@@ -245,6 +260,8 @@ impl BlockKind {
             Self::Audio { .. } => "audio",
             Self::File { .. } => "file",
             Self::Database { .. } => "database",
+            Self::Callout { .. } => "callout",
+            Self::Embed { .. } => "embed",
         }
     }
 
@@ -257,7 +274,8 @@ impl BlockKind {
             | Self::NumberedListItem { content, .. }
             | Self::CheckListItem { content, .. }
             | Self::ToggleListItem { content, .. }
-            | Self::Quote { content, .. } => Some(content),
+            | Self::Quote { content, .. }
+            | Self::Callout { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -514,6 +532,143 @@ pub struct DatabaseProps {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_id: Option<String>,
 }
+
+/// The props of a callout: its kind, its title, empty when it shows its kind's name, and
+/// whether it folds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CalloutProps {
+    pub kind: CalloutKind,
+    pub title: String,
+    pub fold: CalloutFold,
+}
+
+/// The kind of a callout: Obsidian's callout types, each under its own name. Obsidian's other
+/// names for them, such as `tldr` for `abstract`, read as the kind they name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutKind {
+    #[default]
+    Note,
+    Abstract,
+    Info,
+    Todo,
+    Tip,
+    Success,
+    Question,
+    Warning,
+    Failure,
+    Danger,
+    Bug,
+    Example,
+    Quote,
+}
+
+impl CalloutKind {
+    /// Every kind, in Obsidian's order.
+    pub const ALL: [Self; 13] = [
+        Self::Note,
+        Self::Abstract,
+        Self::Info,
+        Self::Todo,
+        Self::Tip,
+        Self::Success,
+        Self::Question,
+        Self::Warning,
+        Self::Failure,
+        Self::Danger,
+        Self::Bug,
+        Self::Example,
+        Self::Quote,
+    ];
+
+    /// The kind's name, as in JSON, the Yjs document and markdown.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Abstract => "abstract",
+            Self::Info => "info",
+            Self::Todo => "todo",
+            Self::Tip => "tip",
+            Self::Success => "success",
+            Self::Question => "question",
+            Self::Warning => "warning",
+            Self::Failure => "failure",
+            Self::Danger => "danger",
+            Self::Bug => "bug",
+            Self::Example => "example",
+            Self::Quote => "quote",
+        }
+    }
+
+    /// The kind its name stands for, exactly as written: no other name, and no other case.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
+    /// The kind a callout type in markdown names, as Obsidian reads it: any case, and the
+    /// other names Obsidian gives a kind (`summary` and `tldr` for `abstract`, `hint` and
+    /// `important` for `tip`, `check` and `done` for `success`, `help` and `faq` for
+    /// `question`, `caution` and `attention` for `warning`, `fail` and `missing` for
+    /// `failure`, `error` for `danger`, `cite` for `quote`).
+    pub fn from_type(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        Self::parse(&name).or(match name.as_str() {
+            "summary" | "tldr" => Some(Self::Abstract),
+            "hint" | "important" => Some(Self::Tip),
+            "check" | "done" => Some(Self::Success),
+            "help" | "faq" => Some(Self::Question),
+            "caution" | "attention" => Some(Self::Warning),
+            "fail" | "missing" => Some(Self::Failure),
+            "error" => Some(Self::Danger),
+            "cite" => Some(Self::Quote),
+            _ => None,
+        })
+    }
+}
+
+/// Whether a callout folds: `none`, it does not; `open`, it folds and shows its content;
+/// `closed`, it folds and shows only its title.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutFold {
+    #[default]
+    None,
+    Open,
+    Closed,
+}
+
+impl CalloutFold {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "open" => Some(Self::Open),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// The props of an embed: the page it shows, by id, empty for a block not given one yet, and
+/// the page's title when it was embedded, which markdown shows; the editor shows the page's
+/// title now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmbedProps {
+    pub page_id: String,
+    pub title: String,
+}
+
+/// The background colour of highlighted text, which markdown writes as `==text==`.
+pub const HIGHLIGHT_COLOR: &str = "yellow";
 
 /// A run of inline content: styled text, a link around styled text, or a mention.
 ///

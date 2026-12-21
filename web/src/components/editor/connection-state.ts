@@ -19,13 +19,15 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "cl
  * - `readOnly`: a change came while the user may only view the page (4403);
  * - `tooLarge`: a change larger than the server takes at once, or that would
  *   make the page larger than it keeps (1009, 4413);
+ * - `outdated`: a release came since the page loaded, and its editor lacks
+ *   blocks the server has (4426); loading the page again brings them;
  * - `failed`: anything else that sending the same again would not cure, such
  *   as a message the server could not read.
  *
  * Changes the server did not take stay out of the page: the next connection
  * starts again from what the server holds.
  */
-export type ClosedBy = "signedOut" | "accessLost" | "readOnly" | "tooLarge" | "failed";
+export type ClosedBy = "signedOut" | "accessLost" | "readOnly" | "tooLarge" | "outdated" | "failed";
 
 export type Peer = Omit<Collaborator, "color">;
 

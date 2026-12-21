@@ -42,15 +42,24 @@ Each release on GitHub attaches its Compose archive, `neon-teamspace-compose-` a
 `.tar.gz`. It holds the Compose file, the example settings, the observability profile's
 Grafana files and the license, at the paths they have in the repository, so every command on
 this page works from the directory it is unpacked in. The Caddyfile is not in it: it is part
-of the web image, which checks it as it builds. Unpack the archive into a directory of its
-own, copy the example settings to `deployments/.env`, set the database's password in it, and
-start the stack:
+of the web image, which checks it as it builds. Download the archive into a directory of its
+own, unpack it and copy the example settings to `deployments/.env`:
 
 ```sh
 mkdir neon-teamspace && cd neon-teamspace
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.2/neon-teamspace-compose-0.2.2.tar.gz | tar -xz --strip-components=1
-cp deployments/.env.example deployments/.env
-openssl rand -hex 24       # a password: put it in deployments/.env as POSTGRES_PASSWORD
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.5/neon-teamspace-compose-0.2.5.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.5.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.5.tar.gz &&
+  cp deployments/.env.example deployments/.env
+```
+
+An archive that cannot be downloaded, such as one of a mistyped version, stops these commands
+at curl's error, before anything is unpacked. Once they have run, set `POSTGRES_PASSWORD` in
+`deployments/.env` to letters and digits, such as the output of `openssl rand -hex 24`;
+Postgres reads it once, as the first start creates its volume. Then pull the images and start
+the stack:
+
+```sh
 docker compose -f deployments/docker-compose.yml pull
 docker compose -f deployments/docker-compose.yml up -d
 ```
@@ -66,8 +75,8 @@ Neither the download nor the pull needs a GitHub account. The GitHub CLI, signed
 fetch the archive instead, for `tar` to unpack:
 
 ```sh
-gh release download v0.2.2 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz'
-tar -xzf neon-teamspace-compose-0.2.2.tar.gz --strip-components=1
+gh release download v0.2.5 --repo lein3000zzz/neon-teamspace --pattern 'neon-teamspace-compose-*.tar.gz'
+tar -xzf neon-teamspace-compose-0.2.5.tar.gz --strip-components=1
 ```
 
 In a clone, `docker-compose.build.yml` beside the Compose file builds both images from the
@@ -139,7 +148,7 @@ curl -s http://127.0.0.1:3000/api/v1/meta
 ```
 
 ```json
-{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.2"}
+{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.5"}
 ```
 
 ### `deployments/.env` and `deployments/server.env`
@@ -150,7 +159,7 @@ The settings are in two files beside the Compose file, both ignored by git. Comp
 | Variable | What it sets |
 |---|---|
 | `POSTGRES_PASSWORD` | The database's password. Required. Postgres reads it once, when its volume is created, so changing it later takes an `ALTER USER` in the database too. Letters and digits only, as it goes into the server's database URL. |
-| `NEON_VERSION` | The release of the published images to run, the same for each, when not the one the Compose file belongs to, which it runs unless set: a version such as `0.2.2`, a minor version such as `0.2`, or `latest`; [Upgrading](/docs/self-hosting/upgrading/#releases) says what each tag follows. Images built from the clone ignore it. |
+| `NEON_VERSION` | The release of the published images to run, the same for each, when not the one the Compose file belongs to, which it runs unless set: a version such as `0.2.5`, a minor version such as `0.2`, or `latest`; [Upgrading](/docs/self-hosting/upgrading/#releases) says what each tag follows. Images built from the clone ignore it. |
 | `NEON_DOMAIN` | The domain people reach the instance at; see [below](#a-domain-and-tls). Unset, Caddy serves plain HTTP. |
 | `NEON_HTTP_PORT`, `NEON_HTTPS_PORT` | Where the web container's ports 80 and 443 are published: a port, or an address and a port. `127.0.0.1:3000` and `127.0.0.1:3443` unless set, which only this machine reaches. |
 | `NEON_WEB_TRUSTED_PROXIES` | Address ranges, separated by spaces, of proxies in front of Caddy whose `X-Forwarded-For` it believes. None unless set. |
@@ -409,7 +418,7 @@ curl http://localhost:8080/api/v1/meta
 ```
 
 ```json
-{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.2"}
+{"product":"neon-teamspace","name":"Neon Teamspace","version":"0.2.5"}
 ```
 
 The name is the [`instance.name`](/docs/reference/settings/) setting. Everything else the

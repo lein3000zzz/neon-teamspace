@@ -14,7 +14,7 @@ the same features from the side of the people using them.
 | Passwords | argon2id PHC strings: `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`, a 16-byte salt and a 32-byte hash. |
 | Session tokens | SHA-256 of the token. |
 | API tokens | SHA-256 of the token, and its first 10 characters to show in lists. |
-| OAuth codes, access tokens and refresh tokens | SHA-256 of each. |
+| OAuth codes, access tokens and refresh tokens | SHA-256 of each; for a refresh token exchanged in the last 30 seconds, also the random seed the tokens it gave were made from with it, which makes nothing without that refresh token, forgotten by the hourly cleanup after. |
 | Invite codes | SHA-256 of the code in lowercase, and a copy sealed with the instance's key when one is configured. |
 | Workspace invite links | SHA-256 of the link's token, and a copy sealed with the instance's key when one is configured. |
 | Mailed links | SHA-256 of the link's token. |
@@ -26,7 +26,8 @@ the same features from the side of the people using them.
 
 Session tokens, API tokens, OAuth codes and tokens, made invite codes, invite links, mailed
 links, incoming webhooks' URL tokens and webhooks' signing secrets are 32 random bytes from a
-CSPRNG, written in base64url. A fast hash is enough for values that random, so they need no
+CSPRNG, written in base64url; the OAuth tokens a refresh gives are the HMAC-SHA256 of the
+refresh token spent under a seed of 32 such bytes, which is as random to anyone without it. A fast hash is enough for values that random, so they need no
 salt and no stretching. Someone who reads the database learns no token that works.
 
 ## Passwords
@@ -317,7 +318,15 @@ MCP clients and other programs connect through an OAuth 2.1 server, which
   refresh token used a second time ends its grant and every token of it, as one of the two
   uses was a copy. Spent refresh tokens are kept until they would have expired, to catch
   that, and each grant exchanges a few at a time, so that a client refreshing in a loop
-  keeps no more.
+  keeps no more. One grace stands beside it, for an answer lost on the way: within 30
+  seconds of a refresh token's exchange, the same client sending it again, while neither
+  token the exchange gave was used, is given those two again rather than have its grant
+  ended. A copy used by another client, after the 30 seconds, or once the new tokens were
+  used, ends the grant as before; within the grace, a thief holding the same client's
+  spent refresh token gets no more than the client got. The tokens given again are not kept:
+  their secrets come from the spent refresh token and a random seed kept beside its hash,
+  which makes nothing without the token and is forgotten by the hourly cleanup once the
+  grace passed, and an access token records its first use, which ends the grace.
 - **Every use is checked.** An access token stands for its grant's person or agent,
   reaching no more than what it was given that its grant still has, with no more scopes
   than the grant has now, and in each workspace no more than its person's live role there.
@@ -468,9 +477,11 @@ what it is sent for 30 seconds, and with it what its answer held in memory, so a
 stops reading a large answer, an export or a page's markdown, does not keep it there. A
 client that reads, however slowly, is never cut off, so each has at most 8 answers of 256 KiB
 or more built in memory on their way at once: one more is refused with `503 busy` and a
-`Retry-After`, and its answer dropped. A client is the person a request authenticated as,
-their agents with them, or else the source it came from. Answers streamed as they are made,
-files and exports, hold little at once and are not counted.
+`Retry-After`, and its answer dropped. An edit of a page's markdown, whose answer holds the
+page, takes its turn before it is made, so one refused was not made and is safe to send
+again. A client is the person a request authenticated as, their agents with them, or else
+the source it came from. Answers streamed as they are made, files and exports, hold little
+at once and are not counted.
 
 A zip is read in memory, as uploaded, and none of its files is ever written to disk. Before
 the server parses a zip's directory, it counts the entries the zip says it lists, taking the

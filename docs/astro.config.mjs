@@ -152,6 +152,7 @@ export default defineConfig({
             'reference/settings',
             'reference/permissions',
             'reference/databases',
+            'reference/markdown',
             apiReference,
           ],
         },

@@ -4,6 +4,7 @@ import { messagePermissionDenied } from "y-protocols/auth";
 import { applyAwarenessUpdate, modifyAwarenessUpdate } from "y-protocols/awareness";
 import { messageAuth, messageAwareness, WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
+import { reloadPage } from "@/lib/reload";
 import {
   STARTING,
   type ClosedBy,
@@ -12,6 +13,7 @@ import {
   type Peer,
 } from "./connection-state";
 import { cleanState, collaboratorOf } from "./cursor";
+import { EDITOR_SCHEMA } from "./custom-blocks";
 
 /**
  * The XmlFragment of a page's Yjs document that holds its blocks. The server's
@@ -67,9 +69,11 @@ export function syncServer(location: Pick<Location, "protocol" | "host">): strin
  * closed. It stops where sending the same again would be refused the same
  * way: a change too large (1009, 4413), a session that ended (4401), access
  * taken away (4403, 4404), and a message it could not read (1003, 1007, and
- * the rest of 4400 to 4499, as y-websocket has those). Everything else passes,
- * such as a restart (1012), too many connections (1013) or an update that
- * needs changes the server lacks (4422), which the next sync brings.
+ * the rest of 4400 to 4499, as y-websocket has those), and when this editor is
+ * older than the server's (4426), which loading the page again cures.
+ * Everything else passes, such as a restart (1012), too many connections
+ * (1013) or an update that needs changes the server lacks (4422), which the
+ * next sync brings.
  */
 export function afterClose(code: number): "again" | "later" | ClosedBy {
   switch (code) {
@@ -82,6 +86,8 @@ export function afterClose(code: number): "again" | "later" | ClosedBy {
     case 1009:
     case 4413:
       return "tooLarge";
+    case 4426:
+      return "outdated";
     case 4408:
     case 4429:
       return "later";
@@ -91,6 +97,38 @@ export function afterClose(code: number): "again" | "later" | ClosedBy {
     default:
       return code >= 4400 && code < 4500 && code !== 4422 ? "failed" : "again";
   }
+}
+
+/**
+ * Where the time the page last loaded again for the server's editor is kept,
+ * for this tab, so that it does so once in a while at most: a page that still
+ * came with the older editor says so instead of loading again and again.
+ */
+const RELOADED_KEY = "neon.editor-reloaded";
+const RELOAD_EVERY_MS = 60 * 1000;
+
+/**
+ * Loads the page again, for the editor the server has, unless it did so a
+ * moment ago; says whether it did.
+ */
+function reloadForEditor(): boolean {
+  const now = Date.now();
+  let last = 0;
+  try {
+    last = Number(sessionStorage.getItem(RELOADED_KEY) ?? 0);
+  } catch {
+    // No storage: load again all the same, as a page that cannot keep the time.
+  }
+  if (now - last < RELOAD_EVERY_MS) {
+    return false;
+  }
+  try {
+    sessionStorage.setItem(RELOADED_KEY, String(now));
+  } catch {
+    // As above.
+  }
+  reloadPage();
+  return true;
 }
 
 export type SyncSession = { doc: Y.Doc; provider: WebsocketProvider };
@@ -118,7 +156,7 @@ function syncSource(
       const doc = new Y.Doc();
       const provider = new WebsocketProvider(syncServer(window.location), pageId, doc, {
         disableBc: true,
-        params: { comments: "true" },
+        params: { comments: "true", schema: String(EDITOR_SCHEMA) },
         shouldReconnect: (event) => afterClose(event.code) === "again",
       });
       const session = { doc, provider };
@@ -165,6 +203,10 @@ function syncSource(
             Math.min(FIRST_PAUSE_MS * 2 ** pauses, LONGEST_PAUSE_MS),
           );
           pauses += 1;
+          return;
+        }
+        // A release came with blocks this editor lacks: the page loads again for them.
+        if (next === "outdated" && reloadForEditor()) {
           return;
         }
         publish({ status: "closed", closedBy: next, access: null });

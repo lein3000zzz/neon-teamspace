@@ -170,7 +170,9 @@ pub struct Page {
     /// Who changed it last, its content included.
     pub last_edited_by: Option<Uuid>,
     pub created_at: OffsetDateTime,
-    /// When its title, icon, cover, style or place last changed.
+    /// When its title, icon, cover or style last changed, or it moved, and for a row its
+    /// values, for a database its properties and views; not with a trash, a restore, a move
+    /// of a page above it, or fresh positions given to its siblings.
     pub updated_at: OffsetDateTime,
     /// When its content last changed.
     pub content_updated_at: OffsetDateTime,

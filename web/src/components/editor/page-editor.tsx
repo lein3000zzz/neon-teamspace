@@ -18,8 +18,10 @@ import {
   getFormattingToolbarItems,
   LinkToolbarController,
   SuggestionMenuController,
+  useBlockNoteEditor,
   useComponentsContext,
   useCreateBlockNote,
+  useEditorState,
   useExtension,
   useExtensionState,
   type DefaultReactSuggestionItem,
@@ -27,7 +29,17 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { Database, FileText, MessageSquarePlus, Rows3, Table2, X } from "lucide-react";
+import {
+  Database,
+  FileText,
+  Highlighter,
+  MessageSquarePlus,
+  PanelTop,
+  Rows3,
+  StickyNote,
+  Table2,
+  X,
+} from "lucide-react";
 import type { Transaction } from "prosemirror-state";
 import {
   useCallback,
@@ -74,6 +86,7 @@ import { MobileToolbar } from "./mobile-toolbar";
 import { FileDownloadApart, LinkToolbarApart, openClickedLink } from "./open-apart";
 import { pasteFits } from "./paste";
 import { schema } from "./schema";
+import { highlighted, toggleHighlight, type Editor } from "./toolbar-actions";
 
 const copy = strings.pages.editor;
 
@@ -461,7 +474,26 @@ function LiveEditor({
   );
   const slashItems = useCallback(
     async (query: string) => {
-      const items = getDefaultReactSlashMenuItems(asSchemaless(editor));
+      const items = withAfter(getDefaultReactSlashMenuItems(asSchemaless(editor)), "blockquote", [
+        {
+          title: copy.slashCallout.title,
+          subtext: copy.slashCallout.subtext,
+          aliases: ["callout", "admonition", "note", "tip", "warning", "info"],
+          icon: <StickyNote aria-hidden size={18} />,
+          onItemClick: () => {
+            insertOrUpdateBlockForSlashMenu(editor, { type: "callout" });
+          },
+        },
+        {
+          title: copy.slashEmbed.title,
+          subtext: copy.slashEmbed.subtext,
+          aliases: ["embed", "page", "transclude", "card"],
+          icon: <PanelTop aria-hidden size={18} />,
+          onItemClick: () => {
+            insertOrUpdateBlockForSlashMenu(editor, { type: "embed" });
+          },
+        },
+      ]);
       if (!holdsDatabases) {
         return filterSuggestionItems(items, query);
       }
@@ -609,14 +641,18 @@ function PageKindGlyph({ kind }: { kind: PageKind }) {
 
 /**
  * BlockNote's formatting toolbar, its download button opening files in a tab
- * cut off from this one, and last the button to start a thread on the text
- * selected.
+ * cut off from this one, the button that highlights text after its style
+ * buttons, and last the button to start a thread on the text selected.
  */
 function ToolbarWithComment(props: FormattingToolbarProps) {
   const Components = useComponentsContext();
   const page = useEditorPage();
-  const items = getFormattingToolbarItems(props.blockTypeSelectItems).map((item) =>
-    item.key === "fileDownloadButton" ? <FileDownloadApart key={item.key} /> : item,
+  const items = getFormattingToolbarItems(props.blockTypeSelectItems).flatMap((item) =>
+    item.key === "fileDownloadButton"
+      ? [<FileDownloadApart key={item.key} />]
+      : item.key === "strikeStyleButton"
+        ? [item, <HighlightButton key="highlightButton" />]
+        : [item],
   );
   return (
     <FormattingToolbar {...props}>
@@ -631,6 +667,57 @@ function ToolbarWithComment(props: FormattingToolbarProps) {
       )}
     </FormattingToolbar>
   );
+}
+
+/**
+ * The toolbar's button that highlights the text selected, as `==text==` in
+ * markdown, or takes its highlight off; pressed while it is highlighted.
+ */
+function HighlightButton() {
+  const Components = useComponentsContext();
+  const editor = useBlockNoteEditor() as unknown as Editor;
+  const state = useEditorState({
+    editor,
+    selector: ({ editor: current }) =>
+      current.isEditable ? highlighted(current as Editor) : undefined,
+  });
+  if (Components === undefined || state === undefined) {
+    return null;
+  }
+  const label = copy.toolbar.marks.highlight;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label={label}
+      mainTooltip={label}
+      isSelected={state}
+      icon={<Highlighter aria-hidden size={18} />}
+      onClick={() => {
+        editor.focus();
+        toggleHighlight(editor);
+      }}
+    />
+  );
+}
+
+/**
+ * The slash menu's items with `added` after the one whose aliases hold
+ * `alias`, in its group, or last when there is none such.
+ */
+function withAfter(
+  items: DefaultReactSuggestionItem[],
+  alias: string,
+  added: (Omit<DefaultReactSuggestionItem, "group"> & { icon: ReactNode })[],
+): DefaultReactSuggestionItem[] {
+  const at = items.findIndex((item) => item.aliases?.includes(alias));
+  const group = items[at]?.group;
+  const placed = added.map(
+    (item) =>
+      ({ ...item, ...(group === undefined ? {} : { group }) }) as DefaultReactSuggestionItem,
+  );
+  return at < 0
+    ? [...items, ...placed]
+    : [...items.slice(0, at + 1), ...placed, ...items.slice(at + 1)];
 }
 
 /**

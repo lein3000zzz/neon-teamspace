@@ -1,7 +1,8 @@
 //! The hourly cleanup of invitations and invite links past their retention, of webhooks'
 //! secrets rotated out once they stop holding, of pages in the trash past theirs, and of
-//! the versions of pages the history no longer keeps, and of attachments no page or version
-//! shows past their grace, with the blobs of files deleted.
+//! the versions of pages the history no longer keeps, of attachments no page or version
+//! shows past their grace, with the blobs of files deleted, and of the keys clients named
+//! their requests by, past their day.
 
 use std::time::Duration;
 
@@ -55,8 +56,9 @@ impl WorkspaceService {
 /// The running cleanup: once at start, then every interval until stopped. Each run removes
 /// ended invitations and links, purges the pages' trash, thins out pages' versions, then
 /// cleans up attachments, after the trash and the versions so the files of pages purged and
-/// of versions thinned out go in the same run; one failing does not keep the others from
-/// running, and the run's failure names every step that failed.
+/// of versions thinned out go in the same run, and deletes the expired keys of clients'
+/// requests; one failing does not keep the others from running, and the run's failure
+/// names every step that failed.
 #[must_use = "dropping the handle leaves the task running with no way to stop it"]
 pub struct Cleanup(Periodic);
 
@@ -78,11 +80,13 @@ impl Cleanup {
                 let trash = pages.purge_trash().await.map_err(|e| e.to_string());
                 let versions = history.thin().await.map_err(|e| e.to_string());
                 let files = attachments.cleanup().await.map_err(|e| e.to_string());
+                let client_refs = pages.forget_client_refs().await.map_err(|e| e.to_string());
                 outcome([
                     ("invitations", invitations.err()),
                     ("trash", trash.err()),
                     ("versions", versions.err()),
                     ("files", files.err()),
+                    ("client refs", client_refs.err()),
                 ])
             }
         }))

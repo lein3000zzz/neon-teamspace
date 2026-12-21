@@ -38,7 +38,7 @@ use super::protocol::{self, encode};
 use super::writers::Writers;
 use super::{CloseReason, Inner, LIVE_DOCUMENTS, MESSAGES};
 use crate::history::record;
-use crate::notifications::mentions::{self, Mentions, mentioned_user};
+use crate::notifications::mentions::{self, Kept, Mentions, mentioned_user};
 use crate::notifications::notify::Notifier;
 
 /// What the server tells a connection that may no longer edit, in y-protocols' auth
@@ -132,13 +132,17 @@ impl From<neon_blocks::AppendRefused> for AppendError {
 }
 
 /// What a live document made of an edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Made {
     /// What each part did, in order.
     pub(crate) applied: Vec<Applied>,
     /// The document's revision once they were made, when they were made on the revision
-    /// the edit was based on: then it is that one and these parts alone.
+    /// the edit was based on, or merged a copy: then it is that one and these parts alone,
+    /// or what `document` shows.
     pub(crate) revision: Option<String>,
+    /// The document's blocks once they were made, before any other change: what reading
+    /// it then would have shown.
+    pub(crate) document: neon_blocks::Document,
 }
 
 /// Why a live document made none of an edit's parts.
@@ -265,7 +269,8 @@ struct Document {
     idle_since: Option<Instant>,
     /// The page was deleted: the document closes.
     gone: bool,
-    /// Whom the text mentions, as the latest snapshot has it.
+    /// Whom the text mentions, as the latest snapshot recorded it, those it kept while their
+    /// block did not read included.
     mentions: HashSet<Uuid>,
     /// When the document will have gone [`Limits::mention_settle`](super::Limits) without a
     /// change, to look at its mentions then.
@@ -611,7 +616,11 @@ impl Document {
     /// refused before they are made. With `base`,
     /// the revision the edit's author read, an edit that may remove blocks is refused once
     /// the document is at another revision, and one made on that revision tells the one it
-    /// leaves.
+    /// leaves. As an append is, the change is logged at once rather than after the usual
+    /// pause, so what the caller hears was made, or keeps as made with a `client_ref`,
+    /// outlives the server stopping; when the database fails then, it stays in memory and
+    /// is logged again later, as every edit is. Refused too when the page turns out to be
+    /// gone as it is logged.
     async fn edit(
         &mut self,
         author: Uuid,
@@ -662,6 +671,10 @@ impl Document {
                 .broadcast(Room::Page(self.page_id), message, None);
             self.writers.add(&before, &after, Some(author));
             self.queue(changed, author);
+            self.flush().await;
+            if self.gone {
+                return Err(Unedited::Gone);
+            }
         }
         if let Err(refused) = &made {
             error!(
@@ -674,9 +687,19 @@ impl Document {
             self.idle_since = Some(Instant::now());
         }
         let applied = made?;
+        let document = self
+            .inner
+            .write(|| {
+                let txn = self.awareness.doc().transact();
+                neon_blocks::read_lenient(&txn, &self.fragment).document
+            })
+            .await;
+        // A merge tells the revision it left, which its next merge is based on.
+        let merged = edits.iter().any(|edit| matches!(edit, Edit::Merge(_)));
         Ok(Made {
-            revision: on_base.then(|| self.revision()),
+            revision: (on_base || merged).then(|| super::revision(&document)),
             applied,
+            document,
         })
     }
 
@@ -723,8 +746,15 @@ impl Document {
 
     /// The document's revision now, as reading it gives it.
     fn revision(&self) -> String {
+        super::revision_of_markdown(&self.markdown())
+    }
+
+    /// The document's markdown with ids now, as reading it gives it.
+    fn markdown(&self) -> String {
         let txn = self.awareness.doc().transact();
-        super::revision(&neon_blocks::read_lenient(&txn, &self.fragment).document)
+        neon_blocks::markdown::to_markdown_with_ids(
+            &neon_blocks::read_lenient(&txn, &self.fragment).document,
+        )
     }
 
     /// How many bytes the document may grow by before it is larger than the server keeps.
@@ -1169,17 +1199,13 @@ impl Document {
 
     /// Looks at the document's mentions once it has settled: when it mentions someone the
     /// latest snapshot does not, it is saved as one now, which tells them, rather than when
-    /// enough changes come or it unloads.
+    /// enough changes come or it unloads. They are those of the blocks that read, as a
+    /// snapshot records them.
     async fn settle(&mut self) {
         self.settle_at = None;
         let now = {
             let txn = self.awareness.doc().transact();
-            neon_blocks::read(&txn, &self.fragment)
-                .ok()
-                .map(|document| mentioned_users(&document))
-        };
-        let Some(now) = now else {
-            return;
+            mentioned_users(&neon_blocks::read_lenient(&txn, &self.fragment).document)
         };
         if !now.is_subset(&self.mentions) && self.storage.needs_snapshot() {
             debug!(
@@ -1209,46 +1235,63 @@ impl Document {
     /// wrote their mention. The mentions are recorded in a savepoint of their own: should that fail,
     /// which is logged, the snapshot is saved without them. Returns whether it was saved. A
     /// failure is logged, and the updates stay.
+    ///
+    /// A document that does not read whole, such as one holding a block of a type this
+    /// server does not know, is recorded as a lenient read gives it, as search reindexes it:
+    /// the text, the mentions and the version are those of the blocks that read. Its files
+    /// are those, and every file the rest names besides, which a newer editor may show still.
+    /// A mention in the rest tells nobody until it reads. Someone recorded before stays
+    /// recorded while a mention anywhere in the document may name them, as [`Kept::named`]
+    /// says, so nobody is told again when their block reads again.
     async fn compact(&mut self) -> bool {
         let guard = self.inner.red.start("compact");
         // The whole document read as blocks and encoded: off the async threads.
         let read = || {
             let txn = self.awareness.doc().transact();
-            let (text, files, document, mentioned) = match neon_blocks::read(&txn, &self.fragment) {
-                Ok(document) => (
-                    Some(document.plain_text()),
-                    Some(crate::attachments::shown_files(&document)),
-                    document,
-                    neon_blocks::mention_items(&txn, &self.fragment)
+            let (document, files, mentioned, kept) = match neon_blocks::read(&txn, &self.fragment) {
+                Ok(document) => {
+                    let files = crate::attachments::shown_files(&document);
+                    let mentioned = neon_blocks::mention_items(&txn, &self.fragment)
                         .ok()
-                        .map(|items| self.credited(items)),
-                ),
+                        .map(|items| self.credited(items));
+                    (document, files, mentioned, Kept::Nobody)
+                }
                 Err(error) => {
+                    let lenient = neon_blocks::read_lenient(&txn, &self.fragment);
                     // Its structure, never its content.
                     warn!(
                         %error,
-                        "the document does not read as blocks; its search text and files stay"
+                        blocks = lenient.dropped,
+                        "the document does not read as blocks; its text, files and mentions \
+                         are those of a lenient read, which leaves those blocks out, and the \
+                         files they name and the mentions recorded of them are kept"
                     );
-                    (
-                        None,
-                        None,
-                        neon_blocks::read_lenient(&txn, &self.fragment).document,
-                        None,
-                    )
+                    let named = neon_blocks::attribute_strings(&txn, &self.fragment);
+                    let files = crate::attachments::shown_or_named_files(&lenient.document, &named);
+                    let items = neon_blocks::mention_items_lenient(&txn, &self.fragment);
+                    // Whom the whole document may still mention, in the blocks left out too.
+                    let targets = neon_blocks::mention_targets(&txn, &self.fragment);
+                    let kept = Kept::named(targets.as_deref());
+                    (lenient.document, files, Some(self.credited(items)), kept)
                 }
             };
             (
                 txn.encode_state_as_update_v1(&StateVector::default()),
                 txn.state_vector().encode_v1(),
-                text,
+                document.plain_text(),
                 files,
                 document,
                 mentioned,
+                kept,
             )
         };
-        let (state, state_vector, text, files, document, mentioned) = self.inner.write(read).await;
+        let (state, state_vector, text, files, document, mentioned, kept) =
+            self.inner.write(read).await;
         let page_id = self.page_id;
-        let last_seq = self.storage.last_seq;
+        let logged_seq = self.storage.last_seq;
+        // Updates not logged yet go into the snapshot all the same, under a number of their
+        // own, so the page's content_seq still moves on.
+        let unlogged = !self.storage.pending.is_empty();
         let edited = self.storage.edited;
         let at = self.inner.clock.now();
         let authors: Vec<Uuid> = self.storage.authors.iter().copied().collect();
@@ -1258,6 +1301,11 @@ impl Document {
         let pages = &self.inner.pages;
         let saved = async {
             let mut tx = pool.begin().await?;
+            let last_seq = if unlogged {
+                documents::next_seq(&mut *tx).await?
+            } else {
+                logged_seq
+            };
             documents::save_snapshot(
                 &mut *tx,
                 page_id,
@@ -1270,10 +1318,8 @@ impl Document {
             )
             .await?;
             let deleted = documents::delete_updates_through(&mut *tx, page_id, last_seq).await?;
-            documents::set_content(&mut *tx, page_id, text.as_deref(), edited).await?;
-            if let Some(files) = &files {
-                neon_store::files::set_page_refs(&mut *tx, page_id, files).await?;
-            }
+            documents::set_content(&mut *tx, page_id, Some(&text), edited).await?;
+            neon_store::files::set_page_refs(&mut *tx, page_id, &files).await?;
             let versioned = record::record(
                 &mut tx,
                 record::Snapshot {
@@ -1295,6 +1341,7 @@ impl Document {
                 let mentions = Mentions {
                     page_id,
                     mentioned,
+                    kept: &kept,
                     document: &document,
                     at,
                 };
@@ -1311,13 +1358,14 @@ impl Document {
                 }
             }
             tx.commit().await?;
-            Ok::<_, sqlx::Error>((deleted, versioned, recorded))
+            Ok::<_, sqlx::Error>((deleted, versioned, recorded, last_seq))
         }
         .instrument(info_span!("sync compact", bytes = state.len()))
         .await;
         match saved {
-            Ok((deleted, versioned, recorded)) => {
+            Ok((deleted, versioned, recorded, last_seq)) => {
                 guard.ok();
+                self.storage.last_seq = last_seq;
                 info!(
                     bytes = state.len(),
                     updates = deleted,
@@ -1327,7 +1375,12 @@ impl Document {
                 self.storage.compacted(state.len());
                 self.writers.clear();
                 if let (Some(mentioned), Some(notifier)) = (mentioned, recorded) {
-                    self.mentions = mentioned.into_iter().map(|mention| mention.user).collect();
+                    // What it asked to record: whom the text mentions and whom it kept.
+                    // Those without an account stay among them, though not recorded, so
+                    // their mention does not save the document early again.
+                    self.mentions.retain(|user| kept.keeps(*user));
+                    self.mentions
+                        .extend(mentioned.into_iter().map(|mention| mention.user));
                     notifier.tell();
                 }
                 true

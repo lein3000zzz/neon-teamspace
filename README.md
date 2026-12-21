@@ -47,13 +47,15 @@ you control, with an optional third that updates it from the admin settings. The
 ## Quick start
 
 You need Docker Engine 25 or later with Compose 2.24.4 or later. Download a release's Compose
-archive into a directory of its own, and copy the example settings:
+archive into a directory of its own, unpack it, and copy the example settings:
 
 ```sh
 mkdir neon-teamspace && cd neon-teamspace
-curl -fsSL https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.2/neon-teamspace-compose-0.2.2.tar.gz | tar -xz --strip-components=1
-cp deployments/.env.example deployments/.env
-cp deployments/server.env.example deployments/server.env
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.5/neon-teamspace-compose-0.2.5.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.5.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.5.tar.gz &&
+  cp deployments/.env.example deployments/.env &&
+  cp deployments/server.env.example deployments/server.env
 ```
 
 In `deployments/.env`, set `POSTGRES_PASSWORD` to letters and digits, such as the output of
