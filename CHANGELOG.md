@@ -61,6 +61,11 @@ next one's section may say `Unreleased` instead of a date.
 - A web address that someone else wrote, or whose link someone took off, could become a link
   in the editor of another person who had the page open, which then wrote the link into the
   page for everyone. Only an address typed in one's own editor becomes a link now.
+- A to-do of a page someone opened could not be ticked, as its checkbox was drawn while the
+  editor waited for the page and stayed disabled, until someone else ticked it or the page
+  was opened again; nor did an open toggle without blocks under it offer to add one. The
+  other way, a to-do of a page that turned read-only still ticked on screen, though nothing
+  was saved. These blocks are drawn again now as the editor starts or stops taking input.
 
 ## 0.2.5 - 2026-12-21
 

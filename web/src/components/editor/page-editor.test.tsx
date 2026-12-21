@@ -539,6 +539,30 @@ describe("the live editor", () => {
     expect(reloadPage).toHaveBeenCalledTimes(2);
   });
 
+  it("ticks a to-do the page came with once it takes input, and no longer once read-only", async () => {
+    fakeWorkspaces();
+    fakePages();
+    const sync = fakeSync();
+    const blocks = new Y.XmlElement("blockGroup");
+    sync.doc.getXmlFragment(FRAGMENT).insert(0, [blocks]);
+    blocks.insert(0, [checkListItem("block-1", "Buy milk")]);
+    const { user } = renderApp(PATH);
+    const editor = await content();
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+    await waitFor(() => expect(editor).toHaveTextContent("Buy milk"));
+    // The to-do was drawn while the editor waited for the page, taking no input.
+    const box = () => within(editor).getByRole("checkbox");
+
+    await waitFor(() => expect(box()).toBeEnabled());
+    await user.click(box());
+    await waitFor(() => expect(blockAttribute(blocks, 0, "checked")).toBe(true));
+    expect(box()).toBeChecked();
+
+    sync.send(authMessage("read-only"));
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "false"));
+    await waitFor(() => expect(box()).toBeDisabled());
+  });
+
   it("is read-only for someone who only views the page", async () => {
     fakeWorkspaces({ role: "member" });
     fakePages({
@@ -730,6 +754,16 @@ function paragraph(id: string, text: string): Y.XmlElement {
   const container = new Y.XmlElement("blockContainer");
   container.setAttribute("id", id);
   container.insert(0, [inline]);
+  return container;
+}
+
+/** A check list item not checked, with its text, in the structure BlockNote keeps blocks in. */
+function checkListItem(id: string, text: string): Y.XmlElement {
+  const element = new Y.XmlElement("checkListItem");
+  element.insert(0, [new Y.XmlText(text)]);
+  const container = new Y.XmlElement("blockContainer");
+  container.setAttribute("id", id);
+  container.insert(0, [element]);
   return container;
 }
 

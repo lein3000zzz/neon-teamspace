@@ -85,6 +85,7 @@ import { formattingToolbarOptions, suggestionMenuOptions } from "./floating";
 import { MobileToolbar } from "./mobile-toolbar";
 import { FileDownloadApart, LinkToolbarApart, openClickedLink } from "./open-apart";
 import { pasteFits } from "./paste";
+import { redrawBlocks } from "./redraw";
 import { schema } from "./schema";
 import { highlighted, toggleHighlight, type Editor } from "./toolbar-actions";
 
@@ -308,6 +309,17 @@ function LiveEditor({
   // lock in place. Taken before the first paint, so nothing is typed before the document
   // came.
   useLayoutEffect(() => (editable ? undefined : editor.acquireEditingLock()), [editor, editable]);
+
+  // The page's blocks are drawn as the document comes, while the lock is held, and some of
+  // BlockNote's read only then whether the editor takes input: a to-do's checkbox stayed
+  // disabled once the page took input. They are drawn again whenever that changes.
+  const drawnEditable = useRef(editable);
+  useEffect(() => {
+    if (drawnEditable.current !== editable) {
+      drawnEditable.current = editable;
+      redrawBlocks(editor.prosemirrorView);
+    }
+  }, [editor, editable]);
 
   useEffect(() => {
     editorRef.current = editor;

@@ -217,7 +217,11 @@ document, to the `XmlFragment` named `document-store` that
   editing lock, BlockNote's `acquireEditingLock`, released once it may, as a change to the
   view's `editable` prop mounts it afresh. React's strict mode mounts it twice in
   development, where undo is lost for that reason. An editor that takes no input is a
-  `document` to assistive technology, and one that does a `textbox`.
+  `document` to assistive technology, and one that does a `textbox`. Some of BlockNote's
+  blocks drawn outside React read whether the editor takes input only as they are drawn,
+  such as a to-do's checkbox, which is disabled while it does not, and the page's blocks are
+  drawn while the lock is held. So as the editor starts or stops taking input, its view is
+  given its node views anew, in new functions, and draws every block again (`redraw.ts`).
 
 The page's comments live beside the editor (`web/src/components/comments/`), read from
 `GET /api/v1/pages/{id}/comments` a part at a time: every part of the open threads, so each
