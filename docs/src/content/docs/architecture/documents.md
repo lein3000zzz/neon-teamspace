@@ -361,7 +361,7 @@ Markdown cannot hold everything a page can. Writing drops:
   string's first word is the language;
 - tables' column widths, header columns, spans and cell colours, and a table without a header
   row, which comes back with its first row as the header;
-- images' and videos' preview widths, and whether a file shows a preview;
+- images' and videos' preview widths;
 - a numbered list item that restarts at 1 right after another numbered list;
 - whitespace at the edges of bold, italic, strikethrough and highlighted text, which moves
   outside the style.

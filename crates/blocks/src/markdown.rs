@@ -154,7 +154,7 @@
 //! - The nesting of children under blocks other than list items and toggles.
 //! - Tables' column widths, header columns, spans and cell colours, and a table without a
 //!   header row, which comes back with its first row as the header.
-//! - Images' and videos' preview widths and whether files show a preview.
+//! - Images' and videos' preview widths.
 //! - A numbered list item that restarts at 1 right after another numbered list.
 //! - Whitespace at the edges of bold, italic, strikethrough and highlighted text, which is
 //!   written outside the style.
