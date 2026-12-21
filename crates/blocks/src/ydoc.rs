@@ -259,43 +259,175 @@ pub fn mention_items<T: ReadTxn>(
     txn: &T,
     fragment: &XmlFragmentRef,
 ) -> Result<Vec<MentionItem>, ReadError> {
-    fn walk<T: ReadTxn>(
-        txn: &T,
-        children: impl Iterator<Item = XmlOut>,
-        block_id: Option<&str>,
-        found: &mut Vec<MentionItem>,
-    ) -> Result<(), ReadError> {
-        for child in children {
-            let XmlOut::Element(element) = child else {
+    let mut found = Vec::new();
+    find_mentions(txn, fragment.children(txn), None, &mut found)?;
+    Ok(found)
+}
+
+/// The mentions of the blocks [`read_lenient`] reads, as [`mention_items`] lists them, in
+/// the order [`Document::mentions`] lists those of the document it reads: a block that does
+/// not read is left out with the blocks under it, and so are their mentions.
+pub fn mention_items_lenient<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> Vec<MentionItem> {
+    fn blocks<T: ReadTxn>(txn: &T, group: &XmlElementRef, found: &mut Vec<MentionItem>) {
+        for child in group.children(txn) {
+            let XmlOut::Element(container) = child else {
                 continue;
             };
-            match element.tag().as_ref() {
-                MENTION => {
-                    let branch: &yrs::branch::Branch = element.as_ref();
-                    found.push(MentionItem {
-                        block_id: block_id.map(str::to_owned),
-                        mention: read_mention(txn, &element)?,
-                        id: match branch.id() {
-                            yrs::BranchID::Nested(id) => Some(id),
-                            yrs::BranchID::Root(_) => None,
-                        },
-                    });
-                }
-                BLOCK_CONTAINER => {
-                    let id = match element.get_attribute(txn, "id") {
-                        Some(Out::Any(Any::String(id))) => Some(id.to_string()),
-                        _ => None,
-                    };
-                    walk(txn, element.children(txn), id.as_deref(), found)?;
-                }
-                _ => walk(txn, element.children(txn), block_id, found)?,
+            if container.tag().as_ref() != BLOCK_CONTAINER {
+                continue;
+            }
+            let Ok(own) = read_own(txn, &container) else {
+                continue;
+            };
+            // The document lists the mentions of text alone. The block read, so did they.
+            let text =
+                own.kind.inline_content().is_some() || matches!(own.kind, BlockKind::Table { .. });
+            let mut mine = Vec::new();
+            if text
+                && find_mentions(txn, own.content.children(txn), own.id.as_deref(), &mut mine)
+                    .is_ok()
+            {
+                found.append(&mut mine);
+            }
+            if let Some(nested) = &own.children {
+                blocks(txn, nested, found);
             }
         }
-        Ok(())
     }
     let mut found = Vec::new();
-    walk(txn, fragment.children(txn), None, &mut found)?;
-    Ok(found)
+    if let Some(XmlOut::Element(group)) = fragment.first_child()
+        && group.tag().as_ref() == BLOCK_GROUP
+    {
+        blocks(txn, &group, &mut found);
+    }
+    found
+}
+
+/// Whom a mention of a fragment may name, as [`mention_targets`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionTarget {
+    /// A mention that reads, as [`mention_items`] reads it.
+    Read(Mention),
+    /// The target of a mention that does not read itself, such as one whose kind or label a
+    /// newer editor changed: whatever its kind, it names whom that target does, if anyone.
+    Unread(String),
+}
+
+/// Whom every mention of a fragment may name, in its blocks that read and those that do
+/// not, in no particular order: a mention that reads as itself, and of one that does not,
+/// its target. `None` when a mention that does not read has no target, or one that is not a
+/// string, as it may then name anyone.
+pub fn mention_targets<T: ReadTxn>(
+    txn: &T,
+    fragment: &XmlFragmentRef,
+) -> Option<Vec<MentionTarget>> {
+    let mut found = Vec::new();
+    // A stack rather than recursion: the elements a read does not know nest as deep as a
+    // client made them.
+    let mut nodes: Vec<XmlOut> = fragment.children(txn).collect();
+    while let Some(node) = nodes.pop() {
+        match node {
+            XmlOut::Element(element) if element.tag().as_ref() == MENTION => {
+                found.push(match read_mention(txn, &element) {
+                    Ok(mention) => MentionTarget::Read(mention),
+                    Err(_) => match element.get_attribute(txn, "target") {
+                        Some(Out::Any(Any::String(target))) => {
+                            MentionTarget::Unread(target.to_string())
+                        }
+                        _ => return None,
+                    },
+                });
+            }
+            XmlOut::Element(element) => nodes.extend(element.children(txn)),
+            XmlOut::Fragment(nested) => nodes.extend(nested.children(txn)),
+            XmlOut::Text(_) => {}
+        }
+    }
+    Some(found)
+}
+
+/// Every string held in the attributes of a fragment's elements and the marks of its text,
+/// nested values included, in no particular order, whether their blocks read or not. A
+/// block [`read`] does not know keeps its props there too, so what it names, such as the
+/// path of a file it shows, is among them.
+pub fn attribute_strings<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> Vec<String> {
+    let mut found = Vec::new();
+    // Stacks rather than recursion: the elements a read does not know nest as deep as
+    // a client made them.
+    let mut nodes: Vec<XmlOut> = fragment.children(txn).collect();
+    let mut values: Vec<Any> = Vec::new();
+    while let Some(node) = nodes.pop() {
+        match node {
+            XmlOut::Element(element) => {
+                values.extend(
+                    element
+                        .attributes(txn)
+                        .filter_map(|(_, value)| match value {
+                            Out::Any(value) => Some(value),
+                            _ => None,
+                        }),
+                );
+                nodes.extend(element.children(txn));
+            }
+            XmlOut::Text(text) => {
+                for chunk in text.diff(txn, YChange::identity) {
+                    values.extend(
+                        chunk
+                            .attributes
+                            .into_iter()
+                            .flat_map(|marks| marks.into_values()),
+                    );
+                }
+            }
+            XmlOut::Fragment(nested) => nodes.extend(nested.children(txn)),
+        }
+        while let Some(value) = values.pop() {
+            match value {
+                Any::String(text) => found.push(text.to_string()),
+                Any::Array(items) => values.extend(items.iter().cloned()),
+                Any::Map(entries) => values.extend(entries.values().cloned()),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// The mentions among `children` and the nodes under them, in order, each in the block of
+/// the nearest `blockContainer` around it, or in `block_id`.
+fn find_mentions<T: ReadTxn>(
+    txn: &T,
+    children: impl Iterator<Item = XmlOut>,
+    block_id: Option<&str>,
+    found: &mut Vec<MentionItem>,
+) -> Result<(), ReadError> {
+    for child in children {
+        let XmlOut::Element(element) = child else {
+            continue;
+        };
+        match element.tag().as_ref() {
+            MENTION => {
+                let branch: &yrs::branch::Branch = element.as_ref();
+                found.push(MentionItem {
+                    block_id: block_id.map(str::to_owned),
+                    mention: read_mention(txn, &element)?,
+                    id: match branch.id() {
+                        yrs::BranchID::Nested(id) => Some(id),
+                        yrs::BranchID::Root(_) => None,
+                    },
+                });
+            }
+            BLOCK_CONTAINER => {
+                let id = match element.get_attribute(txn, "id") {
+                    Some(Out::Any(Any::String(id))) => Some(id.to_string()),
+                    _ => None,
+                };
+                find_mentions(txn, element.children(txn), id.as_deref(), found)?;
+            }
+            _ => find_mentions(txn, element.children(txn), block_id, found)?,
+        }
+    }
+    Ok(())
 }
 
 /// Replaces everything in the fragment with `document`. Blocks without an id get one from
@@ -406,6 +538,31 @@ pub(crate) fn read_container<T: ReadTxn>(
     container: &XmlElementRef,
     dropped: Option<&mut usize>,
 ) -> Result<Block, ReadError> {
+    let own = read_own(txn, container)?;
+    let children = match &own.children {
+        None => Vec::new(),
+        Some(group) => read_group(txn, group, dropped)?,
+    };
+    Ok(Block {
+        id: own.id,
+        kind: own.kind,
+        children,
+    })
+}
+
+/// A block as its `blockContainer` holds it, the blocks under it not read yet.
+struct Own {
+    id: Option<String>,
+    /// The element of its type, which holds its content.
+    content: XmlElementRef,
+    kind: BlockKind,
+    /// The group of the blocks under it, when it has one.
+    children: Option<XmlElementRef>,
+}
+
+/// Reads a block but the blocks under it: whether it reads tells whether a lenient read
+/// keeps it, whatever becomes of those.
+fn read_own<T: ReadTxn>(txn: &T, container: &XmlElementRef) -> Result<Own, ReadError> {
     let id = match container.get_attribute(txn, "id") {
         Some(Out::Any(Any::String(id))) => Some(id.to_string()),
         None | Some(Out::Any(Any::Null | Any::Undefined)) => None,
@@ -429,17 +586,16 @@ pub(crate) fn read_container<T: ReadTxn>(
     };
     let kind = read_kind(txn, &content)?;
     let nested = match children.next() {
-        None => Vec::new(),
-        Some(XmlOut::Element(group)) if group.tag().as_ref() == BLOCK_GROUP => {
-            read_group(txn, &group, dropped)?
-        }
+        None => None,
+        Some(XmlOut::Element(group)) if group.tag().as_ref() == BLOCK_GROUP => Some(group),
         Some(other) => return Err(unexpected("a blockGroup of children", &other)),
     };
     if let Some(other) = children.next() {
         return Err(unexpected("the end of a blockContainer", &other));
     }
-    Ok(Block {
+    Ok(Own {
         id,
+        content,
         kind,
         children: nested,
     })
@@ -1850,6 +2006,135 @@ mod tests {
                 document: Document::default(),
                 dropped: 0,
             }
+        );
+    }
+
+    /// A document of `markdown`, with a block of a type the reader does not know after its
+    /// first block: it holds a mention of `e1` and names `/files/named` and, in a list,
+    /// `/files/listed`, and under it is a paragraph mentioning `f1`.
+    fn with_an_unknown_block(markdown: &str) -> (Doc, XmlFragmentRef) {
+        let doc = Doc::with_client_id(1);
+        let fragment = fragment(&doc);
+        {
+            let mut txn = doc.transact_mut();
+            let written = crate::markdown::from_markdown(markdown);
+            replace(
+                &mut txn,
+                &fragment,
+                &written,
+                &mut SequentialIds::new("one"),
+            );
+            let group = fragment
+                .get(&txn, 0)
+                .and_then(XmlOut::into_xml_element)
+                .expect("a group");
+            let unknown = group.insert(&mut txn, 1, XmlElementPrelim::empty(BLOCK_CONTAINER));
+            unknown.insert_attribute(&mut txn, "id", "unknown");
+            let future = unknown.push_back(&mut txn, XmlElementPrelim::empty("futureBlock"));
+            future.insert_attribute(&mut txn, "src", "/files/named");
+            future.insert_attribute(
+                &mut txn,
+                "gallery",
+                Any::from(vec![Any::from("/files/listed")]),
+            );
+            let eve = future.push_back(&mut txn, XmlElementPrelim::empty(MENTION));
+            eve.insert_attribute(&mut txn, "target", "e1");
+            let nested = unknown.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_GROUP));
+            let under = nested.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+            under.insert_attribute(&mut txn, "id", "under");
+            let paragraph = under.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let fay = paragraph.push_back(&mut txn, XmlElementPrelim::empty(MENTION));
+            fay.insert_attribute(&mut txn, "target", "f1");
+        }
+        (doc, fragment)
+    }
+
+    #[test]
+    fn a_lenient_read_s_mentions_are_those_of_the_blocks_it_keeps() {
+        let (doc, fragment) = with_an_unknown_block(
+            "Ask @[Bea](user:b1)\n\n- and @[Cy](user:c1)\n  - under @[Plan](page:p1)\n\n\
+             | @[Dee](user:d1) |\n| - |\n| x |\n",
+        );
+        let txn = doc.transact();
+        assert!(read(&txn, &fragment).is_err());
+        let items = mention_items_lenient(&txn, &fragment);
+        let document = read_lenient(&txn, &fragment).document;
+        let seen: Vec<(Option<&str>, &Mention)> = items
+            .iter()
+            .map(|item| (item.block_id.as_deref(), &item.mention))
+            .collect();
+        assert_eq!(seen, document.mentions(), "as the document lists them");
+        let targets: Vec<&str> = items
+            .iter()
+            .map(|item| item.mention.props.target.as_str())
+            .collect();
+        assert_eq!(targets, ["b1", "c1", "p1", "d1"]);
+        assert!(
+            items.iter().all(|item| item.id.is_some()),
+            "each with its id"
+        );
+        // Read strictly, every mention is found, in the block that does not read too.
+        assert_eq!(mention_items(&txn, &fragment).expect("read").len(), 6);
+    }
+
+    #[test]
+    fn mention_targets_are_those_of_every_mention_read_or_not() {
+        let (doc, fragment) = with_an_unknown_block("Ask @[Bea](user:b1) about @[Plan](page:p1)");
+        // A newer editor's mention, in a block of its own, of `kind` naming `target`.
+        let mention = |kind: Any, target: Any| {
+            let mut txn = doc.transact_mut();
+            let group = fragment
+                .get(&txn, 0)
+                .and_then(XmlOut::into_xml_element)
+                .expect("a group");
+            let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+            let paragraph = container.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let mention = paragraph.push_back(&mut txn, XmlElementPrelim::empty(MENTION));
+            mention.insert_attribute(&mut txn, "kind", kind);
+            mention.insert_attribute(&mut txn, "target", target);
+            mention.insert_attribute(&mut txn, "label", "Someone");
+        };
+        let targets = |doc: &Doc| {
+            let mut found: Vec<String> = mention_targets(&doc.transact(), &fragment)?
+                .into_iter()
+                .map(|target| match target {
+                    MentionTarget::Read(mention) => {
+                        format!("{}:{}", mention.props.kind.as_str(), mention.props.target)
+                    }
+                    MentionTarget::Unread(target) => format!("unread:{target}"),
+                })
+                .collect();
+            found.sort();
+            Some(found)
+        };
+
+        // One of a kind the reader does not know names its target, whatever that is.
+        mention(Any::from("team"), Any::from("t1"));
+        assert!(mention_items(&doc.transact(), &fragment).is_err());
+        assert_eq!(
+            targets(&doc).expect("every target reads"),
+            ["page:p1", "unread:t1", "user:b1", "user:e1", "user:f1"]
+        );
+        // One whose target is not a string may name anyone.
+        let map = HashMap::from([("id".to_owned(), Any::from("g1"))]);
+        mention(Any::from("user"), Any::from(map));
+        assert_eq!(targets(&doc), None);
+    }
+
+    #[test]
+    fn attribute_strings_hold_what_a_block_that_does_not_read_names() {
+        let (doc, fragment) = with_an_unknown_block("A [link](/files/linked) here");
+        let txn = doc.transact();
+        let found = attribute_strings(&txn, &fragment);
+        for named in ["/files/linked", "/files/named", "/files/listed", "f1"] {
+            assert!(
+                found.iter().any(|value| value == named),
+                "{named} in {found:?}"
+            );
+        }
+        assert!(
+            !found.iter().any(|value| value.contains("here")),
+            "never text"
         );
     }
 

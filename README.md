@@ -51,9 +51,9 @@ archive into a directory of its own, unpack it, and copy the example settings:
 
 ```sh
 mkdir neon-teamspace && cd neon-teamspace
-curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.4/neon-teamspace-compose-0.2.4.tar.gz &&
-  tar -xzf neon-teamspace-compose-0.2.4.tar.gz --strip-components=1 &&
-  rm neon-teamspace-compose-0.2.4.tar.gz &&
+curl -fsSLO https://github.com/lein3000zzz/neon-teamspace/releases/download/v0.2.5/neon-teamspace-compose-0.2.5.tar.gz &&
+  tar -xzf neon-teamspace-compose-0.2.5.tar.gz --strip-components=1 &&
+  rm neon-teamspace-compose-0.2.5.tar.gz &&
   cp deployments/.env.example deployments/.env &&
   cp deployments/server.env.example deployments/server.env
 ```

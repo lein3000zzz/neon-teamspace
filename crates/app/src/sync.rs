@@ -546,6 +546,38 @@ impl SyncService {
         Ok(readable(page_id, read))
     }
 
+    /// The ids of the files a page's document shows now, in order and once each, as its next
+    /// snapshot will record them: the live document's while the page is open, otherwise the
+    /// one saved, as [`content`](Self::content) reads it. When it does not read whole, they
+    /// are those of the blocks that read and every file the rest names, which a newer editor
+    /// may show, and the blocks left out are logged by count. It opens no live document, and
+    /// asks nothing of the caller's access.
+    pub(crate) async fn files_shown(&self, page_id: Uuid) -> Result<Vec<Uuid>, LoadError> {
+        let (files, dropped) = self
+            .look(page_id, |doc, fragment| {
+                let txn = doc.transact();
+                match neon_blocks::read(&txn, fragment) {
+                    Ok(document) => (crate::attachments::shown_files(&document), 0),
+                    Err(_) => {
+                        let lenient = neon_blocks::read_lenient(&txn, fragment);
+                        let named = neon_blocks::attribute_strings(&txn, fragment);
+                        let files =
+                            crate::attachments::shown_or_named_files(&lenient.document, &named);
+                        (files, lenient.dropped)
+                    }
+                }
+            })
+            .await?;
+        if dropped > 0 {
+            warn!(
+                %page_id,
+                blocks = dropped,
+                "blocks of a document do not read; the files they name are kept"
+            );
+        }
+        Ok(files)
+    }
+
     /// Looks at a page's document as it is now: the live one's, with what was sent to it
     /// and is not saved yet, while the page is open; otherwise the one saved. It opens no
     /// live document, and asks nothing of the caller's access.
