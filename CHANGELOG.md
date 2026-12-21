@@ -12,7 +12,87 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
-## 0.2.5 - Unreleased
+## 0.2.5 - 2026-12-21
+
+A fix to how the server saves a page whose document holds a block it does not read, such as
+one of a type a newer editor added. Such a page kept the search text, the files and the
+mentions of the last save that read it whole, so search missed what was written since, a
+mention written since told nobody, and the hourly cleanup could delete a file the page still
+showed. They now follow the blocks that read, without telling anyone twice of a mention whose
+block stops reading for a while. The first save of such a page after the upgrade tells, late,
+of the mentions saved in it meanwhile. The release adds no migration, and for an instance on
+0.2.4 or 0.2.3 the upgrade is one click, after which nobody needs to reload. An instance on
+0.2.2 is offered 0.2.5 directly: that click also makes 0.2.3's move, with its three
+migrations, so going back to 0.2.2 takes the backup taken before, and everyone with a page
+open reloads it afterwards.
+
+### Breaking changes
+
+No route, setting or environment variable went away or changed its meaning, no answer lost
+or gained a field, and there is no new migration. What behaves differently is what **Fixed**
+describes, and only on a page whose document holds a block the server does not read, which
+the editor of this version does not write. No instance needs to do anything for it, but where
+such pages exist, two things may show:
+
+- Such a page's search text leaves out the block that does not read and the blocks under
+  it, as `neon search reindex` already stored it. 0.2.4 kept the text of the last save that
+  read the page whole, older but with those blocks in it, so a search for words that only
+  they hold no longer finds the page until the block reads. (#101)
+- The first save of such a page after the upgrade tells everyone mentioned in its blocks
+  that read since it last read whole, late, as **Upgrading from 0.2.4** says. A program that
+  acts on `page.mentioned`, such as an agent, then gets events of mentions written before
+  the upgrade, dated that save and with a null `actor`. (#101)
+
+### Upgrading from 0.2.4
+
+With the `updater` profile on, take a backup, then press **Update to** 0.2.5 in
+**Admin > Settings**; nothing else is needed. The Compose file of 0.2.5 differs from 0.2.4's
+only in the release its images default to, and the example files are the same, so neither
+`deployments/.env` nor `deployments/server.env` needs a new variable, and there is no new
+setting. Without the updater, the panel's commands do the same by hand: set `NEON_VERSION`
+to `0.2.5` in `deployments/.env`, then pull and run `up -d --wait`. Either way, keep
+`NEON_VERSION` set afterwards: while it is blank, the Compose file kept from 0.2.4, or from
+an older release, runs that release's images. Unpacking the 0.2.5 Compose archive, which
+gives the file 0.2.5's default, is optional. Then check that `GET /api/v1/meta` says 0.2.5.
+
+The server and the web app edit pages as 0.2.4's do, so pages open during the update
+reconnect once the server is back, and nobody needs to reload. As 0.2.5 adds no migration, a
+0.2.4 server runs on the database as 0.2.5 leaves it: going back to 0.2.4 takes no restore,
+only `NEON_VERSION` set back to `0.2.4`, then pull and `up -d --wait`.
+
+Where pages hold a block the server does not read, the first save of each after the upgrade,
+as when someone next changes it, records its text, files and mentions as **Fixed** describes.
+It tells everyone mentioned in its blocks that read since it last read whole, who may see the
+page, late: an inbox notification and a `page.mentioned` event dated that save, from nobody
+named for a mention saved before the upgrade, and from then on they follow the page's
+comments. A file taken out of such a page since it last read whole no longer counts as shown
+by it, and the hourly cleanup deletes it after `attachments.orphan_grace`, as any file shown
+nowhere. The server still warns as it saves such a page, now with how many blocks did not
+read, and the hourly cleanup warns too as it reads one open or with changes waiting to be
+saved.
+
+An instance on 0.2.3 is offered 0.2.5 directly, and its updater installs it as it would
+0.2.4. That one click also makes 0.2.4's move, which asks nothing more. 0.2.4 adds no
+migration either, so going back to 0.2.3 takes no restore, only `NEON_VERSION` set back to
+`0.2.3`, then pull and `up -d --wait`. The Compose file of 0.2.5 differs from 0.2.3's only in
+the release its images default to, and the example files are the same. The server and the
+web app of 0.2.5 edit pages as 0.2.3's do, so nobody needs to reload. Keep `NEON_VERSION` set
+afterwards there too, as the 0.2.3 Compose file runs the 0.2.3 images while it is blank. The
+update also brings 0.2.4's fixes, such as mail through a server that lists its extensions in
+lower case, which 0.2.3 refused to send through.
+
+An instance on 0.2.2 is offered 0.2.5 directly as well. That one click also makes the move
+0.2.3's **Upgrading from 0.2.2** describes, and needs the same: read 0.2.3's **Breaking
+changes** first, take a backup, and ask people to stop typing before the update and to
+reload Neon after it, as the server turns away 0.2.2's web app when it opens a page. Once
+0.2.3's three migrations have run, a 0.2.2 server refuses the database, so going back to
+0.2.2 takes the backup taken before the upgrade, as
+[Rolling back](https://neon.lein3000.dev/docs/self-hosting/upgrading/#rolling-back)
+describes, and loses everything changed since. The update also brings 0.2.3's security fix:
+in 0.2.2, anyone signed in, any API or OAuth token and anyone holding an incoming webhook's
+address can make the server abort, so upgrade soon. An instance on 0.2.1 or 0.2.0 is offered
+0.2.5 directly too, and the migrations of 0.2.2 and 0.2.3 then run as well. Read the
+**Breaking changes** of 0.2.2 and 0.2.3 first, and from 0.2.0 also 0.2.1's.
 
 ### Fixed
 
@@ -24,7 +104,7 @@ next one's section may say `Unreleased` instead of a date.
   Such a page's text is now saved as `neon search reindex` reads it: that of the blocks
   that read, without the one that does not and the blocks under it, and the server's
   warning says so. Pages the editor of this version writes read whole, and were never
-  affected.
+  affected. (#101)
 - Such a page likewise recorded no mention, so nobody mentioned in it since was told, and a
   new mention did not save the page early once it settled. Its mentions are now those of
   the blocks that read, and a mention in the blocks left out tells nobody until it reads.
@@ -35,7 +115,7 @@ next one's section may say `Unreleased` instead of a date.
   stays recorded, and a mention removed and written again meanwhile tells nobody again.
   After the upgrade, the first save of a page that has not read whole for a while tells
   everyone mentioned in its blocks that read since then, late, and for a mention saved
-  before, without saying who wrote it.
+  before, without saying who wrote it. (#101)
 - The files such a page shows likewise stayed those of the last save that read it whole. A
   file added since in a block that reads counted as shown only while the page was open, had
   changes waiting to be saved, or a kept version showed it, and one added in a block the
@@ -43,7 +123,7 @@ next one's section may say `Unreleased` instead of a date.
   delete it; a file removed since was not cleaned up while the block stayed. A save, and the
   cleanup's read of a page open or with changes waiting, now count those of the blocks that
   read and every file the blocks left out name, so a file shown in a block the server does
-  not read is kept too.
+  not read is kept too. (#101)
 
 ## 0.2.4 - 2026-12-12
 
