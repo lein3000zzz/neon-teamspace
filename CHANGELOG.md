@@ -24,8 +24,11 @@ next one's section may say `Unreleased` instead of a date.
   `neon search reindex --all` stored its text as it was then, which later saves kept. Such
   a page is now saved as `neon search reindex` reads it: its text and its mentions are those
   of the blocks that read, without the one that does not and the blocks under it, and the
-  server's warning says so. Pages the editor of this version writes read whole, and were
-  never affected.
+  server's warning says so. A mention in the blocks left out tells nobody until it reads.
+  Whoever was mentioned before stays recorded while a mention in the page names them, or
+  while the page holds a mention the server cannot read, which could name anyone, so nobody
+  is told twice of a mention whose block stops reading for a while. Pages the editor of this
+  version writes read whole, and were never affected.
 - The files such a page shows likewise stayed those of the last save that read it whole. A
   file added since counted as shown only while the page was open, had changes waiting to be
   saved, or a kept version showed it, after which the hourly cleanup could delete it, and a

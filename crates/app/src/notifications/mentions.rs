@@ -2,7 +2,7 @@
 //! stored, each from whoever wrote it, the mentions, replies and comments of a comment, and
 //! the people a row's change assigns, each in the transaction that stores it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use neon_blocks::{Block, Document, Inline, Mention, MentionKind};
 use neon_domain::databases::Schema;
@@ -65,12 +65,38 @@ pub(crate) fn in_document(document: &Document) -> Vec<TextMention> {
 }
 
 /// A page's text as a snapshot stores it: whom it mentions, each with their block and whom
-/// their mention is from, the blocks themselves, and when.
+/// their mention is from, whose mentions recorded before stay so, the blocks themselves, and
+/// when.
 pub(crate) struct Mentions<'a> {
     pub(crate) page_id: Uuid,
     pub(crate) mentioned: &'a [PageMention],
+    pub(crate) kept: &'a Kept,
     pub(crate) document: &'a Document,
     pub(crate) at: OffsetDateTime,
+}
+
+/// Whose mentions, recorded before, stay recorded though the text's mentions leave them out,
+/// as those of blocks a lenient read leaves out: such a mention tells nobody until it reads,
+/// and one recorded before tells nobody again when its block reads again.
+#[derive(Debug)]
+pub(crate) enum Kept {
+    /// Nobody's: the text read whole.
+    Nobody,
+    /// Those whom the document's mentions name, in the blocks that read or not.
+    These(HashSet<Uuid>),
+    /// Everyone's: a mention that does not read may name anyone.
+    Everyone,
+}
+
+impl Kept {
+    /// Whether someone's mention, recorded before, stays recorded.
+    pub(crate) fn keeps(&self, user: Uuid) -> bool {
+        match self {
+            Self::Nobody => false,
+            Self::These(users) => users.contains(&user),
+            Self::Everyone => true,
+        }
+    }
 }
 
 /// The text of a document's block alone, without the blocks under it, as a notification of
@@ -94,25 +120,49 @@ pub(crate) async fn record(
     page_id: Uuid,
     mentioned: &[PageMention],
 ) -> sqlx::Result<Vec<(Uuid, Option<String>)>> {
-    let pairs: Vec<(Uuid, Option<String>)> = mentioned
+    record_keeping(conn, page_id, mentioned, &Kept::Nobody).await
+}
+
+/// Records whom a page's text mentions now, as [`record`] does, and keeps as they were the
+/// mentions recorded before of those `kept` keeps. Returns those it did not mention before,
+/// whom `kept` never adds.
+async fn record_keeping(
+    conn: &mut PgConnection,
+    page_id: Uuid,
+    mentioned: &[PageMention],
+    kept: &Kept,
+) -> sqlx::Result<Vec<(Uuid, Option<String>)>> {
+    let mut pairs: Vec<(Uuid, Option<String>)> = mentioned
         .iter()
         .map(|mention| (mention.user, mention.block_id.clone()))
         .collect();
+    if !matches!(kept, Kept::Nobody) {
+        let before = comments_repo::page_mentions(&mut *conn, page_id).await?;
+        pairs.extend(before.into_iter().filter(|(user, _)| {
+            kept.keeps(*user) && !mentioned.iter().any(|mention| mention.user == *user)
+        }));
+    }
     comments_repo::set_page_mentions(&mut *conn, page_id, &pairs).await
 }
 
-/// Records whom a page's text mentions now, and tells each it mentions for the first time,
-/// who may see the page, but those who wrote every mention of themselves: the
-/// `page.mentioned` event, and a notification from the mention's writer, quoting the block
-/// the mention is in, unless one of a mention on the page waits unread. They follow the page's comments from then on, unless
-/// they stopped.
+/// Records whom a page's text mentions now, keeping those `kept` keeps, and tells each it
+/// mentions for the first time, who may see the page, but those who wrote every mention of
+/// themselves: the `page.mentioned` event, and a notification from the mention's writer,
+/// quoting the block the mention is in, unless one of a mention on the page waits unread.
+/// They follow the page's comments from then on, unless they stopped.
 pub(crate) async fn page_text(
     conn: &mut PgConnection,
     pages: &PageService,
     notifier: &mut Notifier,
     mentions: Mentions<'_>,
 ) -> sqlx::Result<()> {
-    let new = record(&mut *conn, mentions.page_id, mentions.mentioned).await?;
+    let new = record_keeping(
+        &mut *conn,
+        mentions.page_id,
+        mentions.mentioned,
+        mentions.kept,
+    )
+    .await?;
     if new.is_empty() {
         return Ok(());
     }

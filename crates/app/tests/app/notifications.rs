@@ -1465,6 +1465,283 @@ async fn a_mention_settles_on_a_page_holding_a_block_this_server_does_not_know(p
     assert_eq!(t.made(&t.cy).await, 0);
 }
 
+/// Logs a change Ada makes to a block of Notes as it is saved: `change` makes it to the
+/// content, the paragraph, of the block at `index`. Returns whether the page then reads
+/// strictly.
+async fn change_block(
+    t: &Team,
+    index: u32,
+    change: impl FnOnce(&mut yrs::TransactionMut<'_>, &yrs::XmlElementRef),
+) -> bool {
+    use yrs::updates::decoder::Decode as _;
+    use yrs::{Transact as _, Update, XmlFragment as _, XmlOut};
+
+    let saved = neon_store::documents::saved(&t.h.pool, t.page)
+        .await
+        .expect("read");
+    let doc = yrs::Doc::new();
+    let fragment = neon_blocks::fragment(&doc);
+    {
+        let mut txn = doc.transact_mut();
+        let updates = saved.updates.into_iter().map(|logged| logged.update);
+        for update in saved
+            .snapshot
+            .map(|kept| kept.state)
+            .into_iter()
+            .chain(updates)
+        {
+            txn.apply_update(Update::decode_v1(&update).expect("an update"))
+                .expect("applies");
+        }
+    }
+    let update = {
+        let mut txn = doc.transact_mut();
+        let Some(XmlOut::Element(group)) = fragment.first_child() else {
+            panic!("a document");
+        };
+        let Some(XmlOut::Element(block)) = group.get(&txn, index) else {
+            panic!("a block at {index}");
+        };
+        let Some(XmlOut::Element(content)) = block.first_child() else {
+            panic!("its content");
+        };
+        change(&mut txn, &content);
+        txn.encode_update_v1()
+    };
+    neon_store::documents::append(
+        &t.h.pool,
+        t.page,
+        &[neon_store::documents::NewUpdate {
+            update: &update,
+            author_id: t.ada.user.id,
+            created_at: support::start(),
+        }],
+    )
+    .await
+    .expect("logged");
+    neon_blocks::read_doc(&doc).is_ok()
+}
+
+/// A newer editor's alignment of a paragraph, which this server reads or not.
+fn align(alignment: &'static str) -> impl Fn(&mut yrs::TransactionMut<'_>, &yrs::XmlElementRef) {
+    use yrs::Xml as _;
+
+    move |txn, paragraph| {
+        paragraph.insert_attribute(txn, "textAlignment", alignment);
+    }
+}
+
+/// Adds a mention of `kind`, which this server may not know, naming `target` at the end of
+/// a paragraph.
+fn add_mention(
+    txn: &mut yrs::TransactionMut<'_>,
+    paragraph: &yrs::XmlElementRef,
+    kind: &str,
+    target: &str,
+) {
+    use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
+
+    let mention = paragraph.push_back(txn, XmlElementPrelim::empty("mention"));
+    mention.insert_attribute(txn, "kind", kind);
+    mention.insert_attribute(txn, "target", target);
+    mention.insert_attribute(txn, "label", "Someone");
+}
+
+/// Takes the mention naming `target` out of a paragraph.
+fn remove_mention(txn: &mut yrs::TransactionMut<'_>, paragraph: &yrs::XmlElementRef, target: &str) {
+    use yrs::{Any, Out, Xml as _, XmlFragment as _, XmlOut};
+
+    let at = paragraph
+        .children(&*txn)
+        .position(|child| {
+            matches!(
+                &child,
+                XmlOut::Element(element) if element.tag().as_ref() == "mention"
+                    && matches!(
+                        element.get_attribute(&*txn, "target"),
+                        Some(Out::Any(Any::String(named))) if &*named == target
+                    )
+            )
+        })
+        .expect("the mention");
+    paragraph.remove_range(txn, u32::try_from(at).expect("small"), 1);
+}
+
+/// Adds a line to Notes as Ada and saves it through a server of its own, as after a
+/// restart.
+async fn save_line(t: &Team, markdown: &str) {
+    let sync = t.sync_with(saved_at_the_end());
+    sync.append(&t.ada, t.page, text(markdown))
+        .await
+        .expect("appended");
+    sync.shutdown().await;
+}
+
+/// Whom Notes is recorded to mention.
+async fn mentioned_on_notes(t: &Team) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT user_id FROM page_mentions WHERE page_id = $1 ORDER BY user_id")
+        .bind(t.page)
+        .fetch_all(&t.h.pool)
+        .await
+        .expect("read")
+}
+
+/// Gives Bea a webhook of the mentions of her, whose events are queued each time she is
+/// told of one, whether a notification of one waits unread or not.
+async fn hook_bea(t: &Team) {
+    t.webhooks()
+        .create_webhook(
+            &t.bea,
+            t.workspace,
+            NewWebhook {
+                user_id: t.bea.user.id,
+                url: "https://hooks.example.com/bea".into(),
+                events: vec![EventType::Mentioned],
+                include_own: false,
+            },
+        )
+        .await
+        .expect("registered");
+}
+
+/// How often Bea was told since last asked: her notifications unread, which are then read,
+/// and the events queued, which are taken out.
+async fn told_bea(t: &Team) -> (usize, usize) {
+    let unread = t.unread(&t.bea).await;
+    t.inbox.mark_all_read(&t.bea, None).await.expect("marked");
+    let events = t.jobs(neon_app::webhooks::DELIVERY_KIND).await.len();
+    (unread, events)
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_whose_block_stops_reading_for_a_while_tells_nobody_again(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let bea = t.bea.user.id.to_string();
+    save_line(&t, &format!("Ask {}", mention(&t.bea))).await;
+    assert_eq!(told_bea(&t).await, (1, 1));
+
+    // A newer editor aligns the block in a way this server does not read, which leaves it
+    // out of a lenient read, and later back: Bea was mentioned all along.
+    assert!(
+        !change_block(&t, 0, align("start")).await,
+        "it does not read"
+    );
+    save_line(&t, "More").await;
+    assert_eq!(
+        mentioned_on_notes(&t).await,
+        [t.bea.user.id],
+        "still mentioned"
+    );
+    assert!(change_block(&t, 0, align("left")).await, "it reads again");
+    save_line(&t, "Even more").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+    assert_eq!(told_bea(&t).await, (0, 0), "Bea is not told again");
+
+    // Taken out while its block does not read, the mention is no longer recorded.
+    let unread = change_block(&t, 0, |txn, paragraph| {
+        align("start")(txn, paragraph);
+        remove_mention(txn, paragraph, &bea);
+    })
+    .await;
+    assert!(!unread);
+    save_line(&t, "Last").await;
+    assert!(mentioned_on_notes(&t).await.is_empty());
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_written_into_a_block_that_does_not_read_tells_once_it_reads(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let bea = t.bea.user.id.to_string();
+    save_line(&t, "Ask").await;
+    // A newer editor mentions Bea in a block it aligns in a way this server does not read.
+    let unread = change_block(&t, 0, |txn, paragraph| {
+        align("start")(txn, paragraph);
+        add_mention(txn, paragraph, "user", &bea);
+    })
+    .await;
+    assert!(!unread);
+    save_line(&t, "More").await;
+    assert!(mentioned_on_notes(&t).await.is_empty(), "not read yet");
+    assert_eq!(told_bea(&t).await, (0, 0));
+
+    // Once the block reads, she is told, and only once, though it stops reading again.
+    assert!(change_block(&t, 0, align("left")).await);
+    save_line(&t, "Even more").await;
+    assert_eq!(told_bea(&t).await, (1, 1));
+    for alignment in ["start", "left"] {
+        change_block(&t, 0, align(alignment)).await;
+        save_line(&t, "Again").await;
+    }
+    assert_eq!(told_bea(&t).await, (0, 0), "Bea is not told again");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_in_a_block_that_reads_and_one_that_does_not_tells_once(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let bea = t.bea.user.id.to_string();
+    // Bea is mentioned in a block this server does not read, then in one it reads: she is
+    // told of that one.
+    save_line(&t, "Notes").await;
+    change_block(&t, 0, |txn, paragraph| {
+        align("start")(txn, paragraph);
+        add_mention(txn, paragraph, "user", &bea);
+    })
+    .await;
+    let ask = format!("Ask {}", mention(&t.bea));
+    save_line(&t, &ask).await;
+    let shown = t
+        .inbox
+        .inbox(&t.bea, InboxQuery::default())
+        .await
+        .expect("read");
+    assert_eq!(
+        shown.notifications[0].excerpt.as_deref(),
+        Some(format!("Ask @{}", t.bea.user.display_name).as_str()),
+        "quoting the block that reads"
+    );
+    assert_eq!(told_bea(&t).await, (1, 1));
+
+    // Her mention in the block that reads goes, and the other one still names her. Once
+    // that block reads, she is not told again.
+    change_block(&t, 1, |txn, paragraph| remove_mention(txn, paragraph, &bea)).await;
+    save_line(&t, "More").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+    assert!(change_block(&t, 0, align("left")).await);
+    save_line(&t, "Even more").await;
+    assert_eq!(told_bea(&t).await, (0, 0), "Bea is not told again");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_this_server_does_not_read_keeps_everyone_mentioned_recorded(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let bea = t.bea.user.id.to_string();
+    save_line(&t, &format!("Ask {}", mention(&t.bea))).await;
+    assert_eq!(told_bea(&t).await, (1, 1));
+
+    // A newer editor adds a mention of a kind this server does not know, which may name
+    // anyone: while it is there, Bea stays recorded, even once her own mention goes.
+    let unread = change_block(&t, 0, |txn, paragraph| {
+        add_mention(txn, paragraph, "team", "x");
+    })
+    .await;
+    assert!(!unread);
+    save_line(&t, "More").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+    change_block(&t, 0, |txn, paragraph| remove_mention(txn, paragraph, &bea)).await;
+    save_line(&t, "Even more").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id], "kept");
+
+    // Once every mention reads, the page mentions her no more.
+    assert!(change_block(&t, 0, |txn, paragraph| remove_mention(txn, paragraph, "x")).await);
+    save_line(&t, "Last").await;
+    assert!(mentioned_on_notes(&t).await.is_empty());
+    assert_eq!(told_bea(&t).await, (0, 0));
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
 async fn a_page_made_with_text_tells_whom_it_mentions_and_an_import_tells_nobody(pool: PgPool) {
     use neon_app::pages::{ImportedContent, ImportedPage};

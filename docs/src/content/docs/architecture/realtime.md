@@ -290,9 +290,13 @@ transaction that:
 A document that does not read whole as blocks, such as one holding a block of a type a newer
 editor added, is saved as a lenient read gives it, the one `neon search reindex` makes too:
 its text, its mentions and its version are those of the blocks that read, without a block
-that does not and the blocks under it. The files it shows are those of the blocks that read
-and every file the blocks left out name, so the attachments' cleanup keeps them. The server
-logs a warning with what did not read, never what the document says.
+that does not and the blocks under it. A mention in the blocks left out tells nobody until it
+reads. Whoever `page_mentions` held before stays there while a mention anywhere in the
+document names them, or while the document holds a mention the server cannot read, which
+could name anyone, so nobody is told twice of a mention whose block stops reading for a
+while. The files it shows are those of the blocks that read and every file the blocks left
+out name, so the attachments' cleanup keeps them. The server logs a warning with what did not
+read, never what the document says.
 
 Update numbers only grow, across every page, so the larger of a page's last update logged
 and its snapshot's number is the number of its document's latest change: the `content_seq`
