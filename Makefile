@@ -365,9 +365,10 @@ blocks-fixtures: ## Rewrite the block fixtures: BlockNote's for the corpus, then
 	BLOCKS_WRITE_FIXTURES=1 $(CARGO) test -p neon-blocks --test blocknote
 
 .PHONY: blocks-check
-blocks-check: ## Test neon-blocks against BlockNote's fixtures, and check BlockNote loads neon-blocks' updates
+blocks-check: ## Test neon-blocks against BlockNote's fixtures, check BlockNote loads neon-blocks' updates, and the web app takes the fixtures' BlockNote
 	$(CARGO) test -p neon-blocks
 	cd tools/blocknote-fixtures && $(BUN) run check
+	$(BUN) test ./scripts/blocknote.test.ts
 
 ## Apps (apps/shell/)
 

@@ -468,4 +468,7 @@ check` includes it. After a change to the corpus, the crate, the app's block con
 BlockNote version, `make blocks-fixtures` rewrites the fixtures, BlockNote's first and then the
 crate's from them, and CI runs the block fixtures job on a change to any of them.
 Dependabot bumps the tool's packages in the same pull request as the other JS projects'; CI's
-block fixtures job fails on it until the fixtures are rewritten on that branch.
+block fixtures job fails on it until the fixtures are rewritten on that branch. A test in
+`scripts/`, which `make web-check` and `make blocks-check` run, fails while the web app's
+`@blocknote/*`, `yjs` or `y-prosemirror` is not the version the tool pins, so a pull request
+that moves the editor alone, or the tool alone, fails too.

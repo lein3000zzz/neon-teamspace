@@ -14,8 +14,9 @@ markdown round-trip corpus in `crates/blocks/tests/corpus`, named `corpus-<case>
 checks those too.
 
 The BlockNote packages are pinned to exact versions, and the web app's editor takes the same
-ones. A new BlockNote version changes the fixtures, so its update runs `make blocks-fixtures`
-and commits the result.
+ones, with `yjs` and `y-prosemirror`: `../../scripts/blocknote.test.ts` fails while
+`../../web/package.json` names others. A new BlockNote version changes the fixtures, so its
+update bumps both projects, runs `make blocks-fixtures` and commits the result.
 
 | Script     | What it does                                                                                                                         |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
