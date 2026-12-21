@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use neon_blocks::{Block, Document, Inline, Mention, MentionKind};
+use neon_blocks::{Block, Document, Inline, Mention, MentionKind, MentionTarget};
 use neon_domain::databases::Schema;
 use neon_domain::notifications::{
     CommentAudience, Credit, NotificationKind, PageMention, TextMention, comment_audience, excerpt,
@@ -82,13 +82,33 @@ pub(crate) struct Mentions<'a> {
 pub(crate) enum Kept {
     /// Nobody's: the text read whole.
     Nobody,
-    /// Those whom the document's mentions name, in the blocks that read or not.
+    /// Those whom the document's mentions may name, in the blocks that read or not.
     These(HashSet<Uuid>),
-    /// Everyone's: a mention that does not read may name anyone.
+    /// Everyone's: a mention whose target does not read may name anyone.
     Everyone,
 }
 
 impl Kept {
+    /// Those whom a document's mentions may name, as [`neon_blocks::mention_targets`] finds
+    /// them, `None` being one that may name anyone. A mention that reads names whom
+    /// [`mentioned_user`] says; one that does not, as when a newer editor changed its kind or
+    /// its label, whom its target names, whatever its kind: a target that is no account, as
+    /// that of a kind of mention this server does not know, keeps nobody.
+    pub(crate) fn named(targets: Option<&[MentionTarget]>) -> Self {
+        let Some(targets) = targets else {
+            return Self::Everyone;
+        };
+        Self::These(
+            targets
+                .iter()
+                .filter_map(|target| match target {
+                    MentionTarget::Read(mention) => mentioned_user(mention),
+                    MentionTarget::Unread(target) => Uuid::try_parse(target).ok(),
+                })
+                .collect(),
+        )
+    }
+
     /// Whether someone's mention, recorded before, stays recorded.
     pub(crate) fn keeps(&self, user: Uuid) -> bool {
         match self {

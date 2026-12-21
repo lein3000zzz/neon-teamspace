@@ -1241,8 +1241,8 @@ impl Document {
     /// the text, the mentions and the version are those of the blocks that read. Its files
     /// are those, and every file the rest names besides, which a newer editor may show still.
     /// A mention in the rest tells nobody until it reads. Someone recorded before stays
-    /// recorded while a mention anywhere in the document names them, or any mention does not
-    /// read, so nobody is told again when their block reads again.
+    /// recorded while a mention anywhere in the document may name them, as [`Kept::named`]
+    /// says, so nobody is told again when their block reads again.
     async fn compact(&mut self) -> bool {
         let guard = self.inner.red.start("compact");
         // The whole document read as blocks and encoded: off the async threads.
@@ -1269,15 +1269,9 @@ impl Document {
                     let named = neon_blocks::attribute_strings(&txn, &self.fragment);
                     let files = crate::attachments::shown_or_named_files(&lenient.document, &named);
                     let items = neon_blocks::mention_items_lenient(&txn, &self.fragment);
-                    // Whom the whole document still mentions, in the blocks left out too.
-                    let kept = match neon_blocks::mention_items(&txn, &self.fragment) {
-                        Ok(all) => Kept::These(
-                            all.iter()
-                                .filter_map(|item| mentioned_user(&item.mention))
-                                .collect(),
-                        ),
-                        Err(_) => Kept::Everyone,
-                    };
+                    // Whom the whole document may still mention, in the blocks left out too.
+                    let targets = neon_blocks::mention_targets(&txn, &self.fragment);
+                    let kept = Kept::named(targets.as_deref());
                     (lenient.document, files, Some(self.credited(items)), kept)
                 }
             };

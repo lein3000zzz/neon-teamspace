@@ -303,6 +303,49 @@ pub fn mention_items_lenient<T: ReadTxn>(txn: &T, fragment: &XmlFragmentRef) -> 
     found
 }
 
+/// Whom a mention of a fragment may name, as [`mention_targets`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionTarget {
+    /// A mention that reads, as [`mention_items`] reads it.
+    Read(Mention),
+    /// The target of a mention that does not read itself, such as one whose kind or label a
+    /// newer editor changed: whatever its kind, it names whom that target does, if anyone.
+    Unread(String),
+}
+
+/// Whom every mention of a fragment may name, in its blocks that read and those that do
+/// not, in no particular order: a mention that reads as itself, and of one that does not,
+/// its target. `None` when a mention that does not read has no target, or one that is not a
+/// string, as it may then name anyone.
+pub fn mention_targets<T: ReadTxn>(
+    txn: &T,
+    fragment: &XmlFragmentRef,
+) -> Option<Vec<MentionTarget>> {
+    let mut found = Vec::new();
+    // A stack rather than recursion: the elements a read does not know nest as deep as a
+    // client made them.
+    let mut nodes: Vec<XmlOut> = fragment.children(txn).collect();
+    while let Some(node) = nodes.pop() {
+        match node {
+            XmlOut::Element(element) if element.tag().as_ref() == MENTION => {
+                found.push(match read_mention(txn, &element) {
+                    Ok(mention) => MentionTarget::Read(mention),
+                    Err(_) => match element.get_attribute(txn, "target") {
+                        Some(Out::Any(Any::String(target))) => {
+                            MentionTarget::Unread(target.to_string())
+                        }
+                        _ => return None,
+                    },
+                });
+            }
+            XmlOut::Element(element) => nodes.extend(element.children(txn)),
+            XmlOut::Fragment(nested) => nodes.extend(nested.children(txn)),
+            XmlOut::Text(_) => {}
+        }
+    }
+    Some(found)
+}
+
 /// Every string held in the attributes of a fragment's elements and the marks of its text,
 /// nested values included, in no particular order, whether their blocks read or not. A
 /// block [`read`] does not know keeps its props there too, so what it names, such as the
@@ -2032,6 +2075,50 @@ mod tests {
         );
         // Read strictly, every mention is found, in the block that does not read too.
         assert_eq!(mention_items(&txn, &fragment).expect("read").len(), 6);
+    }
+
+    #[test]
+    fn mention_targets_are_those_of_every_mention_read_or_not() {
+        let (doc, fragment) = with_an_unknown_block("Ask @[Bea](user:b1) about @[Plan](page:p1)");
+        // A newer editor's mention, in a block of its own, of `kind` naming `target`.
+        let mention = |kind: Any, target: Any| {
+            let mut txn = doc.transact_mut();
+            let group = fragment
+                .get(&txn, 0)
+                .and_then(XmlOut::into_xml_element)
+                .expect("a group");
+            let container = group.push_back(&mut txn, XmlElementPrelim::empty(BLOCK_CONTAINER));
+            let paragraph = container.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let mention = paragraph.push_back(&mut txn, XmlElementPrelim::empty(MENTION));
+            mention.insert_attribute(&mut txn, "kind", kind);
+            mention.insert_attribute(&mut txn, "target", target);
+            mention.insert_attribute(&mut txn, "label", "Someone");
+        };
+        let targets = |doc: &Doc| {
+            let mut found: Vec<String> = mention_targets(&doc.transact(), &fragment)?
+                .into_iter()
+                .map(|target| match target {
+                    MentionTarget::Read(mention) => {
+                        format!("{}:{}", mention.props.kind.as_str(), mention.props.target)
+                    }
+                    MentionTarget::Unread(target) => format!("unread:{target}"),
+                })
+                .collect();
+            found.sort();
+            Some(found)
+        };
+
+        // One of a kind the reader does not know names its target, whatever that is.
+        mention(Any::from("team"), Any::from("t1"));
+        assert!(mention_items(&doc.transact(), &fragment).is_err());
+        assert_eq!(
+            targets(&doc).expect("every target reads"),
+            ["page:p1", "unread:t1", "user:b1", "user:e1", "user:f1"]
+        );
+        // One whose target is not a string may name anyone.
+        let map = HashMap::from([("id".to_owned(), Any::from("g1"))]);
+        mention(Any::from("user"), Any::from(map));
+        assert_eq!(targets(&doc), None);
     }
 
     #[test]

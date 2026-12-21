@@ -1531,40 +1531,72 @@ fn align(alignment: &'static str) -> impl Fn(&mut yrs::TransactionMut<'_>, &yrs:
     }
 }
 
-/// Adds a mention of `kind`, which this server may not know, naming `target` at the end of
-/// a paragraph.
+/// Adds a mention of `kind`, which this server may not know, naming `target`, which it may
+/// not read, at the end of a paragraph.
 fn add_mention(
     txn: &mut yrs::TransactionMut<'_>,
     paragraph: &yrs::XmlElementRef,
     kind: &str,
-    target: &str,
+    target: impl Into<yrs::Any>,
 ) {
     use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
 
     let mention = paragraph.push_back(txn, XmlElementPrelim::empty("mention"));
     mention.insert_attribute(txn, "kind", kind);
-    mention.insert_attribute(txn, "target", target);
+    mention.insert_attribute(txn, "target", target.into());
     mention.insert_attribute(txn, "label", "Someone");
 }
 
-/// Takes the mention naming `target` out of a paragraph.
-fn remove_mention(txn: &mut yrs::TransactionMut<'_>, paragraph: &yrs::XmlElementRef, target: &str) {
-    use yrs::{Any, Out, Xml as _, XmlFragment as _, XmlOut};
+/// Where in a paragraph the mention whose target is `target` is, and the mention.
+fn mention_in(
+    txn: &yrs::TransactionMut<'_>,
+    paragraph: &yrs::XmlElementRef,
+    target: &yrs::Any,
+) -> (u32, yrs::XmlElementRef) {
+    use yrs::{Out, Xml as _, XmlFragment as _, XmlOut};
 
-    let at = paragraph
-        .children(&*txn)
-        .position(|child| {
-            matches!(
-                &child,
-                XmlOut::Element(element) if element.tag().as_ref() == "mention"
+    paragraph
+        .children(txn)
+        .enumerate()
+        .find_map(|(at, child)| match child {
+            XmlOut::Element(element)
+                if element.tag().as_ref() == "mention"
                     && matches!(
-                        element.get_attribute(&*txn, "target"),
-                        Some(Out::Any(Any::String(named))) if &*named == target
-                    )
-            )
+                        element.get_attribute(txn, "target"),
+                        Some(Out::Any(named)) if named == *target
+                    ) =>
+            {
+                Some((u32::try_from(at).expect("small"), element))
+            }
+            _ => None,
         })
-        .expect("the mention");
-    paragraph.remove_range(txn, u32::try_from(at).expect("small"), 1);
+        .expect("the mention")
+}
+
+/// Takes the mention whose target is `target` out of a paragraph.
+fn remove_mention(
+    txn: &mut yrs::TransactionMut<'_>,
+    paragraph: &yrs::XmlElementRef,
+    target: impl Into<yrs::Any>,
+) {
+    use yrs::XmlFragment as _;
+
+    let (at, _) = mention_in(txn, paragraph, &target.into());
+    paragraph.remove_range(txn, at, 1);
+}
+
+/// Gives the mention naming `target` in a paragraph the kind `kind`, which this server may
+/// not know.
+fn set_kind(
+    txn: &mut yrs::TransactionMut<'_>,
+    paragraph: &yrs::XmlElementRef,
+    target: &str,
+    kind: &str,
+) {
+    use yrs::Xml as _;
+
+    let (_, mention) = mention_in(txn, paragraph, &target.into());
+    mention.insert_attribute(txn, "kind", kind);
 }
 
 /// Adds a line to Notes as Ada and saves it through a server of its own, as after a
@@ -1641,7 +1673,7 @@ async fn a_mention_whose_block_stops_reading_for_a_while_tells_nobody_again(pool
     // Taken out while its block does not read, the mention is no longer recorded.
     let unread = change_block(&t, 0, |txn, paragraph| {
         align("start")(txn, paragraph);
-        remove_mention(txn, paragraph, &bea);
+        remove_mention(txn, paragraph, bea.as_str());
     })
     .await;
     assert!(!unread);
@@ -1658,7 +1690,7 @@ async fn a_mention_written_into_a_block_that_does_not_read_tells_once_it_reads(p
     // A newer editor mentions Bea in a block it aligns in a way this server does not read.
     let unread = change_block(&t, 0, |txn, paragraph| {
         align("start")(txn, paragraph);
-        add_mention(txn, paragraph, "user", &bea);
+        add_mention(txn, paragraph, "user", bea.as_str());
     })
     .await;
     assert!(!unread);
@@ -1687,7 +1719,7 @@ async fn a_mention_in_a_block_that_reads_and_one_that_does_not_tells_once(pool: 
     save_line(&t, "Notes").await;
     change_block(&t, 0, |txn, paragraph| {
         align("start")(txn, paragraph);
-        add_mention(txn, paragraph, "user", &bea);
+        add_mention(txn, paragraph, "user", bea.as_str());
     })
     .await;
     let ask = format!("Ask {}", mention(&t.bea));
@@ -1706,7 +1738,10 @@ async fn a_mention_in_a_block_that_reads_and_one_that_does_not_tells_once(pool: 
 
     // Her mention in the block that reads goes, and the other one still names her. Once
     // that block reads, she is not told again.
-    change_block(&t, 1, |txn, paragraph| remove_mention(txn, paragraph, &bea)).await;
+    change_block(&t, 1, |txn, paragraph| {
+        remove_mention(txn, paragraph, bea.as_str())
+    })
+    .await;
     save_line(&t, "More").await;
     assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
     assert!(change_block(&t, 0, align("left")).await);
@@ -1714,32 +1749,119 @@ async fn a_mention_in_a_block_that_reads_and_one_that_does_not_tells_once(pool: 
     assert_eq!(told_bea(&t).await, (0, 0), "Bea is not told again");
 }
 
+/// A mention's target as a newer editor might write it, which this server does not read:
+/// not a string, but a map of what it names.
+fn target_map(id: &str) -> yrs::Any {
+    yrs::Any::from(std::collections::HashMap::from([(
+        "team".to_owned(),
+        yrs::Any::from(id),
+    )]))
+}
+
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
-async fn a_mention_this_server_does_not_read_keeps_everyone_mentioned_recorded(pool: PgPool) {
+async fn a_mention_whose_target_does_not_read_keeps_everyone_mentioned_recorded(pool: PgPool) {
     let t = team(pool).await;
     hook_bea(&t).await;
     let bea = t.bea.user.id.to_string();
     save_line(&t, &format!("Ask {}", mention(&t.bea))).await;
     assert_eq!(told_bea(&t).await, (1, 1));
 
-    // A newer editor adds a mention of a kind this server does not know, which may name
+    // A newer editor adds a mention whose target this server does not read, which may name
     // anyone: while it is there, Bea stays recorded, even once her own mention goes.
+    let unknown = target_map("x");
     let unread = change_block(&t, 0, |txn, paragraph| {
-        add_mention(txn, paragraph, "team", "x");
+        add_mention(txn, paragraph, "team", unknown.clone());
     })
     .await;
     assert!(!unread);
     save_line(&t, "More").await;
     assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
-    change_block(&t, 0, |txn, paragraph| remove_mention(txn, paragraph, &bea)).await;
+    change_block(&t, 0, |txn, paragraph| {
+        remove_mention(txn, paragraph, bea.as_str())
+    })
+    .await;
     save_line(&t, "Even more").await;
     assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id], "kept");
 
     // Once every mention reads, the page mentions her no more.
-    assert!(change_block(&t, 0, |txn, paragraph| remove_mention(txn, paragraph, "x")).await);
+    assert!(
+        change_block(&t, 0, |txn, paragraph| remove_mention(
+            txn, paragraph, unknown
+        ))
+        .await
+    );
     save_line(&t, "Last").await;
     assert!(mentioned_on_notes(&t).await.is_empty());
     assert_eq!(told_bea(&t).await, (0, 0));
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_of_a_kind_this_server_does_not_know_keeps_nobody_else_recorded(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let bea = t.bea.user.id.to_string();
+    save_line(&t, &format!("Ask {}", mention(&t.bea))).await;
+    assert_eq!(told_bea(&t).await, (1, 1));
+
+    // A newer editor mentions a team, a kind this server does not know, in a line of its
+    // own, which then does not read. Its target, the team's id, names nobody recorded: once
+    // Bea's mention goes from the first line, she is no longer mentioned.
+    save_line(&t, "Team").await;
+    let team_id = Uuid::now_v7().to_string();
+    let unread = change_block(&t, 1, |txn, paragraph| {
+        add_mention(txn, paragraph, "team", team_id.as_str());
+    })
+    .await;
+    assert!(!unread);
+    change_block(&t, 0, |txn, paragraph| {
+        remove_mention(txn, paragraph, bea.as_str())
+    })
+    .await;
+    save_line(&t, "More").await;
+    assert!(
+        mentioned_on_notes(&t).await.is_empty(),
+        "no longer mentioned"
+    );
+
+    // So a mention of her written again tells her again.
+    save_line(&t, &format!("Ask again {}", mention(&t.bea))).await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+    assert_eq!(told_bea(&t).await, (1, 1), "told again");
+}
+
+#[sqlx::test(migrator = "neon_store::MIGRATOR")]
+async fn a_mention_whose_kind_a_newer_editor_changed_keeps_whom_it_names_recorded(pool: PgPool) {
+    let t = team(pool).await;
+    hook_bea(&t).await;
+    let (bea, cy) = (t.bea.user.id.to_string(), t.cy.user.id.to_string());
+    save_line(
+        &t,
+        &format!("Ask {} and {}", mention(&t.bea), mention(&t.cy)),
+    )
+    .await;
+    assert_eq!(told_bea(&t).await, (1, 1));
+
+    // A newer editor gives Bea's mention a kind this server does not know, and takes Cy's
+    // out. Bea's still names her by its target, so she stays recorded; Cy does not.
+    let unread = change_block(&t, 0, |txn, paragraph| {
+        set_kind(txn, paragraph, &bea, "person");
+        remove_mention(txn, paragraph, cy.as_str());
+    })
+    .await;
+    assert!(!unread);
+    save_line(&t, "More").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+
+    // Once it reads again, she is not told again.
+    assert!(
+        change_block(&t, 0, |txn, paragraph| set_kind(
+            txn, paragraph, &bea, "user"
+        ))
+        .await
+    );
+    save_line(&t, "Even more").await;
+    assert_eq!(mentioned_on_notes(&t).await, [t.bea.user.id]);
+    assert_eq!(told_bea(&t).await, (0, 0), "Bea is not told again");
 }
 
 #[sqlx::test(migrator = "neon_store::MIGRATOR")]
