@@ -40,21 +40,26 @@ next one's section may say `Unreleased` instead of a date.
   such as a version's `blocks`, no longer carry the prop, those of versions saved before
   included.
 - In a table's blocks, a row that merged cells above cover whole is `{"cells": []}`, and
-  counts for neither `headerRows` nor `headerCols`. A cell of the first row merged over
-  several columns, one of which has a width, gives `columnWidths` `0` for a column without
-  one, where it gave `null`.
+  counts for neither `headerRows` nor `headerCols`. A cell merged over several columns, one
+  of which has a width, is saved with `0` for a column without one, as merging cells in the
+  editor already saved it, where the API, MCP and some of the editor's other changes, such
+  as moving a row or column, saved none. So when such a cell is in the first row of a table
+  they save from 0.2.6 on, `columnWidths` gives `0` for that column, where it gave `null`.
+  A table they saved before 0.2.6 still gives `null` there.
 
 ### Changed
 
 - The editor is BlockNote 0.58, from 0.57. Text pasted from Word, Excel or Google Sheets
-  keeps more of its formatting. A block type picked from the `/` menu typed at the start of
-  a paragraph's text turns that paragraph into it, keeping the text, where it added an empty
-  block below. The formatting toolbar has a button for inline code. Text alignment, menus
-  and table controls follow a right-to-left text's direction. Screen readers tell lists as
-  lists and announce a change of indent, and a page the editor takes no input on is told as
-  a document rather than as a field to type in. Backspace on a phone's on-screen keyboard
-  removes an empty paragraph, as it does on a keyboard. An image's rename button is now its
-  alternative text, which the block keeps in `name` as before.
+  keeps more of its formatting. A heading, a list, a quote, a paragraph or a callout picked
+  from the `/` menu typed at the start of a block's text turns that block into it, keeping
+  the text, where it added an empty block below. A code block, a table, an image or another
+  file, a divider, a database or an embed is still added below. The formatting toolbar has a
+  button for inline code. Text alignment, menus and table controls follow a right-to-left
+  text's direction. Screen readers tell lists as lists and announce a change of indent, and a
+  page the editor takes no input on is told as a document rather than as a field to type in.
+  Backspace on a phone's on-screen keyboard removes an empty paragraph, as it does on a
+  keyboard. An image's rename button is now its alternative text, which the block keeps in
+  `name` as before.
 - Dependency updates in the web app, among them TanStack Router, Query and Virtual, Radix UI,
   lucide-react and ProseMirror's view; and in the docs, Astro 7.5 and Starlight 0.43.3.
 
@@ -62,9 +67,12 @@ next one's section may say `Unreleased` instead of a date.
 
 - Merging every cell of a table into one gave each row a new empty cell in front of the
   merged one, so the table gained a column. It now gives one cell that spans the table.
-- A table cell merged over columns of which only some have a width came back from a copy and
-  paste with `NaN` widths. A column without a width now counts as `0` there, as the table's
-  own tools write it.
+- A table cell merged over several columns, some or all of them without a width, came back
+  from a copy and paste with `NaN` widths when the API, MCP or some of the editor's own
+  changes, such as moving a row or column, had saved it. They now save `0` for a column
+  without a width, as the table's own tools do, or no widths when none of its columns has
+  one. A cell saved so before 0.2.6 keeps the widths it was saved with, and still pastes
+  with `NaN` widths.
 - A web address that someone else wrote, or whose link someone took off, could become a link
   in the editor of another person who had the page open, which then wrote the link into the
   page for everyone. Only an address typed in one's own editor becomes a link now.

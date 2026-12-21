@@ -67,9 +67,11 @@ XmlFragment "document-store"
 - A table is `table > tableRow > tableHeader | tableCell > tableParagraph`. Header cells are
   `tableHeader` elements; each cell carries its spans, colours, alignment and `colwidth`, the
   widths of the columns it spans, `0` for one without a width, and none when no column it
-  spans has one. A row whose places cells from the rows above all cover, as merging every
-  cell of a row leaves it, is a `tableRow` without cells, and counts for neither the header
-  rows nor the header columns.
+  spans has one. A merged cell that BlockNote before 0.58, or the crate before 0.2.6, wrote
+  may hold `undefined` for a column without a width, which reads as none, as BlockNote reads
+  it. A row whose places cells from the rows above all cover, as merging every cell of a row
+  leaves it, is a `tableRow` without cells, and counts for neither the header rows nor the
+  header columns.
 
 y-prosemirror deletes an element whose type the schema lacks, and a text whose marks it does
 not know, the moment an editor opens the page. The crate's writer only makes what the schema
