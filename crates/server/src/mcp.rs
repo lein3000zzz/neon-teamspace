@@ -457,25 +457,26 @@ async fn track(
 
 /// The SDK's JSON-RPC refusal of a body it cannot take as a message, `body`, as the API's
 /// routes answer such a body: a `400 invalid_json`. The SDK answers `-32700` for a body that
-/// is not JSON and `-32600` for JSON that is not a JSON-RPC message, both without a result.
-/// `None` for any other answer, which goes to the client as the SDK wrote it.
+/// is not JSON and `-32600` for JSON that is not a JSON-RPC message, each with a message
+/// starting with its own words, which tell them from its other `-32600`s: those about a
+/// message it did read, such as an `initialize` whose protocol version header disagrees
+/// with its body, which carry the request's id. `None` for any other answer, which goes to
+/// the client as the SDK wrote it.
 fn not_a_message(body: &[u8]) -> Option<ApiError> {
+    /// The codes of the SDK's refusals of a body, each with the words its message starts
+    /// with, in `expect_json` of its server-side HTTP transport.
+    const UNREAD: [(ErrorCode, &str); 2] = [
+        (ErrorCode::PARSE_ERROR, "Parse error: "),
+        (ErrorCode::INVALID_REQUEST, "Invalid request: "),
+    ];
     let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
     let error = answer.get("error")?;
     let code = error.get("code")?.as_i64()?;
-    let refused = [ErrorCode::PARSE_ERROR, ErrorCode::INVALID_REQUEST];
-    if !refused.iter().any(|known| i64::from(known.0) == code) {
-        return None;
-    }
-    let said = error
-        .get("message")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    // The SDK starts its message with the error's name, which the code says already.
-    let why = ["Parse error: ", "Invalid request: "]
+    let said = error.get("message")?.as_str()?;
+    let why = UNREAD
         .iter()
-        .find_map(|name| said.strip_prefix(name))
-        .unwrap_or(said)
+        .filter(|(known, _)| i64::from(known.0) == code)
+        .find_map(|(_, words)| said.strip_prefix(words))?
         .trim();
     Some(ApiError::new(
         StatusCode::BAD_REQUEST,

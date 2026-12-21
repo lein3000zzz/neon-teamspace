@@ -63,7 +63,7 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand = "0.10.4"
 # The MCP server, over the Streamable HTTP transport with its sessions, and in tests its client.
-rmcp = { version = "3.11.0", default-features = false }
+rmcp = { version = "3.12.0", default-features = false }
 rpassword = "7.5.5"
 # The JSON schemas of the MCP tools' arguments, the version rmcp publishes them with.
 schemars = "1.2.3"
