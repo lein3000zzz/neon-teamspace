@@ -8,7 +8,7 @@ import {
   type InlineContentSchema,
   type StyleSchema,
 } from "@blocknote/core";
-import { ReadOnlyExtension, SuggestionMenu } from "@blocknote/core/extensions";
+import { SuggestionMenu } from "@blocknote/core/extensions";
 import { withCollaboration } from "@blocknote/core/yjs";
 import {
   EmojiPickerController,
@@ -302,12 +302,12 @@ function LiveEditor({
 
   useEffect(() => tellComments(editor, handlers), [editor, handlers]);
 
-  // Set on the editor rather than given to its view, which mounts the editor afresh as it
-  // changes, and that ends the history undo and redo go through. Before the first paint, so
-  // nothing is typed before the document came.
-  useLayoutEffect(() => {
-    editor.getExtension(ReadOnlyExtension)?.setEditable(editable);
-  }, [editor, editable]);
+  // A lock held on the editor while it may not take input, rather than `editable` given to
+  // its view, which mounts the editor afresh as it changes, and that ends the history undo
+  // and redo go through. The view sets the editor editable as it mounts, which leaves the
+  // lock in place. Taken before the first paint, so nothing is typed before the document
+  // came.
+  useLayoutEffect(() => (editable ? undefined : editor.acquireEditingLock()), [editor, editable]);
 
   useEffect(() => {
     editorRef.current = editor;
