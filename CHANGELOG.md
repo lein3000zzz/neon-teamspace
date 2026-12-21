@@ -17,20 +17,25 @@ next one's section may say `Unreleased` instead of a date.
 ### Fixed
 
 - A page whose document holds a block the server does not read, such as one of a type a
-  newer editor added, kept the search text and the mentions of the last save that read it
-  whole. Each save left `search_text` as it was, so search missed what was written since,
-  recorded no mention, so nobody mentioned since was told, and a new mention did not save
-  the page early once it settled. `neon search reindex` passed such a page by, and
-  `neon search reindex --all` stored its text as it was then, which later saves kept. Such
-  a page is now saved as `neon search reindex` reads it: its text and its mentions are those
-  of the blocks that read, without the one that does not and the blocks under it, and the
-  server's warning says so. A mention in the blocks left out tells nobody until it reads.
+  newer editor added, kept the search text of the last save that read it whole: each save
+  left `search_text` as it was, so search missed what was written since.
+  `neon search reindex` refreshed that text only while the page had changes waiting to be
+  saved, and `neon search reindex --all` stored it as it was then, which later saves kept.
+  Such a page's text is now saved as `neon search reindex` reads it: that of the blocks
+  that read, without the one that does not and the blocks under it, and the server's
+  warning says so. Pages the editor of this version writes read whole, and were never
+  affected.
+- Such a page likewise recorded no mention, so nobody mentioned in it since was told, and a
+  new mention did not save the page early once it settled. Its mentions are now those of
+  the blocks that read, and a mention in the blocks left out tells nobody until it reads.
   Whoever was mentioned before stays recorded while a mention in the page may name them, as
   one the server does not read still does by its target, whatever its kind, so nobody is
   told twice of a mention whose block stops reading for a while. A mention whose target the
   server cannot read could name anyone: while the page holds one, everyone mentioned before
   stays recorded, and a mention removed and written again meanwhile tells nobody again.
-  Pages the editor of this version writes read whole, and were never affected.
+  After the upgrade, the first save of a page that has not read whole for a while tells
+  everyone mentioned in its blocks that read since then, late, and for a mention saved
+  before, without saying who wrote it.
 - The files such a page shows likewise stayed those of the last save that read it whole. A
   file added since in a block that reads counted as shown only while the page was open, had
   changes waiting to be saved, or a kept version showed it, and one added in a block the
