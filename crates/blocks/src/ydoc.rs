@@ -58,11 +58,15 @@ pub const FRAGMENT: &str = "document-store";
 
 /// The version of the blocks the web app's editor knows, their types and their props: the
 /// web's `EDITOR_SCHEMA`, in `web/src/components/editor/custom-blocks.ts`, which is the
-/// same. It goes up whenever a block type or a prop is added. An editor that lacks a type
-/// deletes such blocks from the shared document as it loads it, for everyone, so the
-/// server turns away the web app's connections that name an older version, or none, and
-/// the editor loads again, as the new release has it.
-pub const EDITOR_SCHEMA: u32 = 1;
+/// same. It goes up whenever a block type or a prop is added, or the editor comes to write
+/// a structure an older one's schema does not allow. An editor that lacks a type deletes
+/// such blocks from the shared document as it loads it, for everyone, and one that does
+/// not allow a structure rewrites it: BlockNote before 0.58 rewrites a table with a row
+/// without cells, which 0.58 leaves where merged cells cover a whole row, adding cells that
+/// make it wider. So the server turns away the web app's connections that name an older
+/// version, or none, and the editor loads again, as the new release has it. 2 since
+/// BlockNote 0.58.
+pub const EDITOR_SCHEMA: u32 = 2;
 
 pub(crate) const BLOCK_GROUP: &str = "blockGroup";
 pub(crate) const BLOCK_CONTAINER: &str = "blockContainer";

@@ -21,7 +21,7 @@ import { WebsocketProvider } from "y-websocket";
 const doc = new Y.Doc();
 const url = `${location.origin.replace(/^http/, "ws")}/ws/pages`;
 // The blocks the editor knows, numbered as the web app's EDITOR_SCHEMA: see below.
-const provider = new WebsocketProvider(url, pageId, doc, { params: { schema: "1" } });
+const provider = new WebsocketProvider(url, pageId, doc, { params: { schema: "2" } });
 // BlockNote's collaboration options take this fragment.
 const fragment = doc.getXmlFragment("document-store");
 ```
@@ -40,12 +40,16 @@ The server checks the request before it upgrades, in this order:
 too, as the web app does: y-websocket's `params` option adds it.
 
 `?schema=` names the version of the blocks the client's editor knows, their types and their
-props, which goes up whenever a release adds one. The web app sends its own. An editor that
-lacks a block type deletes such blocks from the document as it loads it, for everyone, so a
-connection on a session cookie, which only the web app has, that names a version older than
-the server's, or none, is upgraded and then closed at once with `4426`, before anything of
-the document is sent. The web app then loads the page again, for the editor the release
-brought. A client on an API token or an OAuth token need not send it.
+props, which goes up whenever a release adds one, or its editor writes what an older editor's
+schema does not allow. The web app sends its own, 2 since 0.2.6 and its BlockNote 0.58. An
+editor that lacks a block type deletes such blocks from the document as it loads it, for
+everyone, and one whose schema does not allow what a newer one wrote rewrites it: BlockNote
+before 0.58 rewrites a table with a row without cells, which 0.58 leaves where merged cells
+cover a whole row, adding cells that make the table wider. So a connection on a session
+cookie, which only the web app has, that names a version older than the server's, or none,
+is upgraded and then closed at once with `4426`, before anything of the document is sent.
+The web app then loads the page again, for the editor the release brought. A client on an
+API token or an OAuth token need not send it.
 
 The origin check stops cross-site WebSocket hijacking. The check that guards requests that
 change something covers `POST`, `PATCH` and `DELETE`, and an upgrade is a `GET`; without its

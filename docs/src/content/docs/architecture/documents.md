@@ -128,9 +128,11 @@ reader's own access. The module imports nothing, so `tools/blocknote-fixtures` i
 too, by its path, and tests the crate against an editor with the same schema. A page opened
 in an editor without one of these blocks would lose it, as y-prosemirror deletes what the
 schema lacks. So the module also numbers the schema, `EDITOR_SCHEMA`, as `neon-blocks` does,
-one more whenever a block type or a prop is added, and the web app names it when it opens a
-page: the server turns away the web app's editor of an older release, which then loads the
-page again, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
+one more whenever a block type or a prop is added, or the editor comes to write what an older
+one's schema does not allow, as BlockNote 0.58's table rows without cells, which an editor
+before it rewrites. It is 2 since BlockNote 0.58. The web app names it when it opens a page:
+the server turns away the web app's editor of an older release, which then loads the page
+again, as [Real-time sync](/docs/architecture/realtime/#connecting) describes.
 
 BlockNote does not hold a prop to the values its schema lists: pasted HTML or another client
 can give a callout any `kind` or `fold`. The editor and the server both read another of

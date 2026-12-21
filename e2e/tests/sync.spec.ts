@@ -9,7 +9,7 @@ test.use({
 const NO_PAGE = "0193a5b2-0000-7000-8000-0000000000a1";
 
 /** The version of the blocks the web app's editor knows: its `EDITOR_SCHEMA`. */
-const EDITOR_SCHEMA = 1;
+const EDITOR_SCHEMA = 2;
 
 test("Caddy passes /ws on to the server, which wants a session first", async ({ request }) => {
   const response = await request.get(`/ws/pages/${NO_PAGE}`);
