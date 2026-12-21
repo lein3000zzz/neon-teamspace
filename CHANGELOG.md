@@ -12,6 +12,57 @@ made each change.
 Each section is a release, newest first, dated the day it was tagged. Between releases, the
 next one's section may say `Unreleased` instead of a date.
 
+## 0.2.6 - Unreleased
+
+### Breaking changes
+
+- The server turns away the web app of 0.2.5 and older when it opens a page, before it sends
+  anything of the page, as the editor's blocks are numbered 2 now. The editor of 0.2.6,
+  BlockNote 0.58, leaves a table row without cells where merged cells cover the whole row,
+  and the editor of 0.2.5 rewrites such a table as it loads the page, for everyone, adding
+  cells that make it wider. A browser tab, or a desktop or mobile app, still running 0.2.5's
+  web app, or 0.2.4's or 0.2.3's, loads the page again by itself once the server runs 0.2.6,
+  so everyone with a page open sees it reload during the update. What someone typed in such
+  a page while the server restarted, which the web app keeps and sends once the server is
+  back, is not saved, and the reload drops it, so ask people to stop typing before the
+  update. A program that opens a page's live document with an API or OAuth token is not
+  turned away; if its editor is BlockNote before 0.58, it rewrites such tables too.
+- Image, video and audio blocks no longer have `showPreview`, as BlockNote 0.58 dropped it.
+  The editor's button that hid a file's preview behind its name is gone, and every such block
+  shows its preview, those hidden before included. Blocks in the API's and MCP's answers,
+  such as a version's `blocks`, no longer carry the prop, those of versions saved before
+  included.
+- In a table's blocks, a row that merged cells above cover whole is `{"cells": []}`, and
+  counts for neither `headerRows` nor `headerCols`. A cell of the first row merged over
+  several columns, one of which has a width, gives `columnWidths` `0` for a column without
+  one, where it gave `null`.
+
+### Changed
+
+- The editor is BlockNote 0.58, from 0.57. Text pasted from Word, Excel or Google Sheets
+  keeps more of its formatting. A block type picked from the `/` menu typed at the start of
+  a paragraph's text turns that paragraph into it, keeping the text, where it added an empty
+  block below. The formatting toolbar has a button for inline code. Text alignment, menus
+  and table controls follow a right-to-left text's direction. Screen readers tell lists as
+  lists and announce a change of indent, and a page the editor takes no input on is told as
+  a document rather than as a field to type in. Backspace on a phone's on-screen keyboard
+  removes an empty paragraph, as it does on a keyboard. An image's rename button is now its
+  alternative text, which the block keeps in `name` as before.
+- Dependency updates in the web app, among them TanStack Router, Query and Virtual, Radix UI,
+  lucide-react and ProseMirror's view; in the docs, Astro 7.5 and Starlight 0.43.3; and in the
+  apps' server picker, Tauri's API 2.13.
+
+### Fixed
+
+- Merging every cell of a table into one gave each row a new empty cell in front of the
+  merged one, so the table gained a column. It now gives one cell that spans the table.
+- A table cell merged over columns of which only some have a width came back from a copy and
+  paste with `NaN` widths. A column without a width now counts as `0` there, as the table's
+  own tools write it.
+- A web address that someone else wrote, or whose link someone took off, could become a link
+  in the editor of another person who had the page open, which then wrote the link into the
+  page for everyone. Only an address typed in one's own editor becomes a link now.
+
 ## 0.2.5 - 2026-12-21
 
 A fix to how the server saves a page whose document holds a block it does not read, such as
