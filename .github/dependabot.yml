@@ -108,3 +108,8 @@ updates:
     groups:
       compose:
         patterns: ['*']
+    ignore:
+      # Postgres major releases cannot open an existing data directory without a migration path;
+      # moving to a new major happens in its own release with upgrade steps.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
