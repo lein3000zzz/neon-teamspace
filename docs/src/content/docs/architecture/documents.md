@@ -458,6 +458,10 @@ flowchart LR
   update in BlockNote, checks the ProseMirror document against the schema, expects the blocks
   in the JSON, and compares the update's structure with the one BlockNote writes for the same
   blocks.
+- The web app's editor tests open `blocknote/tables.yjs` and `rust-out/tables.yjs` as a page,
+  in the live editor with its collaboration, and expect it to write nothing as it loads them,
+  rows without cells included. `EDITOR_SCHEMA` rests on that: an editor that rewrote such a
+  table as it loads it would rewrite it for everyone, as BlockNote before 0.58 does.
 - The corpus is plain markdown with a manifest, which a client of the dialect can copy: each
   case reads and writes back byte for byte, its other forms come back in the dialect's, and
   together they hold every block type and style. [Neon markdown](/docs/reference/markdown/#the-corpus)

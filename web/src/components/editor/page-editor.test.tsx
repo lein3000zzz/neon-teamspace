@@ -14,6 +14,8 @@ import { fakeWorkspaces, people, TEAMSPACE_IDS } from "@/test/workspaces";
 import { afterClose, FRAGMENT, syncServer } from "./connection";
 import { collaborator } from "./cursor";
 import { EDITOR_SCHEMA } from "./custom-blocks";
+import blockNoteTables from "../../../../crates/blocks/tests/fixtures/blocknote/tables.yjs?inline";
+import neonBlocksTables from "../../../../crates/blocks/tests/fixtures/rust-out/tables.yjs?inline";
 
 vi.mock("@/lib/reload", () => ({ reloadPage: vi.fn<() => void>() }));
 
@@ -586,6 +588,36 @@ describe("the live editor", () => {
     expect(region.queryByRole("button", { name: /^Callout:/ })).toBeNull();
   });
 
+  // EDITOR_SCHEMA rests on this: BlockNote before 0.58 rewrites such a table as it loads it,
+  // for everyone, dropping the row without cells and adding cells that widen the table.
+  for (const [writer, update] of [
+    ["BlockNote", blockNoteTables],
+    ["neon-blocks", neonBlocksTables],
+  ] as const) {
+    it(`writes nothing as it opens tables ${writer} wrote, rows that merged cells cover whole among them`, async () => {
+      fakeWorkspaces();
+      fakePages();
+      const sync = fakeSync();
+      Y.applyUpdate(sync.doc, fromDataUrl(update));
+      const fragment = sync.doc.getXmlFragment(FRAGMENT);
+      const before = fragment.toString();
+      expect(before).toContain("<tablerow></tablerow>");
+      let written = 0;
+      sync.doc.on("update", () => {
+        written += 1;
+      });
+      renderApp(PATH);
+
+      const editor = await content();
+      await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+      await waitFor(() => expect(editor).toHaveTextContent("Every cell of two rows merged"));
+      // What an editor rewrites as it loads a page reaches the server at once.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(written).toBe(0);
+      expect(fragment.toString()).toBe(before);
+    });
+  }
+
   it("names the others who have the page open", async () => {
     fakeWorkspaces();
     fakePages();
@@ -684,6 +716,12 @@ describe("the address of the live connection", () => {
     );
   });
 });
+
+/** The bytes of a file imported as a data URL, as Vite inlines one. */
+function fromDataUrl(url: string): Uint8Array {
+  const data = atob(url.slice(url.indexOf(",") + 1));
+  return Uint8Array.from(data, (char) => char.charCodeAt(0));
+}
 
 /** A paragraph block, in the structure BlockNote keeps blocks in. */
 function paragraph(id: string, text: string): Y.XmlElement {

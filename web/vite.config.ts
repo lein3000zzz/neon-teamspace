@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
+import { searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 import { thirdPartyNotices } from "./scripts/licenses/notices.ts";
 
@@ -34,7 +35,15 @@ export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
+  // The Yjs updates of neon-blocks' fixtures, which the editor's tests load as pages.
+  assetsInclude: ["**/*.yjs"],
   server: {
+    fs: {
+      allow: [
+        searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
+        "../crates/blocks/tests/fixtures",
+      ],
+    },
     proxy: {
       [under("/api")]: forward,
       [under("/ws")]: { ...forward, ws: true },
