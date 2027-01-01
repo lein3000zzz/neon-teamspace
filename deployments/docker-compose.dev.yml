@@ -9,7 +9,7 @@ name: neon-dev
 
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: neon
       POSTGRES_PASSWORD: neon
@@ -30,7 +30,7 @@ services:
   # memory, so a restart empties the inbox. .env.example has the settings that point the
   # server here.
   mailpit:
-    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     ports:
       - "127.0.0.1:51025:1025"
       - "127.0.0.1:58025:8025"
