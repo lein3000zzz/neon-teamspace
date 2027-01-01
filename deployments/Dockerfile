@@ -41,7 +41,7 @@ FROM tools-$BUILDARCH AS tools
 
 # The Rust version rust-toolchain.toml pins, on Debian 13 like the runtime image below, so the
 # binary links against the glibc it runs with. The `chef` stage fails when the two differ.
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS chef
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS chef
 
 # make, for jemalloc, which every Linux build compiles from its C sources. The image has gcc.
 RUN apt-get update \
@@ -184,7 +184,7 @@ RUN . /musl.env \
 
 # The two official images the updater image is made of, for the image's platform.
 FROM docker:29.10.1-cli-alpine3.24@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS docker-cli
-FROM ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769 AS cosign
+FROM ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d AS cosign
 
 # The license notices of the docker CLI, its Compose and Buildx plugins and cosign, and of the Go
 # modules each links: Apache-2.0 asks for a copy of the license, and MIT and BSD for their
@@ -199,7 +199,7 @@ FROM ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee
 # another of its files, which goes in with that license's text as another module ships it. An
 # entry of the list that no module needs fails the build too. The programs are read, not run,
 # so this stage runs on the builder's platform for either image.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-notices
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS go-notices
 ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOFLAGS=-modcacherw
 COPY --from=docker-cli /usr/local/bin/docker /programs/docker/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /programs/docker/docker-compose
@@ -368,7 +368,7 @@ FROM scratch AS empty
 # The image's settings, which both images below share: glibc, libgcc and CA certificates, no
 # shell, running as the unprivileged user nonroot. Settings alone add no layer, so each image's
 # files go on top in the order its stage copies them.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 
 LABEL org.opencontainers.image.title="neon-teamspace-server" \
       org.opencontainers.image.description="Neon Teamspace's server, the neon binary" \
