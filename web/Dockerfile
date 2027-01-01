@@ -9,7 +9,7 @@
 # own platform, and only Caddy is the image's. Nothing is emulated.
 
 # Bun as docs/package.json pins it, on Debian, as Playwright's Chromium needs glibc.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS bun
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS bun
 
 FROM bun AS app
 WORKDIR /src/web
@@ -50,7 +50,7 @@ RUN caddy build-info > /caddy-build-info.txt
 # carries none. Each module comes from the Go module proxy, which go checks against the
 # checksum database, and then against the hash the binary records. Every license, copying,
 # notice and patents file at a module's root goes in, and a module with none fails the build.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS caddy-notices
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS caddy-notices
 ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOFLAGS=-modcacherw
 COPY --from=caddyfile /caddy-build-info.txt /
 RUN <<'EOF'
