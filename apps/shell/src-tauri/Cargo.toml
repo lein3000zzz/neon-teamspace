@@ -68,7 +68,7 @@ objc2 = "0.6.5"
 # Encoding the throwaway updater keys and signatures the tests make, as Tauri writes its own.
 base64 = "0.23.1"
 # Throwaway signing keys and signatures, as Tauri's signer makes them, for the updater's tests.
-minisign = "0.10.0"
+minisign = "0.11.0"
 tauri = { version = "2.12.7", features = ["test"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
