@@ -269,7 +269,7 @@ jobs:
           if [ -n "$TARGET" ]; then rustup target add "$TARGET"; fi
           rustc --version
       # cargo-about writes the crates' notices, which the picker's build embeds.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -428,7 +428,7 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android \
             x86_64-linux-android
           rustc --version
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-about@0.9.3
           fallback: none
